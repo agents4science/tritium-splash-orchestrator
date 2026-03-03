@@ -8,7 +8,6 @@ from academy.exchange import LocalExchangeFactory
 from academy.manager import Manager
 
 from ..agents import ChemistryAgent, DirectorAgent, NeutronicsAgent, OrchestratorAgent
-from ..llm_fallback import LLMProvider, create_llm
 
 
 async def run_composition(
@@ -165,14 +164,12 @@ def print_execution_summary(result: dict) -> None:
 async def plan_workflow(
     objective: str,
     constraints: dict | None = None,
-    llm: LLMProvider | None = None,
 ) -> dict:
     """Use LLM to generate a workflow composition from an objective.
 
     Args:
         objective: High-level goal (e.g., "maximize TBR for Li4SiO4")
         constraints: Optional constraints (materials, temperature range, etc.)
-        llm: Optional LLM provider (auto-selected if not provided)
 
     Returns:
         Generated composition dict
@@ -180,7 +177,7 @@ async def plan_workflow(
     async with await Manager.from_exchange_factory(
         factory=LocalExchangeFactory(),
     ) as manager:
-        director = await manager.launch(DirectorAgent, llm=llm)
+        director = await manager.launch(DirectorAgent)
         result = await director.plan_workflow(objective, constraints)
         return result
 
@@ -189,7 +186,6 @@ async def run_with_analysis(
     composition: dict,
     parameters: dict | None = None,
     objective: str | None = None,
-    llm: LLMProvider | None = None,
 ) -> dict:
     """Execute a workflow and analyze the results with LLM.
 
@@ -197,7 +193,6 @@ async def run_with_analysis(
         composition: Workflow composition
         parameters: Optional parameter overrides
         objective: Goal for analysis context
-        llm: Optional LLM provider
 
     Returns:
         Dict with execution result and analysis
@@ -209,7 +204,7 @@ async def run_with_analysis(
         orchestrator = await manager.launch(OrchestratorAgent)
         neutronics = await manager.launch(NeutronicsAgent)
         chemistry = await manager.launch(ChemistryAgent)
-        director = await manager.launch(DirectorAgent, llm=llm)
+        director = await manager.launch(DirectorAgent)
 
         # Register services
         await orchestrator.register_service("neutronics", neutronics)
@@ -238,7 +233,6 @@ async def run_campaign(
     constraints: dict | None = None,
     base_composition_path: str | None = None,
     campaign_dir: str = "campaigns",
-    llm: LLMProvider | None = None,
 ) -> dict:
     """Run an autonomous optimization campaign.
 
@@ -250,7 +244,6 @@ async def run_campaign(
         constraints: Limits (max_iterations, parameter ranges, etc.)
         base_composition_path: Optional starting composition to modify
         campaign_dir: Directory for campaign state persistence
-        llm: Optional LLM provider
 
     Returns:
         Campaign result with final state and best parameters
@@ -263,7 +256,7 @@ async def run_campaign(
         orchestrator = await manager.launch(OrchestratorAgent)
         neutronics = await manager.launch(NeutronicsAgent)
         chemistry = await manager.launch(ChemistryAgent)
-        director = await manager.launch(DirectorAgent, llm=llm)
+        director = await manager.launch(DirectorAgent)
 
         # Register services
         await orchestrator.register_service("neutronics", neutronics)
