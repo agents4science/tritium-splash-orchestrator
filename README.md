@@ -37,9 +37,7 @@ The reference implementation uses dummy physics models—real WG services would 
 
 ## Vision
 
-Splash aims to be **the first open framework for heterogeneous AI-orchestrated scientific workflows**. The patterns established here—schema-driven composition, explicit provenance, LLM-guided optimization—are applicable beyond fusion to any domain requiring coordinated autonomous experimentation.
-
-This aligns with the broader DOE vision of self-driving laboratories where AI agents propose hypotheses, design experiments, execute simulations, and iterate—all with minimal human intervention but full auditability.
+The patterns explored here—schema-driven composition, explicit provenance, LLM-guided optimization—are applicable beyond fusion to any domain requiring coordinated autonomous experimentation. This work contributes to the broader vision of autonomous discovery where AI agents propose hypotheses, design experiments, execute simulations, and iterate—with minimal human intervention but full auditability.
 
 ## Repository Structure
 
