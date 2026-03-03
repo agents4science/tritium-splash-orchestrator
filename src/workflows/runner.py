@@ -7,7 +7,7 @@ from typing import Any
 from academy.exchange import LocalExchangeFactory
 from academy.manager import Manager
 
-from ..agents import ChemistryAgent, DirectorAgent, NeutronicsAgent, OrchestratorAgent
+from ..agents import ChemistryAgent, DataAgent, DirectorAgent, NeutronicsAgent, OrchestratorAgent
 
 
 async def run_composition(
@@ -167,6 +167,8 @@ async def plan_workflow(
 ) -> dict:
     """Use LLM to generate a workflow composition from an objective.
 
+    Queries the Data service for available materials to inform planning.
+
     Args:
         objective: High-level goal (e.g., "maximize TBR for Li4SiO4")
         constraints: Optional constraints (materials, temperature range, etc.)
@@ -177,7 +179,13 @@ async def plan_workflow(
     async with await Manager.from_exchange_factory(
         factory=LocalExchangeFactory(),
     ) as manager:
+        # Launch Director and Data agents
         director = await manager.launch(DirectorAgent)
+        data = await manager.launch(DataAgent)
+
+        # Register data service with director
+        await director.set_data_service(data)
+
         result = await director.plan_workflow(objective, constraints)
         return result
 
@@ -204,11 +212,14 @@ async def run_with_analysis(
         orchestrator = await manager.launch(OrchestratorAgent)
         neutronics = await manager.launch(NeutronicsAgent)
         chemistry = await manager.launch(ChemistryAgent)
+        data = await manager.launch(DataAgent)
         director = await manager.launch(DirectorAgent)
 
         # Register services
         await orchestrator.register_service("neutronics", neutronics)
         await orchestrator.register_service("chemistry", chemistry)
+        await orchestrator.register_service("data", data)
+        await director.set_data_service(data)
 
         # Execute composition
         execution_result = await orchestrator.execute_composition(
@@ -256,14 +267,17 @@ async def run_campaign(
         orchestrator = await manager.launch(OrchestratorAgent)
         neutronics = await manager.launch(NeutronicsAgent)
         chemistry = await manager.launch(ChemistryAgent)
+        data = await manager.launch(DataAgent)
         director = await manager.launch(DirectorAgent)
 
         # Register services
         await orchestrator.register_service("neutronics", neutronics)
         await orchestrator.register_service("chemistry", chemistry)
+        await orchestrator.register_service("data", data)
 
-        # Register orchestrator with director
+        # Register orchestrator and data service with director
         await director.set_orchestrator(orchestrator)
+        await director.set_data_service(data)
 
         # Run the campaign
         result = await director.run_campaign(

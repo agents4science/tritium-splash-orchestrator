@@ -36,7 +36,9 @@ class DirectorAgent(Agent):
         self._llm = llm or create_llm(verbose=verbose)
         self._verbose = verbose
         self._orchestrator: Handle | None = None
+        self._data_service: Handle | None = None
         self._current_objective: str | None = None
+        self._available_materials: list[dict] | None = None
 
     async def _reason(self, system: str, user: str, max_tokens: int = 2048) -> str:
         """Call LLM for reasoning (wraps sync call in thread)."""
@@ -81,6 +83,64 @@ class DirectorAgent(Agent):
         self._orchestrator = orchestrator
         return {"status": "registered"}
 
+    @action
+    async def set_data_service(self, data_service: Handle) -> dict:
+        """Register the data service for material catalog queries.
+
+        Args:
+            data_service: Handle to DataAgent
+
+        Returns:
+            Confirmation
+        """
+        self._data_service = data_service
+        print("[Director] Data service registered")
+        return {"status": "registered"}
+
+    async def _fetch_available_materials(self, constraints: dict | None = None) -> list[dict]:
+        """Query the data service for available materials.
+
+        Args:
+            constraints: Optional filter constraints
+
+        Returns:
+            List of available materials with properties
+        """
+        if not self._data_service:
+            print("[Director] No data service available, using defaults")
+            return []
+
+        print("[Director] Querying data service for available materials...")
+        result = await self._data_service.query_materials(constraints=constraints or {})
+
+        if result.get("status") == "completed":
+            materials = result.get("outputs", {}).get("materials", [])
+            print(f"[Director] Found {len(materials)} materials in catalog")
+            self._available_materials = materials
+            return materials
+
+        print(f"[Director] Data query failed: {result}")
+        return []
+
+    def _format_materials_context(self, materials: list[dict]) -> str:
+        """Format materials list for LLM context."""
+        if not materials:
+            return "No material catalog available. Use common breeder materials like Li4SiO4, Li2TiO3."
+
+        lines = ["Available materials from catalog:"]
+        for mat in materials:
+            props = []
+            if "lithium_density" in mat:
+                props.append(f"Li density: {mat['lithium_density']} g/cm³")
+            if "melting_point_k" in mat:
+                props.append(f"melting point: {mat['melting_point_k']}K")
+            if "phase" in mat:
+                props.append(mat["phase"])
+
+            lines.append(f"  - {mat.get('id', mat.get('formula', 'unknown'))}: {', '.join(props)}")
+
+        return "\n".join(lines)
+
     # =========================================================================
     # Mode 1: Planning
     # =========================================================================
@@ -94,6 +154,7 @@ class DirectorAgent(Agent):
         """Generate a workflow composition to achieve an objective.
 
         Uses LLM to design a workflow based on the objective and constraints.
+        Queries the data service for available materials to inform planning.
 
         Args:
             objective: High-level goal (e.g., "maximize TBR for Li4SiO4")
@@ -107,7 +168,11 @@ class DirectorAgent(Agent):
 
         print(f"\n[Director] Planning workflow for: {objective}")
 
-        user_prompt = format_planning_prompt(objective, constraints)
+        # Query available materials from data service
+        materials = await self._fetch_available_materials()
+        materials_context = self._format_materials_context(materials)
+
+        user_prompt = format_planning_prompt(objective, constraints, materials_context)
         response = await self._reason(PLANNING_SYSTEM_PROMPT, user_prompt)
 
         try:
@@ -352,6 +417,11 @@ class DirectorAgent(Agent):
         base_composition: dict | None,
     ) -> dict:
         """Use LLM to decide what to try next in the campaign."""
+        # Get materials context (use cached if available)
+        if self._available_materials is None:
+            await self._fetch_available_materials()
+        materials_context = self._format_materials_context(self._available_materials or [])
+
         user_prompt = format_campaign_prompt(
             objective=campaign.objective,
             constraints=campaign.constraints,
@@ -360,6 +430,7 @@ class DirectorAgent(Agent):
                 "tbr": campaign._extract_tbr(campaign.best_result) if campaign.best_result else None,
                 "parameters": campaign.best_parameters,
             } if campaign.best_result else None,
+            materials_context=materials_context,
         )
 
         response = await self._reason(CAMPAIGN_SYSTEM_PROMPT, user_prompt, max_tokens=1024)

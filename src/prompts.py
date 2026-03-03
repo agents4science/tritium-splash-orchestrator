@@ -17,6 +17,7 @@ You are an AI director for Splash, an autonomous science orchestration system fo
   - Neutron multiplier presence (Be, Pb)
 
 ## Available Services
+- data: Material catalogs and experimental data (query_materials, get_material_properties, get_phase_diagram)
 - neutronics: Monte Carlo neutron transport (create_geometry, run_transport)
 - chemistry: Tritium retention/release modeling (analyze_retention)
 - orchestrator: Workflow coordination and aggregation
@@ -135,15 +136,24 @@ Use the history to:
 """
 
 
-def format_planning_prompt(objective: str, constraints: dict) -> str:
-    """Format a planning prompt with objective and constraints."""
-    constraint_text = "\n".join(f"- {k}: {v}" for k, v in constraints.items())
+def format_planning_prompt(
+    objective: str,
+    constraints: dict,
+    materials_context: str = "",
+) -> str:
+    """Format a planning prompt with objective, constraints, and available materials."""
+    constraint_text = "\n".join(f"- {k}: {v}" for k, v in constraints.items()) or "(none)"
+
+    materials_section = ""
+    if materials_context:
+        materials_section = f"\n{materials_context}\n"
+
     return f"""
 Objective: {objective}
 
 Constraints:
 {constraint_text}
-
+{materials_section}
 Generate a workflow composition to achieve this objective.
 """
 
@@ -201,8 +211,9 @@ def format_campaign_prompt(
     constraints: dict,
     history: list[dict],
     current_best: dict | None,
+    materials_context: str = "",
 ) -> str:
-    """Format a campaign planning prompt with history."""
+    """Format a campaign planning prompt with history and available materials."""
     history_text = ""
     for i, h in enumerate(history[-5:], 1):  # Last 5 iterations
         params = h.get("parameters", {})
@@ -214,12 +225,16 @@ def format_campaign_prompt(
     if current_best:
         best_text = f"\nCurrent best: TBR={current_best.get('tbr')} with params={current_best.get('parameters')}"
 
+    materials_section = ""
+    if materials_context:
+        materials_section = f"\n{materials_context}\n"
+
     return f"""
 Objective: {objective}
 
 Constraints:
 {_format_dict(constraints)}
-
+{materials_section}
 History of attempts:{history_text or " (none yet)"}
 {best_text}
 
