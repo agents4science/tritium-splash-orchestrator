@@ -212,13 +212,10 @@ This workflow crosses WG boundaries seamlessly because all services speak the sa
 2. **Propose a Schema Change**: Open an issue describing your use case, then submit a PR per [CONTRIBUTING.md](CONTRIBUTING.md)
 3. **Add a New Service**: Implement the contract in `orchestrator_api_contract.md`, add your OpenAPI spec to `apis/`, and submit for review
 
-## License
-
-[TBD - Argonne/DOE license terms]
 
 ## Acknowledgments
 
-Splash is a collaborative effort across Argonne National Laboratory and partner institutions, supported by the U.S. Department of Energy.
+Splash is a collaborative effort across Oak Ridge National Laboratory, Argonne National Laboratory, Lawrence Berkeley National Laboratory, and partner institutions, supported by the U.S. Department of Energy.
 
 ## Contact
 
