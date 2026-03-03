@@ -292,28 +292,27 @@ class OrchestratorAgent(Agent):
             Object with templates resolved
         """
         if isinstance(obj, str):
-            # Find all {{ ... }} patterns
-            pattern = r"\{\{\s*([^}]+)\s*\}\}"
-            matches = re.findall(pattern, obj)
+            # Pattern to match {{ path.to.value }}
+            pattern = r"\{\{\s*([^}]+?)\s*\}\}"
 
-            for match in matches:
-                path = match.strip().split(".")
-                value = context
-                try:
-                    for key in path:
-                        value = value[key]
-                    # Replace the template with the value
-                    if obj == "{{ " + match + " }}" or obj == "{{" + match + "}}":
-                        # Entire string is template, return the value directly
-                        return value
-                    else:
-                        # Template is part of larger string
-                        obj = obj.replace("{{ " + match + " }}", str(value))
-                        obj = obj.replace("{{" + match + "}}", str(value))
-                except (KeyError, TypeError):
-                    pass  # Leave unresolved templates as-is
+            # Check if entire string is a single template
+            full_match = re.fullmatch(pattern, obj)
+            if full_match:
+                path = full_match.group(1).strip().split(".")
+                value = self._resolve_path(path, context)
+                if value is not None:
+                    return value
+                return obj  # Return original if unresolved
 
-            return obj
+            # Otherwise, replace templates within the string
+            def replace_template(match: re.Match) -> str:
+                path = match.group(1).strip().split(".")
+                value = self._resolve_path(path, context)
+                if value is not None:
+                    return str(value)
+                return match.group(0)  # Return original if unresolved
+
+            return re.sub(pattern, replace_template, obj)
 
         elif isinstance(obj, dict):
             return {k: self._resolve_templates(v, context) for k, v in obj.items()}
@@ -322,6 +321,24 @@ class OrchestratorAgent(Agent):
             return [self._resolve_templates(item, context) for item in obj]
 
         return obj
+
+    def _resolve_path(self, path: list[str], context: dict) -> Any:
+        """Resolve a dot-separated path in the context.
+
+        Args:
+            path: List of keys like ["parameters", "temperature_k"]
+            context: Context dict to resolve against
+
+        Returns:
+            Resolved value or None if not found
+        """
+        value = context
+        try:
+            for key in path:
+                value = value[key]
+            return value
+        except (KeyError, TypeError):
+            return None
 
     def _topological_sort(self, steps: list[dict]) -> list[dict]:
         """Sort steps by dependency order.
