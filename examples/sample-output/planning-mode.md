@@ -10,8 +10,13 @@ python -m src.main --plan "maximize TBR for Li4SiO4 blanket"
 ```
 [Main] Planning workflow for: maximize TBR for Li4SiO4 blanket
 Using Anthropic provider
+[Director] Data service registered
 
 [Director] Planning workflow for: maximize TBR for Li4SiO4 blanket
+[Director] Querying data service for available materials...
+[Data] Querying materials with constraints: {}
+[Data] Found 4 matching materials
+[Director] Found 4 materials in catalog
 [Director] Calling anthropic/claude-3-haiku-20240307...
 [Director] Response received (1847 chars)
 [Director] Generated composition: Optimize Li4SiO4 Blanket TBR
@@ -124,6 +129,12 @@ Full composition:
   ]
 }
 ```
+
+## What the Director Did
+
+1. **Queried the Data service** for available materials in the catalog
+2. **Received material options**: Li4SiO4, Li2TiO3, Li2O, FLiBe (with properties like lithium density, melting point)
+3. **Included catalog context** in the LLM prompt for informed planning
 
 ## What the LLM Considered
 

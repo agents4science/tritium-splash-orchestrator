@@ -12,6 +12,7 @@ python -m src.main --campaign "achieve TBR > 1.1" --max-iterations 5
 [Main] Constraints: {'max_iterations': 5}
 [Runner] Launching agents for campaign...
 Using Anthropic provider
+[Director] Data service registered
 
 ============================================================
 [Director] Starting campaign: a3f7b2c1
@@ -20,6 +21,10 @@ Using Anthropic provider
 ============================================================
 
 [Director] === Iteration 1 ===
+[Director] Querying data service for available materials...
+[Data] Querying materials with constraints: {}
+[Data] Found 4 matching materials
+[Director] Found 4 materials in catalog
 [Director] Calling anthropic/claude-3-haiku-20240307...
 [Director] Response received (423 chars)
 [Director] Executing with parameters: {'temperature_kelvin': 773.0, 'blanket_material': 'Li4SiO4'}
@@ -143,6 +148,13 @@ The campaign state is persisted to `campaigns/campaign-a3f7b2c1.json`:
   "updated_at": "2026-03-03T18:04:15.000000+00:00"
 }
 ```
+
+## What the Director Did
+
+1. **Queried the Data service** at the start of the campaign to get available materials
+2. **Received catalog**: Li4SiO4, Li2TiO3, Li2O, FLiBe with properties (lithium density, melting points)
+3. **Used catalog context** when deciding which materials and parameters to try
+4. **Iteratively optimized** based on results and available options
 
 ## What the Director Learned
 
