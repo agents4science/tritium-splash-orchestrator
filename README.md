@@ -18,10 +18,10 @@ This repository provides **two complementary components**:
 
 Canonical interface definitions that enable independent Working Groups to develop services without tight coupling:
 
-- **Composition schema**: How workflows are defined
-- **Evaluation schema**: How results are reported
-- **Provenance schema**: How execution is audited
-- **OpenAPI specs**: Service-specific endpoints
+- **Composition schema** ([`schemas/composition.schema.json`](schemas/composition.schema.json)): How workflows are defined—steps, dependencies, parameters, and data flow
+- **Evaluation schema** ([`schemas/evaluation.schema.json`](schemas/evaluation.schema.json)): How results are reported back from workflow execution
+- **Provenance schema** ([`schemas/provenance.schema.json`](schemas/provenance.schema.json)): How execution is audited for reproducibility
+- **OpenAPI specs** ([`apis/`](apis/)): Service-specific endpoints for [Chemistry](apis/chemistry.openapi.yaml) and [Neutronics](apis/neutronics.openapi.yaml)
 
 Contracts make integration failures visible at PR time, not production time.
 
@@ -29,9 +29,9 @@ Contracts make integration failures visible at PR time, not production time.
 
 A working orchestration system built on [Academy](https://github.com/agents4science/academy), demonstrating:
 
-- **Multi-agent coordination**: Orchestrator dispatches to domain services
-- **LLM-powered intelligence**: Planning, adaptive control, and autonomous optimization
-- **Campaign management**: Iterative experiments with state persistence
+- **Multi-agent coordination** ([`src/agents/orchestrator.py`](src/agents/orchestrator.py)): Orchestrator dispatches to domain services ([`neutronics.py`](src/agents/neutronics.py), [`chemistry.py`](src/agents/chemistry.py))
+- **LLM-powered intelligence** ([`src/agents/director.py`](src/agents/director.py)): Planning, adaptive control, and autonomous optimization
+- **Campaign management** ([`src/campaign.py`](src/campaign.py)): Iterative experiments with state persistence
 
 The reference implementation uses dummy physics models—real WG services would implement actual simulations.
 
@@ -71,33 +71,6 @@ This aligns with the broader DOE vision of self-driving laboratories where AI ag
 └── Docs/                            # Reference documentation
 ```
 
-## Governance Model
-
-### Ownership
-
-| Asset | Owner |
-|-------|-------|
-| `composition.schema.json` | Orchestrator WG |
-| `evaluation.schema.json` | Orchestrator WG |
-| `provenance.schema.json` | Orchestrator WG |
-| `orchestrator.openapi.yaml` | Orchestrator WG |
-| `<service>.openapi.yaml` | Respective Service WG |
-
-### Change Process
-
-All changes require:
-1. A Pull Request
-2. Approval from **at least 1 Orchestrator WG member**
-3. Approval from **at least 1 affected WG member** (if the change impacts their service)
-
-This ensures no unilateral drift while enabling WGs to evolve their own interfaces.
-
-### Versioning
-
-- Schemas use semantic versioning (`major.minor.patch`)
-- Breaking changes require major version bump and migration guide
-- APIs follow OpenAPI 3.x specification
-
 ## Quick Start
 
 1. Clone this repository
@@ -110,7 +83,7 @@ Splash supports multiple execution modes, from simple workflow execution to full
 
 ### Mode 1: Standard Execution
 
-Run a predefined workflow composition:
+Execute a predefined workflow composition—a JSON file that specifies a sequence of simulation steps, their dependencies, and how data flows between them. The orchestrator launches the required domain agents (Neutronics, Chemistry), resolves step dependencies, and executes them in the correct order. Each agent performs its computation and returns results that feed into subsequent steps. The final output is an evaluation bundle containing all intermediate results and the computed Tritium Breeding Ratio (TBR).
 
 ```bash
 # Run the golden example
@@ -127,33 +100,33 @@ See [examples/sample-output/standard-execution.md](examples/sample-output/standa
 
 ### Mode 2: Planning (LLM generates workflow)
 
-Generate a workflow composition from a high-level objective:
+Instead of writing a workflow composition by hand, describe your scientific objective in natural language and let an LLM design the workflow for you. The Director agent analyzes your objective, selects appropriate simulation steps from available services, determines the correct execution order, and generates a valid composition JSON. This is useful when you know *what* you want to achieve (e.g., "find optimal blanket thickness") but not the exact sequence of simulations needed to get there.
 
 ```bash
 python -m src.main --plan "maximize TBR for Li4SiO4 blanket"
 ```
 
-The LLM designs a multi-step workflow based on the objective. See [examples/sample-output/planning-mode.md](examples/sample-output/planning-mode.md) for sample output.
+See [examples/sample-output/planning-mode.md](examples/sample-output/planning-mode.md) for sample output.
 
 ### Mode 3: Execution with Analysis
 
-Run a workflow and have the LLM interpret the results:
+Run a workflow and then have an LLM interpret the results in scientific context. After the simulation completes, the Director agent examines all outputs—tritium production rates, retention fractions, breeding ratios—and provides a plain-language explanation of what the numbers mean physically. It assesses whether objectives were met, identifies potential issues (e.g., high retention limiting TBR), and suggests concrete parameter changes for improvement. This bridges the gap between raw simulation output and actionable scientific insight.
 
 ```bash
 python -m src.main --analyze
 ```
 
-After execution, the LLM provides scientific interpretation and recommendations. See [examples/sample-output/analysis-mode.md](examples/sample-output/analysis-mode.md) for sample output.
+See [examples/sample-output/analysis-mode.md](examples/sample-output/analysis-mode.md) for sample output.
 
 ### Mode 4: Autonomous Campaign
 
-Run an iterative optimization loop until the objective is achieved:
+Run a fully autonomous optimization loop where the LLM iteratively refines parameters to achieve a target objective. The Director agent starts with an initial configuration, runs the simulation, analyzes results, and decides what to try next—adjusting temperature, enrichment levels, or material choices based on observed trends. This continues until the objective is met (e.g., TBR exceeds 1.1) or the iteration limit is reached. Campaign state is saved to JSON files, allowing interrupted campaigns to be resumed later.
 
 ```bash
 python -m src.main --campaign "achieve TBR > 1.1" --max-iterations 5
 ```
 
-The Director agent plans, executes, analyzes, and iterates automatically. Campaign state is persisted to `campaigns/` for resumption. See [examples/sample-output/campaign-mode.md](examples/sample-output/campaign-mode.md) for sample output.
+See [examples/sample-output/campaign-mode.md](examples/sample-output/campaign-mode.md) for sample output.
 
 ### LLM Provider Selection
 
@@ -222,6 +195,10 @@ This workflow crosses WG boundaries seamlessly because all services speak the sa
 2. **Propose a Schema Change**: Open an issue describing your use case, then submit a PR per [CONTRIBUTING.md](CONTRIBUTING.md)
 3. **Add a New Service**: Implement the contract in `orchestrator_api_contract.md`, add your OpenAPI spec to `apis/`, and submit for review
 
+
+## Governance
+
+See [Docs/GOVERNANCE.md](Docs/GOVERNANCE.md) for a proposed governance model covering schema ownership, change processes, and versioning.
 
 ## Acknowledgments
 
