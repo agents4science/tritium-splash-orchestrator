@@ -81,9 +81,9 @@ This aligns with the broader DOE vision of self-driving laboratories where AI ag
 
 Splash supports multiple execution modes, from simple workflow execution to fully autonomous optimization campaigns.
 
-### Mode 1: Standard Execution
+### Mode 1: Simple Workflow Example
 
-Execute a predefined workflow composition—a JSON file that specifies a sequence of simulation steps, their dependencies, and how data flows between them. The orchestrator launches the required domain agents (Neutronics, Chemistry), resolves step dependencies, and executes them in the correct order. Each agent performs its computation and returns results that feed into subsequent steps. The final output is an evaluation bundle containing all intermediate results and the computed Tritium Breeding Ratio (TBR).
+The easiest way to see Splash in action is to run the included example workflow. This workflow analyzes a lithium orthosilicate (Li4SiO4) tritium breeding blanket: it sets up the geometry, runs a neutron transport simulation, analyzes tritium retention in the material, and computes the overall Tritium Breeding Ratio (TBR). You can override parameters like temperature or material to explore different configurations.
 
 ```bash
 # Run the golden example
