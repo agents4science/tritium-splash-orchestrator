@@ -21,7 +21,7 @@ Canonical interface definitions that enable independent Working Groups to develo
 - **Composition schema** ([`schemas/composition.schema.json`](schemas/composition.schema.json)): How workflows are defined—steps, dependencies, parameters, and data flow
 - **Evaluation schema** ([`schemas/evaluation.schema.json`](schemas/evaluation.schema.json)): How results are reported back from workflow execution
 - **Provenance schema** ([`schemas/provenance.schema.json`](schemas/provenance.schema.json)): How execution is audited for reproducibility
-- **OpenAPI specs** ([`apis/`](apis/)): Service-specific endpoints for [Chemistry](apis/chemistry.openapi.yaml) and [Neutronics](apis/neutronics.openapi.yaml)
+- **OpenAPI specs** ([`apis/`](apis/)): Service-specific endpoints for [Data](apis/data.openapi.yaml), [Chemistry](apis/chemistry.openapi.yaml), and [Neutronics](apis/neutronics.openapi.yaml)
 
 Contracts make integration failures visible at PR time, not production time.
 
@@ -29,7 +29,7 @@ Contracts make integration failures visible at PR time, not production time.
 
 A working orchestration system built on [Academy](https://github.com/agents4science/academy), demonstrating:
 
-- **Multi-agent coordination** ([`src/agents/orchestrator.py`](src/agents/orchestrator.py)): Orchestrator dispatches to domain services ([`neutronics.py`](src/agents/neutronics.py), [`chemistry.py`](src/agents/chemistry.py))
+- **Multi-agent coordination** ([`src/agents/orchestrator.py`](src/agents/orchestrator.py)): Orchestrator dispatches to domain services ([`data.py`](src/agents/data.py), [`neutronics.py`](src/agents/neutronics.py), [`chemistry.py`](src/agents/chemistry.py))
 - **LLM-powered intelligence** ([`src/agents/director.py`](src/agents/director.py)): Planning, adaptive control, and autonomous optimization
 - **Campaign management** ([`src/campaign.py`](src/campaign.py)): Iterative experiments with state persistence
 
@@ -50,12 +50,14 @@ The patterns explored here—schema-driven composition, explicit provenance, LLM
 │   ├── evaluation.schema.json       # Evaluation bundle format
 │   └── provenance.schema.json       # Provenance tracking format
 ├── apis/
+│   ├── data.openapi.yaml            # Data service API (owned by Data WG)
 │   ├── chemistry.openapi.yaml       # Chemistry service API (owned by Chemistry WG)
 │   └── neutronics.openapi.yaml      # Neutronics service API (owned by Neutronics WG)
 ├── src/
 │   ├── agents/                      # Academy agent implementations
 │   │   ├── orchestrator.py          # Workflow orchestration hub
 │   │   ├── director.py              # LLM-powered intelligent controller
+│   │   ├── data.py                  # Data WG service (dummy)
 │   │   ├── neutronics.py            # Neutronics WG service (dummy)
 │   │   └── chemistry.py             # Chemistry WG service (dummy)
 │   ├── workflows/                   # Workflow execution
@@ -150,6 +152,7 @@ npx ajv validate -s schemas/composition.schema.json -d examples/golden/tritium-b
 | WG | Domain | Responsibilities |
 |----|--------|------------------|
 | **Orchestrator** | System integration | Workflow execution, dependency resolution, provenance tracking, cross-WG coordination |
+| **Data** | Data curation | Historical experimental data, material property catalogs, phase diagrams, queryable models |
 | **Neutronics** | Nuclear physics | Neutron transport (Monte Carlo), criticality calculations, tritium production rates, radiation dose |
 | **Chemistry** | Molecular science | Tritium retention/release modeling, diffusion coefficients, chemical reaction kinetics |
 | **Materials** | Structural engineering | Irradiation damage, thermal-mechanical stress, lifetime predictions |

@@ -1,0 +1,372 @@
+openapi: 3.0.3
+info:
+  title: Splash Data Service API
+  description: |
+    Data WG service for querying material catalogs, experimental data, and phase diagrams.
+    Provides access to 70 years of compiled molten salt and breeder material research data.
+
+    **Owner**: Data Working Group
+  version: 1.0.0
+  contact:
+    name: Data WG
+
+servers:
+  - url: https://splash.anl.gov/data/v1
+    description: Production
+  - url: https://splash-dev.anl.gov/data/v1
+    description: Development
+
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: Health check endpoint
+      tags: [System]
+      responses:
+        '200':
+          description: Service health status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+  /actions/query_materials:
+    post:
+      operationId: queryMaterials
+      summary: Query materials matching constraints
+      tags: [Actions]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MaterialQueryRequest'
+      responses:
+        '200':
+          description: Query results
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaterialQueryResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /actions/get_material_properties:
+    post:
+      operationId: getMaterialProperties
+      summary: Get detailed properties for a material
+      tags: [Actions]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MaterialPropertiesRequest'
+      responses:
+        '200':
+          description: Material properties
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaterialPropertiesResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: Material not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /actions/get_phase_diagram:
+    post:
+      operationId: getPhaseDiagram
+      summary: Get phase diagram for a material system
+      tags: [Actions]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PhaseDiagramRequest'
+      responses:
+        '200':
+          description: Phase diagram data
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhaseDiagramResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /actions/search_experiments:
+    post:
+      operationId: searchExperiments
+      summary: Search historical experiments
+      tags: [Actions]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExperimentSearchRequest'
+      responses:
+        '200':
+          description: Search results
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExperimentSearchResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+components:
+  parameters:
+    RequestId:
+      name: X-Request-ID
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Unique request ID for idempotency
+
+  schemas:
+    HealthResponse:
+      type: object
+      required: [status, version, timestamp]
+      properties:
+        status:
+          type: string
+          enum: [healthy, degraded, unhealthy]
+        version:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        catalog_size:
+          type: integer
+          description: Number of materials in catalog
+
+    MaterialQueryRequest:
+      type: object
+      properties:
+        constraints:
+          type: object
+          description: Filter criteria for materials
+          properties:
+            min_lithium_density:
+              type: number
+              description: Minimum lithium density (g/cm³)
+            max_melting_point_k:
+              type: number
+              description: Maximum melting point (K)
+            phase:
+              type: string
+              enum: [solid, molten salt]
+              description: Material phase
+
+    MaterialQueryResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [completed, failed]
+        outputs:
+          type: object
+          properties:
+            materials:
+              type: array
+              items:
+                $ref: '#/components/schemas/MaterialRecord'
+            count:
+              type: integer
+
+    MaterialPropertiesRequest:
+      type: object
+      required: [material_id]
+      properties:
+        material_id:
+          type: string
+          description: Material identifier (e.g., "Li4SiO4")
+
+    MaterialPropertiesResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [completed, failed]
+        material_id:
+          type: string
+        outputs:
+          $ref: '#/components/schemas/MaterialRecord'
+        provenance:
+          type: object
+          properties:
+            source:
+              type: string
+            catalog_version:
+              type: string
+
+    MaterialRecord:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        formula:
+          type: string
+        lithium_density:
+          type: number
+          description: Lithium density (g/cm³)
+        melting_point_k:
+          type: number
+          description: Melting point (K)
+        thermal_conductivity:
+          type: number
+          description: Thermal conductivity (W/m·K)
+        li6_natural_abundance:
+          type: number
+          description: Natural Li-6 isotope abundance
+        phase:
+          type: string
+        data_source:
+          type: string
+
+    PhaseDiagramRequest:
+      type: object
+      required: [system]
+      properties:
+        system:
+          type: string
+          description: Material system (e.g., "Li2O-SiO2" or "LiF-BeF2")
+
+    PhaseDiagramResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [completed, failed]
+        system:
+          type: string
+        outputs:
+          type: object
+          properties:
+            phases:
+              type: array
+              items:
+                type: string
+            eutectic_points:
+              type: array
+              items:
+                type: object
+                properties:
+                  composition:
+                    type: string
+                  temperature_k:
+                    type: number
+            liquidus_data:
+              type: string
+        provenance:
+          type: object
+          properties:
+            source:
+              type: string
+
+    ExperimentSearchRequest:
+      type: object
+      properties:
+        criteria:
+          type: object
+          properties:
+            material:
+              type: string
+              description: Material formula
+            property:
+              type: string
+              description: Property measured (e.g., "tritium_retention")
+            year_min:
+              type: integer
+              description: Minimum publication year
+
+    ExperimentSearchResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [completed, failed]
+        outputs:
+          type: object
+          properties:
+            experiments:
+              type: array
+              items:
+                $ref: '#/components/schemas/ExperimentRecord'
+            count:
+              type: integer
+
+    ExperimentRecord:
+      type: object
+      properties:
+        id:
+          type: string
+        material:
+          type: string
+        property:
+          type: string
+        value:
+          type: number
+        temperature_k:
+          type: number
+        reference:
+          type: string
+
+    ErrorResponse:
+      type: object
+      required: [error, request_id]
+      properties:
+        request_id:
+          type: string
+          format: uuid
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            details:
+              type: object
+
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+    InternalError:
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
