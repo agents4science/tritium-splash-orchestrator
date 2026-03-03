@@ -1,0 +1,374 @@
+"""Orchestrator agent for coordinating multi-service scientific workflows."""
+
+import asyncio
+import re
+import uuid
+from datetime import datetime, timezone
+from typing import Any
+
+from academy.agent import Agent, Handle, action
+
+
+class OrchestratorAgent(Agent):
+    """Central orchestrator for Splash workflow execution.
+
+    Implements the Hub-and-Spoke pattern: receives compositions,
+    resolves dependencies, dispatches to WG service agents,
+    and aggregates results with full provenance tracking.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self._version = "1.0.0"
+        self._services: dict[str, Handle] = {}
+        self._executions: dict[str, dict] = {}
+
+    @action
+    async def health(self) -> dict:
+        """Health check endpoint."""
+        return {
+            "status": "healthy",
+            "version": self._version,
+            "service": "orchestrator",
+            "registered_services": list(self._services.keys()),
+        }
+
+    @action
+    async def register_service(self, service_name: str, service: Handle) -> dict:
+        """Register a WG service agent for workflow dispatch.
+
+        Args:
+            service_name: Service identifier (e.g., "chemistry", "neutronics")
+            service: Handle to the service agent
+
+        Returns:
+            Registration confirmation
+        """
+        self._services[service_name] = service
+        print(f"[Orchestrator] Registered service: {service_name}")
+
+        # Verify service health
+        try:
+            health = await service.health()
+            return {
+                "status": "registered",
+                "service": service_name,
+                "service_health": health,
+            }
+        except Exception as e:
+            return {
+                "status": "registered_with_warning",
+                "service": service_name,
+                "warning": f"Health check failed: {e}",
+            }
+
+    @action
+    async def execute_composition(
+        self,
+        composition: dict,
+        parameters: dict | None = None,
+    ) -> dict:
+        """Execute a workflow composition.
+
+        Parses the composition, resolves the step dependency graph,
+        executes steps in topological order, and returns aggregated results.
+
+        Args:
+            composition: Workflow composition conforming to composition.schema.json
+            parameters: Runtime parameter overrides
+
+        Returns:
+            Execution results with provenance
+        """
+        execution_id = str(uuid.uuid4())
+        composition_id = composition.get("id", str(uuid.uuid4()))
+        parameters = parameters or {}
+
+        print(f"\n{'='*60}")
+        print(f"[Orchestrator] Starting execution: {execution_id[:8]}...")
+        print(f"[Orchestrator] Composition: {composition.get('name', 'unnamed')}")
+        print(f"{'='*60}\n")
+
+        # Initialize execution record
+        execution = {
+            "execution_id": execution_id,
+            "composition_id": composition_id,
+            "status": "running",
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            "step_results": {},
+            "provenance": {
+                "agents": [],
+                "activities": [],
+            },
+        }
+        self._executions[execution_id] = execution
+
+        # Merge default parameters with runtime overrides
+        resolved_params = {}
+        for name, param_def in composition.get("parameters", {}).items():
+            if name in parameters:
+                resolved_params[name] = parameters[name]
+            elif "default" in param_def:
+                resolved_params[name] = param_def["default"]
+            elif param_def.get("required", False):
+                return self._execution_error(
+                    execution, f"Missing required parameter: {name}"
+                )
+
+        print(f"[Orchestrator] Resolved parameters: {resolved_params}")
+
+        # Build dependency graph and get execution order
+        steps = composition.get("steps", [])
+        try:
+            execution_order = self._topological_sort(steps)
+        except ValueError as e:
+            return self._execution_error(execution, str(e))
+
+        print(f"[Orchestrator] Execution order: {[s['id'] for s in execution_order]}")
+
+        # Execute steps in order
+        context = {
+            "parameters": resolved_params,
+            "steps": {},
+        }
+
+        for step in execution_order:
+            step_id = step["id"]
+            print(f"\n[Orchestrator] Executing step: {step_id}")
+
+            try:
+                result = await self._execute_step(step, context, execution)
+                context["steps"][step_id] = {"outputs": result.get("outputs", {})}
+                execution["step_results"][step_id] = {
+                    "status": "completed",
+                    "outputs": result.get("outputs", {}),
+                    "metrics": result.get("metrics", {}),
+                }
+                print(f"[Orchestrator] Step {step_id} completed")
+            except Exception as e:
+                print(f"[Orchestrator] Step {step_id} failed: {e}")
+                execution["step_results"][step_id] = {
+                    "status": "failed",
+                    "error": str(e),
+                }
+                execution["status"] = "failed"
+                execution["completed_at"] = datetime.now(timezone.utc).isoformat()
+                return execution
+
+        # All steps completed
+        execution["status"] = "completed"
+        execution["completed_at"] = datetime.now(timezone.utc).isoformat()
+
+        print(f"\n{'='*60}")
+        print(f"[Orchestrator] Execution completed: {execution_id[:8]}...")
+        print(f"{'='*60}\n")
+
+        return execution
+
+    async def _execute_step(
+        self,
+        step: dict,
+        context: dict,
+        execution: dict,
+    ) -> dict:
+        """Execute a single workflow step.
+
+        Args:
+            step: Step definition from composition
+            context: Current execution context with parameters and prior results
+            execution: Execution record for provenance
+
+        Returns:
+            Step execution result
+        """
+        service_name = step["service"]
+        action_name = step["action"]
+        step_id = step["id"]
+
+        # Handle orchestrator's own actions
+        if service_name == "orchestrator":
+            return await self._execute_local_action(action_name, step, context)
+
+        # Get service handle
+        service = self._services.get(service_name)
+        if not service:
+            raise ValueError(f"Service not registered: {service_name}")
+
+        # Resolve input templates
+        inputs = self._resolve_templates(step.get("inputs", {}), context)
+        print(f"[Orchestrator] Resolved inputs for {step_id}: {inputs}")
+
+        # Record provenance
+        activity_id = f"{execution['execution_id']}/{step_id}"
+        execution["provenance"]["activities"].append({
+            "id": activity_id,
+            "type": action_name,
+            "agent_id": service_name,
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            "inputs": inputs,
+        })
+
+        # Dispatch to service
+        action_method = getattr(service, action_name, None)
+        if action_method is None:
+            raise ValueError(f"Action not found: {service_name}.{action_name}")
+
+        # Handle timeout
+        timeout = step.get("timeout_seconds", 300)
+        try:
+            result = await asyncio.wait_for(action_method(**inputs), timeout=timeout)
+        except asyncio.TimeoutError:
+            raise TimeoutError(f"Step {step_id} timed out after {timeout}s")
+
+        return result
+
+    async def _execute_local_action(
+        self,
+        action_name: str,
+        step: dict,
+        context: dict,
+    ) -> dict:
+        """Execute an orchestrator-local action (e.g., aggregate_results).
+
+        Args:
+            action_name: Name of the local action
+            step: Step definition
+            context: Execution context
+
+        Returns:
+            Action result
+        """
+        inputs = self._resolve_templates(step.get("inputs", {}), context)
+
+        if action_name == "aggregate_results":
+            # Simple aggregation: evaluate formula if provided
+            formula = inputs.get("formula", "")
+            result_vars = {k: v for k, v in inputs.items() if k != "formula"}
+
+            print(f"[Orchestrator] Aggregating: {formula}")
+            print(f"[Orchestrator] Variables: {result_vars}")
+
+            # Very simple expression evaluation for the demo
+            # In production, use a proper expression parser
+            aggregated = {}
+            if formula:
+                # Parse "tbr = tritium_produced * (1 - tritium_retained)"
+                if "=" in formula:
+                    var_name, expr = formula.split("=", 1)
+                    var_name = var_name.strip()
+
+                    # Substitute values
+                    for k, v in result_vars.items():
+                        expr = expr.replace(k, str(v))
+
+                    try:
+                        # Safe eval for simple math
+                        value = eval(expr, {"__builtins__": {}}, {})
+                        aggregated[var_name] = round(value, 4)
+                    except Exception as e:
+                        aggregated["formula_error"] = str(e)
+
+            aggregated.update(result_vars)
+
+            return {
+                "status": "completed",
+                "outputs": aggregated,
+            }
+
+        raise ValueError(f"Unknown orchestrator action: {action_name}")
+
+    def _resolve_templates(self, obj: Any, context: dict) -> Any:
+        """Resolve {{ template }} expressions in inputs.
+
+        Supports:
+            {{ parameters.name }} - Global parameters
+            {{ steps.step_id.outputs.field }} - Prior step outputs
+
+        Args:
+            obj: Object potentially containing template strings
+            context: Context with parameters and step results
+
+        Returns:
+            Object with templates resolved
+        """
+        if isinstance(obj, str):
+            # Find all {{ ... }} patterns
+            pattern = r"\{\{\s*([^}]+)\s*\}\}"
+            matches = re.findall(pattern, obj)
+
+            for match in matches:
+                path = match.strip().split(".")
+                value = context
+                try:
+                    for key in path:
+                        value = value[key]
+                    # Replace the template with the value
+                    if obj == "{{ " + match + " }}" or obj == "{{" + match + "}}":
+                        # Entire string is template, return the value directly
+                        return value
+                    else:
+                        # Template is part of larger string
+                        obj = obj.replace("{{ " + match + " }}", str(value))
+                        obj = obj.replace("{{" + match + "}}", str(value))
+                except (KeyError, TypeError):
+                    pass  # Leave unresolved templates as-is
+
+            return obj
+
+        elif isinstance(obj, dict):
+            return {k: self._resolve_templates(v, context) for k, v in obj.items()}
+
+        elif isinstance(obj, list):
+            return [self._resolve_templates(item, context) for item in obj]
+
+        return obj
+
+    def _topological_sort(self, steps: list[dict]) -> list[dict]:
+        """Sort steps by dependency order.
+
+        Args:
+            steps: List of step definitions
+
+        Returns:
+            Steps in execution order
+
+        Raises:
+            ValueError: If circular dependency detected
+        """
+        # Build adjacency list
+        step_map = {s["id"]: s for s in steps}
+        in_degree = {s["id"]: 0 for s in steps}
+        graph = {s["id"]: [] for s in steps}
+
+        for step in steps:
+            for dep in step.get("depends_on", []):
+                if dep not in step_map:
+                    raise ValueError(f"Unknown dependency: {dep}")
+                graph[dep].append(step["id"])
+                in_degree[step["id"]] += 1
+
+        # Kahn's algorithm
+        queue = [sid for sid, deg in in_degree.items() if deg == 0]
+        result = []
+
+        while queue:
+            current = queue.pop(0)
+            result.append(step_map[current])
+
+            for neighbor in graph[current]:
+                in_degree[neighbor] -= 1
+                if in_degree[neighbor] == 0:
+                    queue.append(neighbor)
+
+        if len(result) != len(steps):
+            raise ValueError("Circular dependency detected in workflow")
+
+        return result
+
+    def _execution_error(self, execution: dict, message: str) -> dict:
+        """Record execution error and return failure result."""
+        execution["status"] = "failed"
+        execution["error"] = message
+        execution["completed_at"] = datetime.now(timezone.utc).isoformat()
+        print(f"[Orchestrator] ERROR: {message}")
+        return execution

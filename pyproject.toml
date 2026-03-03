@@ -1,0 +1,66 @@
+[project]
+name = "splash-orchestrator"
+version = "0.1.0"
+description = "Autonomous science orchestration for fusion research - Tritium breeding workflow demo"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "BSD-3-Clause" }
+authors = [
+    { name = "Splash Team", email = "splash@anl.gov" }
+]
+keywords = ["fusion", "tritium", "orchestration", "agents", "scientific-workflows"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: BSD License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+
+dependencies = [
+    "academy-py>=0.1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.4",
+    "mypy>=1.10",
+]
+hpc = [
+    "globus-compute-sdk>=2.0",
+]
+
+[project.scripts]
+splash = "src.main:cli"
+
+[project.urls]
+Homepage = "https://github.com/agents4science/tritium-splash-orchestrator"
+Documentation = "https://github.com/agents4science/tritium-splash-orchestrator#readme"
+Repository = "https://github.com/agents4science/tritium-splash-orchestrator.git"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W", "UP"]
+
+[tool.mypy]
+python_version = "3.11"
+warn_return_any = true
+warn_unused_ignores = true
