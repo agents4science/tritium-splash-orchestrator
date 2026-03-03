@@ -21,3 +21,5 @@ Thumbs.db
 dist/
 build/
 .claude/
+__pycache__/
+*.pyc

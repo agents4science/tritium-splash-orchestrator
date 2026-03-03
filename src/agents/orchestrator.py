@@ -67,6 +67,7 @@ class OrchestratorAgent(Agent):
         self,
         composition: dict,
         parameters: dict | None = None,
+        director: Handle | None = None,
     ) -> dict:
         """Execute a workflow composition.
 
@@ -76,6 +77,7 @@ class OrchestratorAgent(Agent):
         Args:
             composition: Workflow composition conforming to composition.schema.json
             parameters: Runtime parameter overrides
+            director: Optional DirectorAgent handle for adaptive control callbacks
 
         Returns:
             Execution results with provenance
@@ -145,6 +147,31 @@ class OrchestratorAgent(Agent):
                     "metrics": result.get("metrics", {}),
                 }
                 print(f"[Orchestrator] Step {step_id} completed")
+
+                # Director callback for adaptive control
+                if director:
+                    try:
+                        decision = await director.on_step_complete(
+                            step=step,
+                            result=result,
+                            context=context,
+                        )
+
+                        if decision.get("decision") == "abort":
+                            print(f"[Orchestrator] Director aborted: {decision.get('reason')}")
+                            execution["status"] = "aborted"
+                            execution["abort_reason"] = decision.get("reason")
+                            execution["completed_at"] = datetime.now(timezone.utc).isoformat()
+                            return execution
+
+                        if decision.get("modify_parameters"):
+                            print(f"[Orchestrator] Director modified parameters: {decision['modify_parameters']}")
+                            context["parameters"].update(decision["modify_parameters"])
+
+                    except Exception as e:
+                        print(f"[Orchestrator] Director callback failed: {e}")
+                        # Continue execution even if director fails
+
             except Exception as e:
                 print(f"[Orchestrator] Step {step_id} failed: {e}")
                 execution["step_results"][step_id] = {

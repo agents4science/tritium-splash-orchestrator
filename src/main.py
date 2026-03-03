@@ -9,7 +9,16 @@ Usage:
     python -m src.main path/to/composition.json
 
     # Run with parameter overrides
-    python -m src.main --param temperature_kelvin=800 --param blanket_material=Li2TiO3
+    python -m src.main --param temperature_kelvin=800
+
+    # Generate a workflow from an objective (planning mode)
+    python -m src.main --plan "maximize TBR for Li4SiO4 blanket"
+
+    # Run and analyze results with LLM
+    python -m src.main --analyze
+
+    # Run autonomous optimization campaign
+    python -m src.main --campaign "achieve TBR > 1.1" --max-iterations 5
 """
 
 import argparse
@@ -18,13 +27,20 @@ import json
 import sys
 from pathlib import Path
 
-from .workflows.runner import print_execution_summary, run_composition_file
+from .workflows.runner import (
+    plan_workflow,
+    print_analysis,
+    print_execution_summary,
+    run_campaign,
+    run_composition_file,
+    run_with_analysis,
+)
 
 
 def parse_args() -> argparse.Namespace:
     """Parse command line arguments."""
     parser = argparse.ArgumentParser(
-        description="Execute Splash workflow compositions",
+        description="Execute Splash workflow compositions with optional AI assistance",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -37,8 +53,17 @@ Examples:
     # Override parameters at runtime
     python -m src.main --param temperature_kelvin=800
 
-    # Output results as JSON
-    python -m src.main --json
+    # Generate a workflow from an objective
+    python -m src.main --plan "maximize TBR with Li2TiO3"
+
+    # Run and analyze results with LLM
+    python -m src.main --analyze
+
+    # Run autonomous optimization campaign
+    python -m src.main --campaign "achieve TBR > 1.1" --max-iterations 5
+
+    # Resume a paused campaign
+    python -m src.main --resume campaigns/campaign-abc123.json
         """,
     )
 
@@ -49,6 +74,7 @@ Examples:
         help="Path to composition JSON file (default: golden example)",
     )
 
+    # Basic options
     parser.add_argument(
         "--param",
         action="append",
@@ -66,6 +92,44 @@ Examples:
         "--validate-only",
         action="store_true",
         help="Validate composition without executing",
+    )
+
+    # Intelligence modes
+    parser.add_argument(
+        "--plan",
+        metavar="OBJECTIVE",
+        help="Generate a workflow composition from a high-level objective",
+    )
+
+    parser.add_argument(
+        "--analyze",
+        action="store_true",
+        help="Run workflow and analyze results with LLM",
+    )
+
+    parser.add_argument(
+        "--campaign",
+        metavar="OBJECTIVE",
+        help="Run autonomous optimization campaign for objective",
+    )
+
+    parser.add_argument(
+        "--max-iterations",
+        type=int,
+        default=10,
+        help="Maximum iterations for campaign (default: 10)",
+    )
+
+    parser.add_argument(
+        "--resume",
+        metavar="PATH",
+        help="Resume a paused campaign from state file",
+    )
+
+    parser.add_argument(
+        "--campaign-dir",
+        default="campaigns",
+        help="Directory for campaign state files (default: campaigns)",
     )
 
     return parser.parse_args()
@@ -99,33 +163,214 @@ async def main() -> int:
     """Main entry point."""
     args = parse_args()
 
-    # Check composition file exists
-    composition_path = Path(args.composition)
-    if not composition_path.exists():
-        print(f"Error: Composition file not found: {composition_path}")
-        return 1
-
     # Parse parameter overrides
     parameters = parse_parameters(args.param)
     if parameters:
         print(f"Parameter overrides: {parameters}")
 
+    # Mode 1: Planning - generate composition from objective
+    if args.plan:
+        return await handle_plan(args)
+
+    # Mode 2: Campaign - autonomous optimization
+    if args.campaign:
+        return await handle_campaign(args, parameters)
+
+    # Mode 3: Resume campaign
+    if args.resume:
+        return await handle_resume(args)
+
+    # Check composition file exists for other modes
+    composition_path = Path(args.composition)
+    if not composition_path.exists():
+        print(f"Error: Composition file not found: {composition_path}")
+        return 1
+
     # Validate only mode
     if args.validate_only:
-        print(f"Validating: {composition_path}")
-        try:
-            with open(composition_path) as f:
-                composition = json.load(f)
-            print(f"✓ Valid JSON")
-            print(f"  Name: {composition.get('name', 'unnamed')}")
-            print(f"  Version: {composition.get('version', 'unknown')}")
-            print(f"  Steps: {len(composition.get('steps', []))}")
-            return 0
-        except json.JSONDecodeError as e:
-            print(f"✗ Invalid JSON: {e}")
+        return handle_validate(composition_path)
+
+    # Mode 4: Run with analysis
+    if args.analyze:
+        return await handle_analyze(args, composition_path, parameters)
+
+    # Mode 5: Standard execution
+    return await handle_execute(args, composition_path, parameters)
+
+
+async def handle_plan(args: argparse.Namespace) -> int:
+    """Handle --plan mode: generate workflow from objective."""
+    print(f"\n[Main] Planning workflow for: {args.plan}")
+
+    try:
+        result = await plan_workflow(
+            objective=args.plan,
+            constraints=parse_parameters(args.param),
+        )
+
+        if result.get("status") != "success":
+            print(f"Error: {result.get('error', 'Unknown error')}")
+            if "raw_response" in result:
+                print(f"Raw LLM response:\n{result['raw_response']}")
             return 1
 
-    # Run the workflow
+        composition = result["composition"]
+
+        if args.json:
+            print(json.dumps(composition, indent=2))
+        else:
+            print("\n" + "=" * 60)
+            print("GENERATED COMPOSITION")
+            print("=" * 60)
+            print(f"Name: {composition.get('name', 'unnamed')}")
+            print(f"Description: {composition.get('description', 'N/A')}")
+            print(f"Steps: {[s['id'] for s in composition.get('steps', [])]}")
+            print("\nFull composition:")
+            print(json.dumps(composition, indent=2))
+
+        return 0
+
+    except Exception as e:
+        print(f"Error: {e}")
+        import traceback
+        traceback.print_exc()
+        return 1
+
+
+async def handle_campaign(args: argparse.Namespace, parameters: dict) -> int:
+    """Handle --campaign mode: autonomous optimization."""
+    constraints = {
+        "max_iterations": args.max_iterations,
+        **parameters,
+    }
+
+    print(f"\n[Main] Starting campaign: {args.campaign}")
+    print(f"[Main] Constraints: {constraints}")
+
+    try:
+        # Use composition as base if provided and exists
+        base_path = None
+        composition_path = Path(args.composition)
+        if composition_path.exists():
+            base_path = str(composition_path)
+
+        result = await run_campaign(
+            objective=args.campaign,
+            constraints=constraints,
+            base_composition_path=base_path,
+            campaign_dir=args.campaign_dir,
+        )
+
+        if args.json:
+            print(json.dumps(result, indent=2, default=str))
+        else:
+            print("\n" + "=" * 60)
+            print("CAMPAIGN RESULT")
+            print("=" * 60)
+            summary = result.get("summary", {})
+            print(f"Status: {summary.get('status', 'unknown')}")
+            print(f"Iterations: {summary.get('iteration', 0)}")
+            print(f"Best TBR: {summary.get('best_tbr', 'N/A')}")
+            print(f"Best parameters: {summary.get('best_parameters', {})}")
+            print(f"State saved to: {result.get('state_path', 'N/A')}")
+
+        return 0 if result.get("campaign_status") in ("converged", "completed") else 1
+
+    except Exception as e:
+        print(f"Error: {e}")
+        import traceback
+        traceback.print_exc()
+        return 1
+
+
+async def handle_resume(args: argparse.Namespace) -> int:
+    """Handle --resume mode: continue paused campaign."""
+    from .campaign import CampaignState
+
+    state_path = Path(args.resume)
+    if not state_path.exists():
+        print(f"Error: Campaign state file not found: {state_path}")
+        return 1
+
+    try:
+        campaign = CampaignState.load(state_path)
+        print(f"\n[Main] Resuming campaign: {campaign.id}")
+        print(f"[Main] Objective: {campaign.objective}")
+        print(f"[Main] Current iteration: {campaign.iteration}")
+
+        # TODO: Implement actual resume logic
+        # For now, start a new campaign with same objective
+        result = await run_campaign(
+            objective=campaign.objective,
+            constraints=campaign.constraints,
+            campaign_dir=args.campaign_dir,
+        )
+
+        return 0 if result.get("campaign_status") == "converged" else 1
+
+    except Exception as e:
+        print(f"Error: {e}")
+        import traceback
+        traceback.print_exc()
+        return 1
+
+
+def handle_validate(composition_path: Path) -> int:
+    """Handle --validate-only mode."""
+    print(f"Validating: {composition_path}")
+    try:
+        with open(composition_path) as f:
+            composition = json.load(f)
+        print("✓ Valid JSON")
+        print(f"  Name: {composition.get('name', 'unnamed')}")
+        print(f"  Version: {composition.get('version', 'unknown')}")
+        print(f"  Steps: {len(composition.get('steps', []))}")
+        return 0
+    except json.JSONDecodeError as e:
+        print(f"✗ Invalid JSON: {e}")
+        return 1
+
+
+async def handle_analyze(
+    args: argparse.Namespace,
+    composition_path: Path,
+    parameters: dict,
+) -> int:
+    """Handle --analyze mode: run and analyze with LLM."""
+    try:
+        with open(composition_path) as f:
+            composition = json.load(f)
+
+        result = await run_with_analysis(
+            composition=composition,
+            parameters=parameters,
+            objective=composition.get("description", "Analyze the results"),
+        )
+
+        execution = result["execution"]
+        analysis = result["analysis"]
+
+        if args.json:
+            print(json.dumps(result, indent=2, default=str))
+        else:
+            print_execution_summary(execution)
+            print_analysis(analysis)
+
+        return 0 if execution.get("status") == "completed" else 1
+
+    except Exception as e:
+        print(f"Error: {e}")
+        import traceback
+        traceback.print_exc()
+        return 1
+
+
+async def handle_execute(
+    args: argparse.Namespace,
+    composition_path: Path,
+    parameters: dict,
+) -> int:
+    """Handle standard execution mode."""
     try:
         result = await run_composition_file(composition_path, parameters)
 
@@ -134,7 +379,6 @@ async def main() -> int:
         else:
             print_execution_summary(result)
 
-        # Return non-zero if execution failed
         return 0 if result.get("status") == "completed" else 1
 
     except Exception as e:
