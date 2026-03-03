@@ -1,4 +1,6 @@
-# Splash Orchestration API Contracts
+# Splash Orchestrator
+
+**Contracts + Reference Implementation for Autonomous Scientific Workflows**
 
 ## What is Splash?
 
@@ -8,28 +10,36 @@ Fusion reactors require tritium fuel, but tritium is scarce. Breeding tritium fr
 
 Splash changes this by providing a unified orchestration layer that coordinates heterogeneous scientific services while preserving each domain's autonomy and expertise.
 
-## Why This Repository?
+## What's in This Repository?
 
-This repository defines the **canonical API contracts** for inter-service communication in Splash. It is the single source of truth that enables:
+This repository provides **two complementary components**:
 
-- **Independent WG development**: Each Working Group (Chemistry, Neutronics, Materials, etc.) owns their service implementation and can evolve it independently—as long as they honor the contract.
-- **System coherence**: The Orchestrator can compose multi-step workflows across services without tight coupling to implementation details.
-- **Reproducibility**: Standardized provenance tracking ensures every workflow execution can be audited and reproduced.
-- **Onboarding**: New services and WGs can integrate by implementing the contract, not by understanding the entire system.
+### 1. API Contracts (schemas/, apis/)
 
-Without explicit contracts, distributed systems drift. Contracts make integration failures visible at PR time, not production time.
+Canonical interface definitions that enable independent Working Groups to develop services without tight coupling:
+
+- **Composition schema**: How workflows are defined
+- **Evaluation schema**: How results are reported
+- **Provenance schema**: How execution is audited
+- **OpenAPI specs**: Service-specific endpoints
+
+Contracts make integration failures visible at PR time, not production time.
+
+### 2. Reference Implementation (src/)
+
+A working orchestration system built on [Academy](https://github.com/agents4science/academy), demonstrating:
+
+- **Multi-agent coordination**: Orchestrator dispatches to domain services
+- **LLM-powered intelligence**: Planning, adaptive control, and autonomous optimization
+- **Campaign management**: Iterative experiments with state persistence
+
+The reference implementation uses dummy physics models—real WG services would implement actual simulations.
 
 ## Vision
 
-Splash aims to be **the first open contract for heterogeneous AI-orchestrated scientific workflows**. The patterns established here—schema-driven composition, explicit provenance, governance-controlled evolution—are applicable beyond fusion to any domain requiring coordinated autonomous experimentation.
+Splash aims to be **the first open framework for heterogeneous AI-orchestrated scientific workflows**. The patterns established here—schema-driven composition, explicit provenance, LLM-guided optimization—are applicable beyond fusion to any domain requiring coordinated autonomous experimentation.
 
 This aligns with the broader DOE vision of self-driving laboratories where AI agents propose hypotheses, design experiments, execute simulations, and iterate—all with minimal human intervention but full auditability.
-
-## Purpose
-
-- Define stable, versioned interfaces between heterogeneous scientific services
-- Enable independent development by WGs while maintaining system coherence
-- Establish provenance and reproducibility standards for AI-orchestrated workflows
 
 ## Repository Structure
 
