@@ -1,0 +1,154 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://splash.anl.gov/schemas/provenance/v1.0.0",
+  "title": "Splash Provenance Record",
+  "description": "Captures full provenance for reproducibility and auditing of workflow executions",
+  "type": "object",
+  "required": ["version", "execution_id", "created_at", "agents", "activities"],
+  "properties": {
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$"
+    },
+    "execution_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "agents": {
+      "type": "array",
+      "description": "Services and actors involved in execution",
+      "items": {
+        "$ref": "#/definitions/agent"
+      }
+    },
+    "activities": {
+      "type": "array",
+      "description": "Actions performed during execution",
+      "items": {
+        "$ref": "#/definitions/activity"
+      }
+    },
+    "entities": {
+      "type": "array",
+      "description": "Data artifacts produced or consumed",
+      "items": {
+        "$ref": "#/definitions/entity"
+      }
+    },
+    "derivations": {
+      "type": "array",
+      "description": "Relationships showing how entities were derived",
+      "items": {
+        "$ref": "#/definitions/derivation"
+      }
+    }
+  },
+  "definitions": {
+    "agent": {
+      "type": "object",
+      "required": ["id", "type"],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["service", "user", "orchestrator", "model"]
+        },
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "attributes": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "activity": {
+      "type": "object",
+      "required": ["id", "type", "agent_id"],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "agent_id": {
+          "type": "string"
+        },
+        "started_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "ended_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Entity IDs consumed"
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Entity IDs produced"
+        }
+      }
+    },
+    "entity": {
+      "type": "object",
+      "required": ["id", "type"],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "uri": {
+          "type": "string",
+          "format": "uri"
+        },
+        "checksum": {
+          "type": "string"
+        },
+        "generated_by": {
+          "type": "string",
+          "description": "Activity ID that generated this entity"
+        },
+        "attributes": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "derivation": {
+      "type": "object",
+      "required": ["generated_entity", "used_entity"],
+      "properties": {
+        "generated_entity": {
+          "type": "string"
+        },
+        "used_entity": {
+          "type": "string"
+        },
+        "activity": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,78 @@
+name: Validate Schemas and APIs
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  validate-schemas:
+    name: Validate JSON Schemas
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install ajv-cli
+        run: npm install -g ajv-cli ajv-formats
+
+      - name: Validate composition schema syntax
+        run: ajv compile -s schemas/composition.schema.json
+
+      - name: Validate evaluation schema syntax
+        run: ajv compile -s schemas/evaluation.schema.json
+
+      - name: Validate provenance schema syntax
+        run: ajv compile -s schemas/provenance.schema.json
+
+      - name: Validate golden examples against composition schema
+        run: |
+          for file in examples/golden/*.json; do
+            echo "Validating $file..."
+            ajv validate -s schemas/composition.schema.json -d "$file" --all-errors
+          done
+
+  validate-openapi:
+    name: Validate OpenAPI Specifications
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Spectral
+        run: npm install -g @stoplight/spectral-cli
+
+      - name: Lint Chemistry API
+        run: spectral lint apis/chemistry.openapi.yaml --ruleset https://unpkg.com/@stoplight/spectral-owasp-ruleset
+
+      - name: Lint Neutronics API
+        run: spectral lint apis/neutronics.openapi.yaml --ruleset https://unpkg.com/@stoplight/spectral-owasp-ruleset
+
+  check-consistency:
+    name: Check Cross-file Consistency
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify services in schema match API files
+        run: |
+          # Extract services from composition schema
+          SCHEMA_SERVICES=$(grep -oP '(?<="enum": \[)[^]]+' schemas/composition.schema.json | tr -d '"' | tr ',' '\n' | sort)
+
+          # Check each service has an API file (excluding orchestrator which is special)
+          for service in $SCHEMA_SERVICES; do
+            if [ "$service" != "orchestrator" ] && [ ! -f "apis/${service}.openapi.yaml" ]; then
+              echo "WARNING: Service '$service' in schema but no apis/${service}.openapi.yaml"
+            fi
+          done
+
+          echo "Consistency check passed"

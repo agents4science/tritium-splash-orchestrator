@@ -1,0 +1,342 @@
+openapi: 3.0.3
+info:
+  title: Splash Neutronics Service API
+  description: |
+    Neutronics WG service for neutron transport simulations, criticality calculations, and reactor physics.
+
+    **Owner**: Neutronics Working Group
+  version: 1.0.0
+  contact:
+    name: Neutronics WG
+
+servers:
+  - url: https://splash.anl.gov/neutronics/v1
+    description: Production
+  - url: https://splash-dev.anl.gov/neutronics/v1
+    description: Development
+
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: Health check endpoint
+      tags: [System]
+      responses:
+        '200':
+          description: Service health status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+  /actions/create_geometry:
+    post:
+      operationId: createGeometry
+      summary: Create simulation geometry
+      tags: [Actions]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/CompositionId'
+        - $ref: '#/components/parameters/StepId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateGeometryRequest'
+      responses:
+        '200':
+          description: Geometry created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateGeometryResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /actions/run_transport:
+    post:
+      operationId: runTransport
+      summary: Run Monte Carlo neutron transport simulation
+      tags: [Actions]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/CompositionId'
+        - $ref: '#/components/parameters/StepId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransportRequest'
+      responses:
+        '202':
+          description: Simulation accepted (long-running)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AsyncOperationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /actions/calculate_criticality:
+    post:
+      operationId: calculateCriticality
+      summary: Calculate k-effective for geometry
+      tags: [Actions]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/CompositionId'
+        - $ref: '#/components/parameters/StepId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CriticalityRequest'
+      responses:
+        '202':
+          description: Calculation accepted (long-running)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AsyncOperationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /operations/{operation_id}:
+    get:
+      operationId: getOperation
+      summary: Get status of async operation
+      tags: [Operations]
+      parameters:
+        - name: operation_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Operation status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationStatusResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+components:
+  parameters:
+    RequestId:
+      name: X-Request-ID
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Unique request ID for idempotency
+
+    CompositionId:
+      name: X-Composition-ID
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Parent composition ID
+
+    StepId:
+      name: X-Step-ID
+      in: header
+      required: true
+      schema:
+        type: string
+      description: Current step ID within composition
+
+  schemas:
+    HealthResponse:
+      type: object
+      required: [status, version, timestamp]
+      properties:
+        status:
+          type: string
+          enum: [healthy, degraded, unhealthy]
+        version:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+
+    CreateGeometryRequest:
+      type: object
+      required: [geometry_type, material]
+      properties:
+        geometry_type:
+          type: string
+          enum: [cylindrical_blanket, spherical, slab, custom]
+        inner_radius_cm:
+          type: number
+        outer_radius_cm:
+          type: number
+        thickness_cm:
+          type: number
+        material:
+          type: string
+          description: Material specification
+        cad_file_uri:
+          type: string
+          format: uri
+          description: URI to CAD file for custom geometry
+
+    CreateGeometryResponse:
+      type: object
+      properties:
+        request_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [completed, failed]
+        outputs:
+          type: object
+          properties:
+            geometry_id:
+              type: string
+              format: uuid
+            cell_count:
+              type: integer
+            volume_cm3:
+              type: number
+
+    TransportRequest:
+      type: object
+      required: [geometry_id, particles]
+      properties:
+        geometry_id:
+          type: string
+          format: uuid
+        source_energy_mev:
+          type: number
+          default: 14.1
+        source_distribution:
+          type: string
+          enum: [point, uniform, custom]
+          default: uniform
+        particles:
+          type: integer
+          minimum: 1000
+          maximum: 100000000
+        tallies:
+          type: array
+          items:
+            type: string
+            enum: [tritium_production, heat_deposition, neutron_flux, dose_rate]
+
+    CriticalityRequest:
+      type: object
+      required: [geometry_id]
+      properties:
+        geometry_id:
+          type: string
+          format: uuid
+        cycles:
+          type: integer
+          default: 100
+        particles_per_cycle:
+          type: integer
+          default: 10000
+        inactive_cycles:
+          type: integer
+          default: 20
+
+    AsyncOperationResponse:
+      type: object
+      properties:
+        request_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [accepted]
+        operation_id:
+          type: string
+          format: uuid
+        estimated_duration_seconds:
+          type: integer
+
+    OperationStatusResponse:
+      type: object
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [running, completed, failed]
+        progress:
+          type: number
+          minimum: 0
+          maximum: 1
+        outputs:
+          type: object
+          description: Results when completed
+          properties:
+            tritium_production_rate:
+              type: number
+            heat_deposition_w:
+              type: number
+            k_effective:
+              type: number
+            std_dev:
+              type: number
+        error:
+          $ref: '#/components/schemas/Error'
+
+    Error:
+      type: object
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        details:
+          type: object
+
+    ErrorResponse:
+      type: object
+      required: [error, request_id]
+      properties:
+        request_id:
+          type: string
+          format: uuid
+        error:
+          $ref: '#/components/schemas/Error'
+
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+    InternalError:
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'

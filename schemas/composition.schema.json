@@ -1,0 +1,144 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://splash.anl.gov/schemas/composition/v1.0.0",
+  "title": "Splash Workflow Composition",
+  "description": "Defines a composable workflow for orchestrating heterogeneous scientific services",
+  "type": "object",
+  "required": ["version", "id", "name", "steps"],
+  "properties": {
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "Schema version (semver)"
+    },
+    "id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Unique identifier for this composition"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Human-readable name for the workflow"
+    },
+    "description": {
+      "type": "string",
+      "description": "Optional description of workflow purpose"
+    },
+    "metadata": {
+      "type": "object",
+      "description": "Arbitrary key-value metadata",
+      "additionalProperties": true
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Ordered list of workflow steps",
+      "items": {
+        "$ref": "#/definitions/step"
+      }
+    },
+    "parameters": {
+      "type": "object",
+      "description": "Global parameters available to all steps",
+      "additionalProperties": {
+        "$ref": "#/definitions/parameter"
+      }
+    }
+  },
+  "definitions": {
+    "step": {
+      "type": "object",
+      "required": ["id", "service", "action"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]*$",
+          "description": "Unique step identifier within this composition"
+        },
+        "name": {
+          "type": "string",
+          "description": "Human-readable step name"
+        },
+        "service": {
+          "type": "string",
+          "enum": ["chemistry", "neutronics", "materials", "orchestrator"],
+          "description": "Target service for this step"
+        },
+        "action": {
+          "type": "string",
+          "description": "Action to invoke on the service (must match service API)"
+        },
+        "inputs": {
+          "type": "object",
+          "description": "Input parameters for this step",
+          "additionalProperties": true
+        },
+        "depends_on": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Step IDs that must complete before this step runs"
+        },
+        "condition": {
+          "type": "string",
+          "description": "Optional condition expression for conditional execution"
+        },
+        "retry": {
+          "$ref": "#/definitions/retryPolicy"
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400,
+          "description": "Maximum execution time in seconds"
+        }
+      }
+    },
+    "parameter": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["string", "number", "integer", "boolean", "array", "object"]
+        },
+        "default": {
+          "description": "Default value if not provided at runtime"
+        },
+        "description": {
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "retryPolicy": {
+      "type": "object",
+      "properties": {
+        "max_attempts": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 1
+        },
+        "backoff_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 5
+        },
+        "retry_on": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Error types that trigger retry"
+        }
+      }
+    }
+  }
+}

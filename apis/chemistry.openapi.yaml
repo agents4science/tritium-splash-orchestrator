@@ -1,0 +1,240 @@
+openapi: 3.0.3
+info:
+  title: Splash Chemistry Service API
+  description: |
+    Chemistry WG service for molecular simulation, reaction modeling, and chemical process analysis.
+
+    **Owner**: Chemistry Working Group
+  version: 1.0.0
+  contact:
+    name: Chemistry WG
+
+servers:
+  - url: https://splash.anl.gov/chemistry/v1
+    description: Production
+  - url: https://splash-dev.anl.gov/chemistry/v1
+    description: Development
+
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: Health check endpoint
+      tags: [System]
+      responses:
+        '200':
+          description: Service health status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+  /actions/analyze_retention:
+    post:
+      operationId: analyzeRetention
+      summary: Analyze tritium retention in materials
+      tags: [Actions]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/CompositionId'
+        - $ref: '#/components/parameters/StepId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RetentionAnalysisRequest'
+      responses:
+        '200':
+          description: Analysis complete
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RetentionAnalysisResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /actions/predict_reaction:
+    post:
+      operationId: predictReaction
+      summary: Predict reaction rates and products
+      tags: [Actions]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/CompositionId'
+        - $ref: '#/components/parameters/StepId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReactionPredictionRequest'
+      responses:
+        '200':
+          description: Prediction complete
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReactionPredictionResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+components:
+  parameters:
+    RequestId:
+      name: X-Request-ID
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Unique request ID for idempotency
+
+    CompositionId:
+      name: X-Composition-ID
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Parent composition ID
+
+    StepId:
+      name: X-Step-ID
+      in: header
+      required: true
+      schema:
+        type: string
+      description: Current step ID within composition
+
+  schemas:
+    HealthResponse:
+      type: object
+      required: [status, version, timestamp]
+      properties:
+        status:
+          type: string
+          enum: [healthy, degraded, unhealthy]
+        version:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+
+    RetentionAnalysisRequest:
+      type: object
+      required: [material, temperature_k]
+      properties:
+        material:
+          type: string
+          description: Material formula (e.g., Li4SiO4)
+        temperature_k:
+          type: number
+          description: Temperature in Kelvin
+        tritium_concentration:
+          type: number
+          description: Tritium concentration (atoms/cm³)
+
+    RetentionAnalysisResponse:
+      type: object
+      properties:
+        request_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [completed, failed]
+        outputs:
+          type: object
+          properties:
+            retention_fraction:
+              type: number
+              description: Fraction of tritium retained (0-1)
+            diffusion_rate:
+              type: number
+              description: Diffusion coefficient (cm²/s)
+            release_rate:
+              type: number
+              description: Release rate (atoms/cm³/s)
+
+    ReactionPredictionRequest:
+      type: object
+      required: [reactants, conditions]
+      properties:
+        reactants:
+          type: array
+          items:
+            type: object
+            properties:
+              formula:
+                type: string
+              concentration:
+                type: number
+        conditions:
+          type: object
+          properties:
+            temperature_k:
+              type: number
+            pressure_pa:
+              type: number
+
+    ReactionPredictionResponse:
+      type: object
+      properties:
+        request_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [completed, failed]
+        outputs:
+          type: object
+          properties:
+            products:
+              type: array
+              items:
+                type: object
+                properties:
+                  formula:
+                    type: string
+                  yield_fraction:
+                    type: number
+            rate_constant:
+              type: number
+
+    ErrorResponse:
+      type: object
+      required: [error, request_id]
+      properties:
+        request_id:
+          type: string
+          format: uuid
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            details:
+              type: object
+
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+    InternalError:
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'

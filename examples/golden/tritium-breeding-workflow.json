@@ -1,0 +1,89 @@
+{
+  "version": "1.0.0",
+  "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+  "name": "Tritium Breeding Ratio Analysis",
+  "description": "Multi-step workflow analyzing tritium breeding ratio in fusion blanket designs using coupled neutronics and chemistry simulations",
+  "metadata": {
+    "project": "Splash-2026",
+    "owner": "fusion-wg",
+    "classification": "unclassified"
+  },
+  "parameters": {
+    "blanket_material": {
+      "type": "string",
+      "default": "Li4SiO4",
+      "description": "Primary breeding material",
+      "required": true
+    },
+    "neutron_energy_mev": {
+      "type": "number",
+      "default": 14.1,
+      "description": "D-T fusion neutron energy"
+    },
+    "temperature_kelvin": {
+      "type": "number",
+      "default": 773.0,
+      "description": "Operating temperature"
+    }
+  },
+  "steps": [
+    {
+      "id": "geometry-setup",
+      "name": "Define Blanket Geometry",
+      "service": "neutronics",
+      "action": "create_geometry",
+      "inputs": {
+        "geometry_type": "cylindrical_blanket",
+        "inner_radius_cm": 100,
+        "thickness_cm": 50,
+        "material": "{{ parameters.blanket_material }}"
+      },
+      "timeout_seconds": 300
+    },
+    {
+      "id": "neutron-transport",
+      "name": "Run Neutron Transport",
+      "service": "neutronics",
+      "action": "run_transport",
+      "depends_on": ["geometry-setup"],
+      "inputs": {
+        "geometry_id": "{{ steps.geometry-setup.outputs.geometry_id }}",
+        "source_energy_mev": "{{ parameters.neutron_energy_mev }}",
+        "particles": 1000000,
+        "tallies": ["tritium_production", "heat_deposition"]
+      },
+      "retry": {
+        "max_attempts": 3,
+        "backoff_seconds": 10,
+        "retry_on": ["timeout", "resource_exhausted"]
+      },
+      "timeout_seconds": 3600
+    },
+    {
+      "id": "chemistry-analysis",
+      "name": "Analyze Tritium Chemistry",
+      "service": "chemistry",
+      "action": "analyze_retention",
+      "depends_on": ["neutron-transport"],
+      "inputs": {
+        "material": "{{ parameters.blanket_material }}",
+        "temperature_k": "{{ parameters.temperature_kelvin }}",
+        "tritium_concentration": "{{ steps.neutron-transport.outputs.tritium_production_rate }}"
+      },
+      "timeout_seconds": 1800
+    },
+    {
+      "id": "tbr-calculation",
+      "name": "Calculate Tritium Breeding Ratio",
+      "service": "orchestrator",
+      "action": "aggregate_results",
+      "depends_on": ["neutron-transport", "chemistry-analysis"],
+      "inputs": {
+        "tritium_produced": "{{ steps.neutron-transport.outputs.tritium_production_rate }}",
+        "tritium_retained": "{{ steps.chemistry-analysis.outputs.retention_fraction }}",
+        "formula": "tbr = tritium_produced * (1 - tritium_retained)"
+      },
+      "timeout_seconds": 60
+    }
+  ]
+}
