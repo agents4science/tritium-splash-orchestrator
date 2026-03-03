@@ -42,11 +42,22 @@ This aligns with the broader DOE vision of self-driving laboratories where AI ag
 │   ├── evaluation.schema.json       # Evaluation bundle format
 │   └── provenance.schema.json       # Provenance tracking format
 ├── apis/
-│   ├── orchestrator.openapi.yaml    # Orchestrator API (owned by Orchestrator WG)
 │   ├── chemistry.openapi.yaml       # Chemistry service API (owned by Chemistry WG)
 │   └── neutronics.openapi.yaml      # Neutronics service API (owned by Neutronics WG)
+├── src/
+│   ├── agents/                      # Academy agent implementations
+│   │   ├── orchestrator.py          # Workflow orchestration hub
+│   │   ├── director.py              # LLM-powered intelligent controller
+│   │   ├── neutronics.py            # Neutronics WG service (dummy)
+│   │   └── chemistry.py             # Chemistry WG service (dummy)
+│   ├── workflows/                   # Workflow execution
+│   │   └── runner.py                # Agent launcher and campaign runner
+│   ├── prompts.py                   # LLM system prompts
+│   ├── campaign.py                  # Campaign state persistence
+│   └── main.py                      # CLI entry point
 ├── examples/
-│   └── golden/                      # Canonical valid examples
+│   ├── golden/                      # Canonical valid compositions
+│   └── sample-output/               # Example CLI output
 └── Docs/                            # Reference documentation
 ```
 
@@ -80,15 +91,77 @@ This ensures no unilateral drift while enabling WGs to evolve their own interfac
 ## Quick Start
 
 1. Clone this repository
-2. Review `schemas/composition.schema.json` for workflow format
-3. See `examples/golden/` for valid composition examples
-4. Consult your WG's OpenAPI file in `apis/`
+2. Install dependencies: `pip install academy-py`
+3. Run the golden example: `python -m src.main`
 
-## Validation
+## Running Splash
+
+Splash supports multiple execution modes, from simple workflow execution to fully autonomous optimization campaigns.
+
+### Mode 1: Standard Execution
+
+Run a predefined workflow composition:
+
+```bash
+# Run the golden example
+python -m src.main
+
+# Run with parameter overrides
+python -m src.main --param temperature_kelvin=850 --param blanket_material=Li2TiO3
+
+# Output as JSON
+python -m src.main --json
+```
+
+See [examples/sample-output/standard-execution.md](examples/sample-output/standard-execution.md) for sample output.
+
+### Mode 2: Planning (LLM generates workflow)
+
+Generate a workflow composition from a high-level objective:
+
+```bash
+python -m src.main --plan "maximize TBR for Li4SiO4 blanket"
+```
+
+The LLM designs a multi-step workflow based on the objective. See [examples/sample-output/planning-mode.md](examples/sample-output/planning-mode.md) for sample output.
+
+### Mode 3: Execution with Analysis
+
+Run a workflow and have the LLM interpret the results:
+
+```bash
+python -m src.main --analyze
+```
+
+After execution, the LLM provides scientific interpretation and recommendations. See [examples/sample-output/analysis-mode.md](examples/sample-output/analysis-mode.md) for sample output.
+
+### Mode 4: Autonomous Campaign
+
+Run an iterative optimization loop until the objective is achieved:
+
+```bash
+python -m src.main --campaign "achieve TBR > 1.1" --max-iterations 5
+```
+
+The Director agent plans, executes, analyzes, and iterates automatically. Campaign state is persisted to `campaigns/` for resumption. See [examples/sample-output/campaign-mode.md](examples/sample-output/campaign-mode.md) for sample output.
+
+### LLM Provider Selection
+
+Splash auto-selects an LLM provider based on available API keys:
+
+1. **OpenAI** (if `OPENAI_API_KEY` is set)
+2. **Anthropic** (if `ANTHROPIC_API_KEY` is set)
+3. **Argonne ALCF** (if `ARGONNE_API_KEY` or Globus tokens available)
+4. **Mock** (fallback for testing without API access)
+
+## Schema Validation
 
 ```bash
 # Validate a composition against schema (requires ajv-cli)
 npx ajv validate -s schemas/composition.schema.json -d your-composition.json
+
+# Validate the golden example
+npx ajv validate -s schemas/composition.schema.json -d examples/golden/tritium-breeding-workflow.json
 ```
 
 ## Working Groups

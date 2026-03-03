@@ -20,6 +20,11 @@ Thumbs.db
 # Build outputs
 dist/
 build/
-.claude/
 __pycache__/
 *.pyc
+
+# Local config
+.claude/
+
+# Campaign state (generated at runtime)
+campaigns/
