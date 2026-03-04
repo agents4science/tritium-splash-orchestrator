@@ -1,4 +1,19 @@
-# Campaign Mode (Autonomous Optimization)
+# Autonomous Campaign
+
+Fully autonomous optimization loop. The Director queries available materials, plans a workflow, executes it, analyzes results, and decides what to try next—repeating until the objective is achieved or iteration limit reached. Campaign state is persisted for resumption.
+
+```mermaid
+flowchart TB
+    A[Objective] --> B[Director]
+    B --> C[Query Data Service]
+    C --> D[Plan Iteration]
+    D --> E[Execute via Orchestrator]
+    E --> F[Analyze Results]
+    F --> G{Objective Met?}
+    G -->|No| H[Adjust Parameters]
+    H --> D
+    G -->|Yes| I[Campaign Complete]
+```
 
 **Command:**
 ```bash

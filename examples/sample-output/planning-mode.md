@@ -1,5 +1,16 @@
 # Planning Mode
 
+Describe your objective in natural language and let the LLM design the workflow. The Director queries the Data service for available materials, then generates a composition JSON tailored to your goal.
+
+```mermaid
+flowchart LR
+    A[Objective] --> B[Director]
+    B --> C[Data Service]
+    C -->|Available Materials| B
+    B --> D[LLM Reasoning]
+    D --> E[Generated Composition]
+```
+
 **Command:**
 ```bash
 python -m src.main --plan "maximize TBR for Li4SiO4 blanket"

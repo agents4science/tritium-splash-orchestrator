@@ -1,4 +1,16 @@
-# Analysis Mode
+# Execution with Analysis
+
+Run a workflow and then have the LLM interpret the results scientifically. After execution, the Director examines outputs and provides plain-language findings, assessment of objectives, and recommendations for improvement.
+
+```mermaid
+flowchart LR
+    A[Composition] --> B[Orchestrator]
+    B --> C[Execute Workflow]
+    C --> D[Results]
+    D --> E[Director]
+    E --> F[LLM Analysis]
+    F --> G[Findings & Recommendations]
+```
 
 **Command:**
 ```bash

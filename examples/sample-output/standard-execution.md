@@ -1,4 +1,16 @@
-# Standard Execution Mode
+# Simple Workflow Example
+
+Run a predefined workflow composition from a JSON file. The Orchestrator launches domain agents, resolves dependencies, and executes steps in order. No LLM involvement—purely mechanical execution.
+
+```mermaid
+flowchart LR
+    A[Composition JSON] --> B[Orchestrator]
+    B --> C[Neutronics Agent]
+    B --> D[Chemistry Agent]
+    C --> E[Results]
+    D --> E
+    E --> F[TBR Calculation]
+```
 
 **Command:**
 ```bash
