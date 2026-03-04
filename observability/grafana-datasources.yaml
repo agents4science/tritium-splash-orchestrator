@@ -1,0 +1,21 @@
+# Grafana datasource provisioning for Splash observability
+# Auto-configures Tempo as a trace datasource
+
+apiVersion: 1
+
+datasources:
+  - name: Tempo
+    type: tempo
+    access: proxy
+    url: http://tempo:3200
+    isDefault: true
+    jsonData:
+      httpMethod: GET
+      tracesToLogsV2:
+        datasourceUid: ''
+      lokiSearch:
+        datasourceUid: ''
+      nodeGraph:
+        enabled: true
+      serviceMap:
+        datasourceUid: ''

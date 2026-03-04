@@ -1,0 +1,47 @@
+# Observability stack for Splash
+#
+# Quick start (Jaeger only):
+#   docker-compose up jaeger
+#   Open http://localhost:16686
+#
+# Full stack (Grafana + Tempo):
+#   docker-compose --profile full up
+#   Open http://localhost:3000 (Grafana)
+#
+# Then run Splash with tracing:
+#   python -m src.main --telemetry
+
+services:
+  # Simple option: Jaeger all-in-one
+  jaeger:
+    image: jaegertracing/all-in-one:latest
+    ports:
+      - "16686:16686"  # Jaeger UI
+      - "4317:4317"    # OTLP gRPC
+      - "4318:4318"    # OTLP HTTP
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+
+  # Full option: Tempo (trace backend)
+  tempo:
+    image: grafana/tempo:latest
+    profiles: ["full"]
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes:
+      - ./observability/tempo.yaml:/etc/tempo.yaml:ro
+    ports:
+      - "4317:4317"    # OTLP gRPC
+      - "4318:4318"    # OTLP HTTP
+      - "3200:3200"    # Tempo API
+
+  # Full option: Grafana (visualization)
+  grafana:
+    image: grafana/grafana:latest
+    profiles: ["full"]
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
+    volumes:
+      - ./observability/grafana-datasources.yaml:/etc/grafana/provisioning/datasources/datasources.yaml:ro
