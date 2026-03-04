@@ -412,7 +412,12 @@ async def handle_execute(
 
 def cli():
     """CLI entry point."""
-    sys.exit(asyncio.run(main()))
+    from . import telemetry
+    try:
+        result = asyncio.run(main())
+    finally:
+        telemetry.shutdown()
+    sys.exit(result)
 
 
 if __name__ == "__main__":

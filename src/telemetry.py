@@ -18,6 +18,7 @@ from typing import Any
 _telemetry_enabled = False
 _tracer = None
 _propagator = None
+_provider = None
 
 
 def is_enabled() -> bool:
@@ -40,7 +41,7 @@ def configure(
     Returns:
         True if telemetry was successfully configured
     """
-    global _telemetry_enabled, _tracer, _propagator
+    global _telemetry_enabled, _tracer, _propagator, _provider
 
     if not enabled:
         _telemetry_enabled = False
@@ -75,6 +76,7 @@ def configure(
         trace.set_tracer_provider(provider)
 
         # Store references
+        _provider = provider
         _tracer = trace.get_tracer(service_name)
         _propagator = TraceContextTextMapPropagator()
         _telemetry_enabled = True
@@ -158,6 +160,35 @@ class TracedHandle:
         return traced_call
 
 
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
+async def trace_workflow(name: str, attributes: dict | None = None):
+    """Create a parent span for an entire workflow execution.
+
+    All agent calls within this context will be children of this span.
+
+    Usage:
+        async with trace_workflow("tritium-breeding", {"composition_id": "abc"}):
+            await orchestrator.execute_composition(...)
+    """
+    if not _telemetry_enabled or _tracer is None:
+        yield
+        return
+
+    with _tracer.start_as_current_span(name) as span:
+        if attributes:
+            for key, value in attributes.items():
+                span.set_attribute(key, value)
+        try:
+            yield span
+        except Exception as e:
+            span.set_attribute("error", True)
+            span.record_exception(e)
+            raise
+
+
 def wrap_handle(handle: Any, service_name: str) -> Any:
     """Wrap a handle with tracing if telemetry is enabled.
 
@@ -218,3 +249,15 @@ def should_enable_from_env() -> bool:
     """Check if telemetry should be enabled based on environment."""
     env_value = os.environ.get("SPLASH_TELEMETRY", "").lower()
     return env_value in ("true", "1", "yes", "on")
+
+
+def shutdown() -> None:
+    """Flush and shut down the tracer provider.
+
+    Call this before program exit to ensure all spans are exported.
+    """
+    global _provider
+    if _provider is not None:
+        _provider.force_flush()
+        _provider.shutdown()
+        print("[Telemetry] Shutdown complete")
