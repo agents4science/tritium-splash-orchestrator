@@ -78,6 +78,7 @@ The patterns explored here—schema-driven composition, explicit provenance, LLM
 │   │   └── runner.py                # Agent launcher and campaign runner
 │   ├── prompts.py                   # LLM system prompts
 │   ├── campaign.py                  # Campaign state persistence
+│   ├── telemetry.py                 # OpenTelemetry instrumentation (optional)
 │   └── main.py                      # CLI entry point
 ├── examples/
 │   ├── golden/                      # Canonical valid compositions
@@ -150,6 +151,61 @@ Splash auto-selects an LLM provider based on available API keys:
 2. **Anthropic** (if `ANTHROPIC_API_KEY` is set)
 3. **Argonne ALCF** (if `ARGONNE_API_KEY` or Globus tokens available)
 4. **Mock** (fallback for testing without API access)
+
+## Observability (OpenTelemetry)
+
+Splash includes optional OpenTelemetry instrumentation for tracing agent interactions. When enabled, you can visualize the full call hierarchy—campaigns, iterations, workflows, and individual agent calls—in tools like Jaeger.
+
+### Quick Start
+
+```bash
+# Install telemetry dependencies
+pip install .[telemetry]
+
+# Start Jaeger (requires Docker)
+docker run -d -p 16686:16686 -p 4317:4317 jaegertracing/all-in-one:latest
+
+# Run with tracing enabled
+python -m src.main --telemetry
+
+# View traces
+open http://localhost:16686
+```
+
+### Enabling Telemetry
+
+Telemetry is **disabled by default**. Enable it via:
+
+- **CLI flag**: `python -m src.main --telemetry`
+- **Environment variable**: `SPLASH_TELEMETRY=true python -m src.main`
+
+Configure the collector endpoint (default `localhost:4317`):
+- **CLI**: `--otel-endpoint http://collector:4317`
+- **Environment**: `OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4317`
+
+### What You'll See
+
+Traces show the full execution hierarchy:
+
+```
+campaign.achieve TBR > 1.1
+├── campaign.iteration.1
+│   ├── orchestrator.execute_composition
+│   │   ├── neutronics.create_geometry
+│   │   ├── neutronics.run_transport
+│   │   └── chemistry.analyze_retention
+│   └── director.analyze_results
+├── campaign.iteration.2
+│   └── ...
+└── campaign.iteration.3
+    └── ...
+```
+
+Each span includes relevant attributes (iteration number, TBR values, parameters) for debugging and performance analysis.
+
+### Graceful Fallback
+
+If OpenTelemetry packages aren't installed, Splash runs normally with a warning message—no code changes required.
 
 ## Schema Validation
 
