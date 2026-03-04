@@ -2,6 +2,20 @@
 
 **Contracts + Reference Implementation for Autonomous Scientific Workflows**
 
+---
+
+<em>
+         
+This repository provides **draft material** relevant to a SPLASH implementation that combines Data, Neutronics, Chemistry, Director, and Orchestrator agents:
+* **API Contracts** — JSON Schemas for workflow composition, evaluation, and provenance, plus OpenAPI specs for each domain service (Data, Neutronics, Chemistry), enabling independent teams to develop against stable interfaces
+* **Working Reference Implementation** — Academy-based multi-agent system with an Orchestrator (executes workflows), Director (LLM-powered planning and optimization), and domain service agents with dummy physics models
+* **Reference Implementations for Four Execution Modes** - Simple workflow execution, LLM-generated plans, post-hoc analysis, autonomous optimization campaigns that iterate until objectives are met
+* **[Sketch of a 4-week implementation Plan](Docs/HPC_DEPLOYMENT_PLAN.md)** - Potential tasks for different groups and integration points.
+
+</em>
+
+---
+
 ## What is Splash?
 
 **Splash** (Self-driving Plasma Laboratory for Accelerated Scientific Hypotheses) is an autonomous science initiative for fusion energy research. The goal is to accelerate the design and optimization of fusion systems—particularly tritium breeding blankets—by orchestrating AI-driven workflows across multiple scientific domains.
