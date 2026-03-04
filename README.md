@@ -83,10 +83,7 @@ The patterns explored here—schema-driven composition, explicit provenance, LLM
 ├── examples/
 │   ├── golden/                      # Canonical valid compositions
 │   └── sample-output/               # Example CLI output
-├── observability/                   # Telemetry configuration
-│   ├── tempo.yaml                   # Tempo trace backend config
-│   └── grafana-datasources.yaml     # Grafana auto-provisioning
-├── docker-compose.yml               # Observability stack (Jaeger or Grafana+Tempo)
+├── docker-compose.yml               # Jaeger for trace visualization
 └── Docs/                            # Reference documentation
 ```
 
@@ -166,13 +163,9 @@ Splash includes optional OpenTelemetry instrumentation for tracing agent interac
 # Install telemetry dependencies
 pip install .[telemetry]
 
-# Start Jaeger (simple)
-docker-compose up jaeger
+# Start Jaeger
+docker compose up -d
 # View traces at http://localhost:16686
-
-# Or start Grafana + Tempo (full stack)
-docker-compose --profile full up
-# View traces at http://localhost:3000
 
 # Run with tracing enabled
 python -m src.main --telemetry
