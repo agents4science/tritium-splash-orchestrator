@@ -132,6 +132,19 @@ Examples:
         help="Directory for campaign state files (default: campaigns)",
     )
 
+    # Telemetry
+    parser.add_argument(
+        "--telemetry",
+        action="store_true",
+        help="Enable OpenTelemetry tracing (also settable via SPLASH_TELEMETRY=true)",
+    )
+
+    parser.add_argument(
+        "--otel-endpoint",
+        metavar="URL",
+        help="OpenTelemetry collector endpoint (default: http://localhost:4317)",
+    )
+
     return parser.parse_args()
 
 
@@ -162,6 +175,14 @@ def parse_parameters(param_args: list[str] | None) -> dict:
 async def main() -> int:
     """Main entry point."""
     args = parse_args()
+
+    # Configure telemetry if requested
+    from . import telemetry
+    if args.telemetry or telemetry.should_enable_from_env():
+        telemetry.configure(
+            enabled=True,
+            endpoint=args.otel_endpoint,
+        )
 
     # Parse parameter overrides
     parameters = parse_parameters(args.param)
@@ -391,7 +412,12 @@ async def handle_execute(
 
 def cli():
     """CLI entry point."""
-    sys.exit(asyncio.run(main()))
+    from . import telemetry
+    try:
+        result = asyncio.run(main())
+    finally:
+        telemetry.shutdown()
+    sys.exit(result)
 
 
 if __name__ == "__main__":

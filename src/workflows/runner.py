@@ -8,6 +8,7 @@ from academy.exchange import LocalExchangeFactory
 from academy.manager import Manager
 
 from ..agents import ChemistryAgent, DataAgent, DirectorAgent, NeutronicsAgent, OrchestratorAgent
+from ..telemetry import trace_workflow, wrap_handle
 
 
 async def run_composition(
@@ -49,36 +50,44 @@ async def run_composition(
     async with await Manager.from_exchange_factory(
         factory=LocalExchangeFactory(),
     ) as manager:
-        # Launch the orchestrator (hub)
-        print("[Runner] Launching Orchestrator agent...")
-        orchestrator = await manager.launch(OrchestratorAgent)
+        # Wrap entire workflow in a parent trace span
+        async with trace_workflow(
+            f"workflow.{composition.get('name', 'unnamed')}",
+            {
+                "composition.id": composition.get("id", "unknown"),
+                "composition.version": composition.get("version", "unknown"),
+            },
+        ):
+            # Launch the orchestrator (hub)
+            print("[Runner] Launching Orchestrator agent...")
+            orchestrator = wrap_handle(await manager.launch(OrchestratorAgent), "orchestrator")
 
-        # Launch WG service agents (spokes)
-        print("[Runner] Launching Neutronics agent...")
-        neutronics = await manager.launch(NeutronicsAgent)
+            # Launch WG service agents (spokes)
+            print("[Runner] Launching Neutronics agent...")
+            neutronics = wrap_handle(await manager.launch(NeutronicsAgent), "neutronics")
 
-        print("[Runner] Launching Chemistry agent...")
-        chemistry = await manager.launch(ChemistryAgent)
+            print("[Runner] Launching Chemistry agent...")
+            chemistry = wrap_handle(await manager.launch(ChemistryAgent), "chemistry")
 
-        # Register services with orchestrator
-        print("[Runner] Registering services with orchestrator...")
-        await orchestrator.register_service("neutronics", neutronics)
-        await orchestrator.register_service("chemistry", chemistry)
+            # Register services with orchestrator
+            print("[Runner] Registering services with orchestrator...")
+            await orchestrator.register_service("neutronics", neutronics)
+            await orchestrator.register_service("chemistry", chemistry)
 
-        # Check health of all services
-        print("\n[Runner] Health check...")
-        orch_health = await orchestrator.health()
-        print(f"  Orchestrator: {orch_health['status']}")
-        print(f"  Registered services: {orch_health['registered_services']}")
+            # Check health of all services
+            print("\n[Runner] Health check...")
+            orch_health = await orchestrator.health()
+            print(f"  Orchestrator: {orch_health['status']}")
+            print(f"  Registered services: {orch_health['registered_services']}")
 
-        # Execute the composition
-        print("\n[Runner] Executing composition...\n")
-        result = await orchestrator.execute_composition(
-            composition=composition,
-            parameters=parameters,
-        )
+            # Execute the composition
+            print("\n[Runner] Executing composition...\n")
+            result = await orchestrator.execute_composition(
+                composition=composition,
+                parameters=parameters,
+            )
 
-        return result
+            return result
 
 
 async def run_composition_file(
@@ -180,8 +189,8 @@ async def plan_workflow(
         factory=LocalExchangeFactory(),
     ) as manager:
         # Launch Director and Data agents
-        director = await manager.launch(DirectorAgent)
-        data = await manager.launch(DataAgent)
+        director = wrap_handle(await manager.launch(DirectorAgent), "director")
+        data = wrap_handle(await manager.launch(DataAgent), "data")
 
         # Register data service with director
         await director.set_data_service(data)
@@ -209,11 +218,11 @@ async def run_with_analysis(
         factory=LocalExchangeFactory(),
     ) as manager:
         # Launch all agents
-        orchestrator = await manager.launch(OrchestratorAgent)
-        neutronics = await manager.launch(NeutronicsAgent)
-        chemistry = await manager.launch(ChemistryAgent)
-        data = await manager.launch(DataAgent)
-        director = await manager.launch(DirectorAgent)
+        orchestrator = wrap_handle(await manager.launch(OrchestratorAgent), "orchestrator")
+        neutronics = wrap_handle(await manager.launch(NeutronicsAgent), "neutronics")
+        chemistry = wrap_handle(await manager.launch(ChemistryAgent), "chemistry")
+        data = wrap_handle(await manager.launch(DataAgent), "data")
+        director = wrap_handle(await manager.launch(DirectorAgent), "director")
 
         # Register services
         await orchestrator.register_service("neutronics", neutronics)
@@ -262,32 +271,40 @@ async def run_campaign(
     async with await Manager.from_exchange_factory(
         factory=LocalExchangeFactory(),
     ) as manager:
-        # Launch all agents
-        print("[Runner] Launching agents for campaign...")
-        orchestrator = await manager.launch(OrchestratorAgent)
-        neutronics = await manager.launch(NeutronicsAgent)
-        chemistry = await manager.launch(ChemistryAgent)
-        data = await manager.launch(DataAgent)
-        director = await manager.launch(DirectorAgent)
+        # Wrap entire campaign in a parent trace span
+        async with trace_workflow(
+            f"campaign.{objective[:30]}",
+            {
+                "campaign.objective": objective,
+                "campaign.max_iterations": constraints.get("max_iterations", 10) if constraints else 10,
+            },
+        ):
+            # Launch all agents
+            print("[Runner] Launching agents for campaign...")
+            orchestrator = wrap_handle(await manager.launch(OrchestratorAgent), "orchestrator")
+            neutronics = wrap_handle(await manager.launch(NeutronicsAgent), "neutronics")
+            chemistry = wrap_handle(await manager.launch(ChemistryAgent), "chemistry")
+            data = wrap_handle(await manager.launch(DataAgent), "data")
+            director = wrap_handle(await manager.launch(DirectorAgent), "director")
 
-        # Register services
-        await orchestrator.register_service("neutronics", neutronics)
-        await orchestrator.register_service("chemistry", chemistry)
-        await orchestrator.register_service("data", data)
+            # Register services
+            await orchestrator.register_service("neutronics", neutronics)
+            await orchestrator.register_service("chemistry", chemistry)
+            await orchestrator.register_service("data", data)
 
-        # Register orchestrator and data service with director
-        await director.set_orchestrator(orchestrator)
-        await director.set_data_service(data)
+            # Register orchestrator and data service with director
+            await director.set_orchestrator(orchestrator)
+            await director.set_data_service(data)
 
-        # Run the campaign
-        result = await director.run_campaign(
-            objective=objective,
-            constraints=constraints,
-            campaign_dir=campaign_dir,
-            base_composition_path=base_composition_path,
-        )
+            # Run the campaign
+            result = await director.run_campaign(
+                objective=objective,
+                constraints=constraints,
+                campaign_dir=campaign_dir,
+                base_composition_path=base_composition_path,
+            )
 
-        return result
+            return result
 
 
 def print_analysis(analysis: dict) -> None:

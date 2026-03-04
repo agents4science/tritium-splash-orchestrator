@@ -8,6 +8,8 @@ from typing import Any
 
 from academy.agent import Agent, Handle, action
 
+from ..telemetry import get_tracer
+
 
 class OrchestratorAgent(Agent):
     """Central orchestrator for Splash workflow execution.
@@ -242,12 +244,32 @@ class OrchestratorAgent(Agent):
 
         # Handle timeout
         timeout = step.get("timeout_seconds", 300)
-        try:
-            result = await asyncio.wait_for(action_method(**inputs), timeout=timeout)
-        except asyncio.TimeoutError:
-            raise TimeoutError(f"Step {step_id} timed out after {timeout}s")
 
-        return result
+        # Wrap call in trace span if telemetry enabled
+        tracer = get_tracer()
+        if tracer:
+            with tracer.start_as_current_span(f"{service_name}.{action_name}") as span:
+                span.set_attribute("service.name", service_name)
+                span.set_attribute("action.name", action_name)
+                span.set_attribute("step.id", step_id)
+                try:
+                    result = await asyncio.wait_for(action_method(**inputs), timeout=timeout)
+                    span.set_attribute("action.success", True)
+                    return result
+                except asyncio.TimeoutError:
+                    span.set_attribute("action.success", False)
+                    span.set_attribute("error.type", "timeout")
+                    raise TimeoutError(f"Step {step_id} timed out after {timeout}s")
+                except Exception as e:
+                    span.set_attribute("action.success", False)
+                    span.record_exception(e)
+                    raise
+        else:
+            try:
+                result = await asyncio.wait_for(action_method(**inputs), timeout=timeout)
+            except asyncio.TimeoutError:
+                raise TimeoutError(f"Step {step_id} timed out after {timeout}s")
+            return result
 
     async def _execute_local_action(
         self,

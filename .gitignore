@@ -28,3 +28,7 @@ __pycache__/
 
 # Campaign state (generated at runtime)
 campaigns/
+
+# Temporary files
+*.png
+*.tar

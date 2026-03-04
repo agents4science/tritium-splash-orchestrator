@@ -9,6 +9,7 @@ from typing import Any
 from academy.agent import Agent, Handle, action
 
 from ..campaign import CampaignState
+from ..telemetry import get_tracer
 from ..llm_fallback import LLMProvider, create_llm
 from ..prompts import (
     ADAPTATION_SYSTEM_PROMPT,
@@ -336,59 +337,14 @@ class DirectorAgent(Agent):
 
         # Campaign loop
         while campaign.can_continue():
-            print(f"\n[Director] === Iteration {campaign.iteration + 1} ===")
+            iteration_num = campaign.iteration + 1
+            print(f"\n[Director] === Iteration {iteration_num} ===")
 
-            # Decide what to try next
-            next_action = await self._plan_next_iteration(campaign, base_composition)
-
-            if next_action.get("decision") == "converged":
-                campaign.mark_converged(next_action.get("reason", "Objective achieved"))
-                break
-
-            if next_action.get("decision") == "failed":
-                campaign.mark_failed(next_action.get("reason", "Cannot achieve objective"))
-                break
-
-            # Get parameters and plan workflow
-            parameters = next_action.get("next_parameters", {})
-
-            if base_composition:
-                # Modify base composition with new parameters
-                composition = self._apply_parameters(base_composition, parameters)
-            else:
-                # Generate new composition
-                plan_result = await self.plan_workflow(objective, {**constraints, **parameters})
-                if plan_result.get("status") != "success":
-                    print(f"[Director] Planning failed: {plan_result.get('error')}")
-                    continue
-                composition = plan_result["composition"]
-
-            # Execute workflow
-            print(f"[Director] Executing with parameters: {parameters}")
-            execution_result = await self._orchestrator.execute_composition(
-                composition=composition,
-                parameters=parameters,
-                director=None,  # Don't use adaptive control during campaign
+            # Run iteration (optionally wrapped in trace span)
+            should_break = await self._run_iteration(
+                campaign, base_composition, objective, constraints, campaign_path, iteration_num
             )
-
-            # Analyze results
-            analysis = await self.analyze_results(execution_result, objective)
-
-            # Record iteration
-            campaign.add_iteration(
-                parameters=parameters,
-                composition_id=composition.get("id", "unknown"),
-                execution_id=execution_result.get("execution_id", "unknown"),
-                result=self._extract_result_summary(execution_result),
-                analysis=analysis,
-            )
-
-            # Save state after each iteration
-            campaign.save(campaign_path)
-
-            # Check if objective achieved based on analysis
-            if analysis.get("objective_achieved"):
-                campaign.mark_converged("Objective achieved per analysis")
+            if should_break:
                 break
 
         # Final save
@@ -410,6 +366,107 @@ class DirectorAgent(Agent):
             "summary": campaign.get_summary(),
             "state_path": str(final_path),
         }
+
+    async def _run_iteration(
+        self,
+        campaign: CampaignState,
+        base_composition: dict | None,
+        objective: str,
+        constraints: dict,
+        campaign_path: Path,
+        iteration_num: int,
+    ) -> bool:
+        """Run a single campaign iteration, optionally traced.
+
+        Returns True if the campaign loop should break.
+        """
+        tracer = get_tracer()
+
+        if tracer:
+            with tracer.start_as_current_span(f"campaign.iteration.{iteration_num}") as span:
+                span.set_attribute("iteration", iteration_num)
+                span.set_attribute("objective", objective)
+                return await self._execute_iteration(
+                    campaign, base_composition, objective, constraints, campaign_path, span
+                )
+        else:
+            return await self._execute_iteration(
+                campaign, base_composition, objective, constraints, campaign_path, None
+            )
+
+    async def _execute_iteration(
+        self,
+        campaign: CampaignState,
+        base_composition: dict | None,
+        objective: str,
+        constraints: dict,
+        campaign_path: Path,
+        span,
+    ) -> bool:
+        """Execute a single campaign iteration. Returns True if should break."""
+        # Decide what to try next
+        next_action = await self._plan_next_iteration(campaign, base_composition)
+
+        if next_action.get("decision") == "converged":
+            campaign.mark_converged(next_action.get("reason", "Objective achieved"))
+            return True
+
+        if next_action.get("decision") == "failed":
+            campaign.mark_failed(next_action.get("reason", "Cannot achieve objective"))
+            return True
+
+        # Get parameters and plan workflow
+        parameters = next_action.get("next_parameters", {})
+        if span:
+            span.set_attribute("parameters", str(parameters))
+
+        if base_composition:
+            # Modify base composition with new parameters
+            composition = self._apply_parameters(base_composition, parameters)
+        else:
+            # Generate new composition
+            plan_result = await self.plan_workflow(objective, {**constraints, **parameters})
+            if plan_result.get("status") != "success":
+                print(f"[Director] Planning failed: {plan_result.get('error')}")
+                return False  # Continue to next iteration
+            composition = plan_result["composition"]
+
+        # Execute workflow
+        print(f"[Director] Executing with parameters: {parameters}")
+        execution_result = await self._orchestrator.execute_composition(
+            composition=composition,
+            parameters=parameters,
+            director=None,  # Don't use adaptive control during campaign
+        )
+
+        # Analyze results
+        analysis = await self.analyze_results(execution_result, objective)
+
+        # Record iteration
+        campaign.add_iteration(
+            parameters=parameters,
+            composition_id=composition.get("id", "unknown"),
+            execution_id=execution_result.get("execution_id", "unknown"),
+            result=self._extract_result_summary(execution_result),
+            analysis=analysis,
+        )
+
+        # Add result to span if available
+        if span:
+            tbr = campaign._extract_tbr(self._extract_result_summary(execution_result))
+            if tbr:
+                span.set_attribute("tbr", tbr)
+            span.set_attribute("objective_achieved", analysis.get("objective_achieved", False))
+
+        # Save state after each iteration
+        campaign.save(campaign_path)
+
+        # Check if objective achieved based on analysis
+        if analysis.get("objective_achieved"):
+            campaign.mark_converged("Objective achieved per analysis")
+            return True
+
+        return False
 
     async def _plan_next_iteration(
         self,
