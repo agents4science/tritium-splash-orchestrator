@@ -144,6 +144,32 @@ python -m src.main --campaign "achieve TBR > 1.1" --max-iterations 5
 
 See [examples/sample-output/campaign-mode.md](examples/sample-output/campaign-mode.md) for sample output.
 
+### Mode 5: Beck's Cyclic Tritium Optimization
+
+Run Tom Beck's multi-stage cyclic workflow for tritium breeding optimization. This workflow implements a sophisticated optimization loop across three scientific domains—Phase Diagrams/Neutronics, Chemistry, and Quantum Computing—with conditional stage execution and multi-objective optimization.
+
+![Beck Workflow Diagram](Docs/beck-workflow-diagram.pdf)
+
+The workflow cycles through:
+1. **Screening**: Query MSTDB for candidate molten salts, run neutronics, check TBR threshold
+2. **Chemistry**: Develop NN/ML models via SuperSalt/MACE, run MD simulations
+3. **Quantum** (conditional): If DFT accuracy is insufficient, run VQE/ADAPT-VQE for energy corrections
+4. **T₂ Optimization**: Assess tritium species production, evaluate additives (e.g., Be) if needed
+5. **Cycle Decision**: Converge, continue exploring, or fail
+
+```bash
+# Run Beck's cyclic optimization
+python -m src.main --beck --max-cycles 5
+
+# With custom parameters
+python -m src.main --beck --max-cycles 10 --param temperature_k=950
+```
+
+Features:
+- **Conditional execution**: Quantum stages skip if DFT accuracy is sufficient
+- **Multi-objective optimization**: Weighted objectives for tritium production, heat transport, and neutron shielding
+- **Pareto front tracking**: Maintains non-dominated solutions across cycles
+
 ### LLM Provider Selection
 
 Splash auto-selects an LLM provider based on available API keys:
