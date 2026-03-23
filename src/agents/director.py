@@ -14,10 +14,13 @@ from ..llm_fallback import LLMProvider, create_llm
 from ..prompts import (
     ADAPTATION_SYSTEM_PROMPT,
     ANALYSIS_SYSTEM_PROMPT,
+    BECK_CYCLE_DECISION_PROMPT,
+    BECK_WORKFLOW_SYSTEM_PROMPT,
     CAMPAIGN_SYSTEM_PROMPT,
     PLANNING_SYSTEM_PROMPT,
     format_adaptation_prompt,
     format_analysis_prompt,
+    format_beck_cycle_prompt,
     format_campaign_prompt,
     format_planning_prompt,
 )
@@ -532,3 +535,420 @@ class DirectorAgent(Agent):
             summary["outputs"] = tbr_step["outputs"]
 
         return summary
+
+    # =========================================================================
+    # Mode 5: Beck's Cyclic Workflow
+    # =========================================================================
+
+    @action
+    async def run_beck_campaign(
+        self,
+        multi_objective: dict,
+        constraints: dict | None = None,
+        campaign_dir: str = "campaigns",
+        base_composition_path: str | None = None,
+    ) -> dict:
+        """Run Beck's cyclic tritium breeding optimization workflow.
+
+        Implements the 6-stage cyclic workflow described by Tom Beck:
+        1. Screening (MSTDB query + neutronics)
+        2. HPC Chemistry (SuperSalt DFT + NN training)
+        3. Quantum corrections (conditional)
+        4. Quantum-enhanced ML (conditional on Stage 3)
+        5. T2 optimization
+        6. Cycle decision
+
+        Args:
+            multi_objective: Multi-objective specification with weighted objectives
+            constraints: Campaign constraints (max_cycles, thresholds, etc.)
+            campaign_dir: Directory for state persistence
+            base_composition_path: Optional base workflow composition
+
+        Returns:
+            Campaign result with Pareto front and best configuration
+        """
+        if not self._orchestrator:
+            return {"status": "error", "error": "No orchestrator registered"}
+
+        constraints = constraints or {}
+        constraints.setdefault("max_cycles", 10)
+        constraints.setdefault("dft_accuracy_threshold", 0.95)
+        constraints.setdefault("t2_yield_threshold", 0.85)
+        constraints.setdefault("tbr_threshold", 1.05)
+
+        campaign_path = Path(campaign_dir)
+
+        # Create campaign with multi-objective support
+        campaign = CampaignState.create(
+            objective="Beck tritium breeding optimization",
+            constraints=constraints,
+        )
+        campaign.multi_objective = multi_objective
+
+        print(f"\n{'='*60}")
+        print(f"[Director] Starting Beck campaign: {campaign.id}")
+        print(f"[Director] Multi-objective optimization with {len(multi_objective.get('objectives', []))} objectives")
+        print(f"[Director] Max cycles: {constraints.get('max_cycles')}")
+        print(f"{'='*60}\n")
+
+        # Load base composition if provided
+        base_composition = None
+        if base_composition_path:
+            with open(base_composition_path) as f:
+                base_composition = json.load(f)
+
+        cycle = 0
+        cycle_history = []
+
+        while cycle < constraints["max_cycles"] and campaign.can_continue():
+            cycle += 1
+            print(f"\n[Director] === Beck Cycle {cycle} ===")
+
+            # Execute all stages for this cycle
+            cycle_result = await self._execute_beck_cycle(
+                campaign=campaign,
+                cycle_number=cycle,
+                constraints=constraints,
+                base_composition=base_composition,
+            )
+
+            # Extract objective scores
+            objective_scores = self._extract_beck_objective_scores(
+                cycle_result, multi_objective
+            )
+
+            # Check hard constraints
+            constraints_met, violations = campaign.check_constraints_met(cycle_result)
+            if not constraints_met:
+                print(f"[Director] Hard constraints violated: {violations}")
+
+            # Decide on next cycle
+            cycle_decision = await self._plan_beck_next_cycle(
+                campaign=campaign,
+                cycle_number=cycle,
+                cycle_result=cycle_result,
+                objective_scores=objective_scores,
+                multi_objective=multi_objective,
+                constraints=constraints,
+                history=cycle_history,
+            )
+
+            # Record cycle
+            cycle_history.append({
+                "cycle": cycle,
+                "parameters": cycle_result.get("parameters", {}),
+                "objective_scores": objective_scores,
+                "decision": cycle_decision.get("decision"),
+            })
+
+            # Add to campaign iteration tracking
+            campaign.add_iteration(
+                parameters=cycle_result.get("parameters", {}),
+                composition_id=f"beck-cycle-{cycle}",
+                execution_id=str(uuid.uuid4()),
+                result=cycle_result,
+                analysis=cycle_decision,
+            )
+
+            # Save state
+            campaign.save(campaign_path)
+
+            # Check cycle decision
+            if cycle_decision.get("decision") == "converged":
+                campaign.mark_converged(cycle_decision.get("reason", "Objectives achieved"))
+                break
+            elif cycle_decision.get("decision") == "failed":
+                campaign.mark_failed(cycle_decision.get("reason", "Cannot achieve objectives"))
+                break
+
+            # Update parameters for next cycle
+            if cycle_decision.get("next_cycle_parameters"):
+                constraints.update(cycle_decision["next_cycle_parameters"])
+
+        # Final save
+        final_path = campaign.save(campaign_path)
+
+        print(f"\n{'='*60}")
+        print(f"[Director] Beck campaign complete: {campaign.status}")
+        print(f"[Director] Cycles: {cycle}")
+        print(f"[Director] Pareto front size: {len(campaign.pareto_front)}")
+        if campaign.best_result:
+            print(f"[Director] Best parameters: {campaign.best_parameters}")
+        print(f"[Director] State saved to: {final_path}")
+        print(f"{'='*60}\n")
+
+        return {
+            "status": "success",
+            "campaign_status": campaign.status,
+            "summary": campaign.get_summary(),
+            "pareto_front": campaign.pareto_front,
+            "cycle_history": cycle_history,
+            "state_path": str(final_path),
+        }
+
+    async def _execute_beck_cycle(
+        self,
+        campaign: CampaignState,
+        cycle_number: int,
+        constraints: dict,
+        base_composition: dict | None,
+    ) -> dict:
+        """Execute a single Beck cycle with all 6 stages."""
+        tracer = get_tracer()
+        stage_results = {}
+        parameters = {
+            "temperature_k": constraints.get("temperature_k", 900),
+            "molten_salt": constraints.get("molten_salt", "FLiBe"),
+        }
+
+        # Stage 1: Screening
+        print(f"[Director] Stage 1: Screening")
+        if tracer:
+            with tracer.start_as_current_span(f"beck.cycle.{cycle_number}.screening"):
+                stage_results["screening"] = await self._execute_beck_stage(
+                    stage=1, stage_name="screening", parameters=parameters
+                )
+        else:
+            stage_results["screening"] = await self._execute_beck_stage(
+                stage=1, stage_name="screening", parameters=parameters
+            )
+
+        # Check screening threshold
+        screening_tbr = stage_results["screening"].get("outputs", {}).get("tbr", 0)
+        if screening_tbr < constraints.get("tbr_threshold", 1.05):
+            print(f"[Director] Screening TBR {screening_tbr} below threshold, but continuing")
+
+        # Stage 2: HPC Chemistry
+        print(f"[Director] Stage 2: HPC Chemistry")
+        stage_results["chemistry"] = await self._execute_beck_stage(
+            stage=2, stage_name="chemistry", parameters=parameters,
+            prior_results=stage_results.get("screening", {})
+        )
+
+        # Stage 3: Quantum (conditional)
+        dft_accuracy = stage_results["chemistry"].get("outputs", {}).get("accuracy", 0.9)
+        dft_uncertainty = stage_results["chemistry"].get("outputs", {}).get("uncertainty", 0.05)
+
+        accuracy_threshold = constraints.get("dft_accuracy_threshold", 0.95)
+        uncertainty_threshold = 0.02
+        if self._should_run_quantum(dft_accuracy, dft_uncertainty, constraints):
+            # Explain why quantum is needed
+            reasons = []
+            if dft_accuracy < accuracy_threshold:
+                reasons.append(f"accuracy {dft_accuracy:.2f} < {accuracy_threshold}")
+            if dft_uncertainty > uncertainty_threshold:
+                reasons.append(f"uncertainty {dft_uncertainty:.2f} > {uncertainty_threshold}")
+            print(f"[Director] Stage 3: Quantum Corrections ({', '.join(reasons)})")
+            stage_results["quantum"] = await self._execute_beck_stage(
+                stage=3, stage_name="quantum", parameters=parameters,
+                prior_results=stage_results.get("chemistry", {})
+            )
+        else:
+            print(f"[Director] Stage 3: SKIPPED (DFT accuracy {dft_accuracy:.2f} >= {accuracy_threshold}, uncertainty {dft_uncertainty:.2f} <= {uncertainty_threshold})")
+            stage_results["quantum"] = {"status": "skipped", "reason": "DFT accuracy sufficient"}
+
+        # Stage 4: Quantum ML (conditional on Stage 3)
+        if stage_results["quantum"].get("status") != "skipped":
+            print(f"[Director] Stage 4: Quantum-Enhanced ML")
+            stage_results["quantum_ml"] = await self._execute_beck_stage(
+                stage=4, stage_name="quantum_ml", parameters=parameters,
+                prior_results=stage_results.get("quantum", {})
+            )
+        else:
+            print(f"[Director] Stage 4: SKIPPED (Stage 3 was skipped)")
+            stage_results["quantum_ml"] = {"status": "skipped", "reason": "Quantum stage skipped"}
+
+        # Stage 5: T2 Optimization
+        print(f"[Director] Stage 5: T2 Optimization")
+        stage_results["optimization"] = await self._execute_beck_stage(
+            stage=5, stage_name="optimization", parameters=parameters,
+            prior_results={
+                "chemistry": stage_results.get("chemistry", {}),
+                "quantum_ml": stage_results.get("quantum_ml", {}),
+            }
+        )
+
+        # Check T2 yield for additives
+        t2_yield = stage_results["optimization"].get("outputs", {}).get("t2_yield", 0.8)
+        if t2_yield < constraints.get("t2_yield_threshold", 0.85):
+            print(f"[Director] T2 yield {t2_yield:.2f} below threshold, evaluating additives")
+            stage_results["additives"] = await self._execute_beck_stage(
+                stage=5, stage_name="additives", parameters=parameters,
+                prior_results=stage_results.get("optimization", {})
+            )
+        else:
+            stage_results["additives"] = {"status": "skipped", "reason": "T2 yield sufficient"}
+
+        # Aggregate final results
+        return {
+            "status": "completed",
+            "cycle": cycle_number,
+            "parameters": parameters,
+            "stage_results": stage_results,
+            "outputs": self._aggregate_beck_outputs(stage_results),
+        }
+
+    async def _execute_beck_stage(
+        self,
+        stage: int,
+        stage_name: str,
+        parameters: dict,
+        prior_results: dict | None = None,
+    ) -> dict:
+        """Execute a single Beck workflow stage.
+
+        In the full implementation, this would dispatch to actual services.
+        For now, returns simulated results.
+        """
+        import random
+
+        # Simulate stage execution
+        await asyncio.sleep(0.2)
+
+        if stage_name == "screening":
+            return {
+                "status": "completed",
+                "outputs": {
+                    "tbr": 1.05 + random.uniform(0, 0.1),
+                    "heat_transport_efficiency": 0.7 + random.uniform(0, 0.2),
+                    "neutron_leakage": 0.1 + random.uniform(0, 0.1),
+                },
+            }
+        elif stage_name == "chemistry":
+            return {
+                "status": "completed",
+                "outputs": {
+                    "accuracy": 0.85 + random.uniform(0, 0.15),
+                    "uncertainty": 0.01 + random.uniform(0, 0.04),
+                    "nn_trained": True,
+                },
+            }
+        elif stage_name == "quantum":
+            return {
+                "status": "completed",
+                "outputs": {
+                    "energy_correction_kcal_mol": -2.5 + random.uniform(-1, 1),
+                    "cluster_count": random.randint(3, 5),
+                    "converged_clusters": random.randint(2, 5),
+                },
+            }
+        elif stage_name == "quantum_ml":
+            return {
+                "status": "completed",
+                "outputs": {
+                    "improved_accuracy": 0.92 + random.uniform(0, 0.05),
+                    "retrained": True,
+                },
+            }
+        elif stage_name == "optimization":
+            return {
+                "status": "completed",
+                "outputs": {
+                    "t2_yield": 0.75 + random.uniform(0, 0.2),
+                    "tbr": 1.08 + random.uniform(0, 0.1),
+                    "tritium_species": {"T0": 0.1, "T+": 0.15, "TF": 0.5, "T2": 0.25},
+                },
+            }
+        elif stage_name == "additives":
+            return {
+                "status": "completed",
+                "outputs": {
+                    "additive": "Be",
+                    "improved_t2_yield": 0.85 + random.uniform(0, 0.1),
+                    "reaction_extent": 0.7 + random.uniform(0, 0.2),
+                },
+            }
+        else:
+            return {"status": "completed", "outputs": {}}
+
+    def _should_run_quantum(
+        self,
+        dft_accuracy: float,
+        dft_uncertainty: float,
+        constraints: dict,
+    ) -> bool:
+        """Determine if quantum stage should run based on DFT accuracy."""
+        accuracy_threshold = constraints.get("dft_accuracy_threshold", 0.95)
+        uncertainty_threshold = 0.02  # Fixed threshold for uncertainty
+
+        # Run quantum if DFT is not accurate enough
+        return dft_accuracy < accuracy_threshold or dft_uncertainty > uncertainty_threshold
+
+    def _aggregate_beck_outputs(self, stage_results: dict) -> dict:
+        """Aggregate outputs from all Beck stages into final result."""
+        outputs = {}
+
+        # Get final TBR from optimization or screening
+        optimization = stage_results.get("optimization", {}).get("outputs", {})
+        screening = stage_results.get("screening", {}).get("outputs", {})
+
+        outputs["tbr"] = optimization.get("tbr") or screening.get("tbr", 0)
+        outputs["heat_transport_efficiency"] = screening.get("heat_transport_efficiency", 0)
+        outputs["neutron_leakage"] = screening.get("neutron_leakage", 0)
+        outputs["t2_yield"] = optimization.get("t2_yield", 0)
+
+        # Note which stages ran
+        outputs["quantum_applied"] = stage_results.get("quantum", {}).get("status") != "skipped"
+        outputs["additives_applied"] = stage_results.get("additives", {}).get("status") != "skipped"
+
+        return outputs
+
+    def _extract_beck_objective_scores(
+        self,
+        cycle_result: dict,
+        multi_objective: dict,
+    ) -> dict:
+        """Extract objective scores from Beck cycle result."""
+        outputs = cycle_result.get("outputs", {})
+        scores = {}
+
+        for obj in multi_objective.get("objectives", []):
+            name = obj["name"]
+            # Map objective names to output fields
+            if name == "tritium_production":
+                scores[name] = outputs.get("tbr", 0)
+            elif name == "heat_transport":
+                scores[name] = outputs.get("heat_transport_efficiency", 0)
+            elif name == "neutron_shielding":
+                # Neutron leakage is minimized, so we want low values
+                scores[name] = outputs.get("neutron_leakage", 1)
+            else:
+                scores[name] = outputs.get(name, 0)
+
+        return scores
+
+    async def _plan_beck_next_cycle(
+        self,
+        campaign: CampaignState,
+        cycle_number: int,
+        cycle_result: dict,
+        objective_scores: dict,
+        multi_objective: dict,
+        constraints: dict,
+        history: list[dict],
+    ) -> dict:
+        """Use LLM to decide whether to continue to next Beck cycle."""
+        user_prompt = format_beck_cycle_prompt(
+            cycle_number=cycle_number,
+            stage_results=cycle_result.get("stage_results", {}),
+            multi_objective=multi_objective,
+            objective_scores=objective_scores,
+            constraints=constraints,
+            history=history,
+        )
+
+        response = await self._reason(
+            BECK_CYCLE_DECISION_PROMPT, user_prompt, max_tokens=1024
+        )
+
+        try:
+            return self._parse_json_response(response)
+        except json.JSONDecodeError:
+            # Default: continue if not at max cycles
+            if cycle_number >= constraints.get("max_cycles", 10):
+                return {"decision": "converged", "reason": "Max cycles reached"}
+            return {
+                "decision": "continue_cycle",
+                "reason": "Could not parse LLM response, continuing",
+                "next_cycle_parameters": {},
+            }

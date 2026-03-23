@@ -1,0 +1,83 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://splash.anl.gov/schemas/objective/v1.0.0",
+  "title": "Multi-Objective Optimization Specification",
+  "description": "Defines objectives for multi-objective optimization in Beck's cyclic tritium workflow",
+  "type": "object",
+  "required": ["objectives"],
+  "properties": {
+    "objectives": {
+      "type": "array",
+      "description": "List of optimization objectives",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["name", "metric", "direction", "weight"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Human-readable name for the objective (e.g., 'tritium_production')"
+          },
+          "metric": {
+            "type": "string",
+            "description": "Dot-separated path to metric value in execution result (e.g., 'steps.neutronics.outputs.tbr')"
+          },
+          "direction": {
+            "type": "string",
+            "enum": ["maximize", "minimize"],
+            "description": "Optimization direction"
+          },
+          "weight": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "Relative importance weight for weighted-sum aggregation"
+          },
+          "threshold": {
+            "type": "number",
+            "description": "Optional threshold for hard or soft constraints"
+          },
+          "constraint_type": {
+            "type": "string",
+            "enum": ["hard", "soft"],
+            "default": "soft",
+            "description": "Hard constraints must be met; soft constraints are preferences"
+          }
+        }
+      }
+    },
+    "aggregation": {
+      "type": "string",
+      "enum": ["weighted_sum", "pareto", "lexicographic"],
+      "default": "weighted_sum",
+      "description": "Method for comparing multi-objective solutions: weighted_sum (default), pareto (Pareto dominance), or lexicographic (priority order)"
+    }
+  },
+  "examples": [
+    {
+      "objectives": [
+        {
+          "name": "tritium_production",
+          "metric": "steps.t2-analysis.outputs.tbr",
+          "direction": "maximize",
+          "weight": 0.5,
+          "threshold": 1.0,
+          "constraint_type": "hard"
+        },
+        {
+          "name": "heat_transport",
+          "metric": "steps.neutron-transport.outputs.heat_transport_efficiency",
+          "direction": "maximize",
+          "weight": 0.3
+        },
+        {
+          "name": "neutron_shielding",
+          "metric": "steps.neutron-transport.outputs.neutron_leakage",
+          "direction": "minimize",
+          "weight": 0.2
+        }
+      ],
+      "aggregation": "weighted_sum"
+    }
+  ]
+}

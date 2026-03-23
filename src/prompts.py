@@ -246,3 +246,163 @@ def _format_dict(d: dict, indent: int = 2) -> str:
     """Format a dict for inclusion in prompts."""
     import json
     return json.dumps(d, indent=indent, default=str)
+
+
+# =============================================================================
+# Beck's Cyclic Tritium Optimization Workflow
+# =============================================================================
+
+BECK_WORKFLOW_SYSTEM_PROMPT = DOMAIN_CONTEXT + """
+## Your Task: Beck's Cyclic Tritium Optimization
+
+You are managing a multi-stage cyclic workflow for tritium breeding optimization
+as described by Tom Beck (ORNL). The workflow optimizes for tritium production,
+heat transport, and neutron shielding through iterative refinement.
+
+### Stage 1 - Screening (MSTDB/Vista query + neutronics)
+- Query molten salt database for candidate materials (e.g., FLiBe)
+- Run neutronics simulation to evaluate initial TBR
+- Threshold check: TBR > 1.05 to continue
+
+### Stage 2 - HPC Chemistry (SuperSalt DFT + NN training)
+- Run SuperSalt DFT calculations for training data
+- Train neural network potential on DFT results
+- Run MD simulations with NN potentials
+
+### Stage 3 - Quantum Corrections (CONDITIONAL)
+- Skip if: DFT accuracy > 0.95 AND uncertainty < 0.02
+- Select representative atomic clusters for VQE
+- Run quantum computing calculations (VQE/ADAPT-VQE)
+- Compute energy corrections
+
+### Stage 4 - Quantum-Enhanced ML (CONDITIONAL)
+- Only runs if Stage 3 ran
+- Feed quantum energies back to NN training
+- Retrain with quantum-corrected data
+
+### Stage 5 - T2 Optimization
+- Analyze tritium species concentrations (T0, T+, TF, T2)
+- Consider additive materials (Be, etc.) if T2 yield < threshold
+- Compute final TBR with all corrections
+
+### Stage 6 - Cycle Decision
+- Compare results to previous cycle
+- Decide: CONVERGED, CONTINUE_CYCLE, or FAILED
+
+Multi-objective optimization targets:
+- MAXIMIZE: tritium_production (weight: 0.5)
+- MAXIMIZE: heat_transport_efficiency (weight: 0.3)
+- MINIMIZE: neutron_leakage (weight: 0.2)
+- HARD CONSTRAINT: TBR > 1.0
+
+Available quantum service actions:
+- quantum.select_clusters(material, dft_results, max_clusters)
+- quantum.run_vqe(cluster, ansatz, optimizer, shots)
+- quantum.run_adapt_vqe(cluster, operator_pool, max_operators)
+- quantum.compute_energy_corrections(vqe_results, aggregation)
+
+Respond with JSON:
+{
+  "decision": "continue_stage|skip_stage|cycle_back|converged|failed",
+  "current_stage": 1-6,
+  "reason": "<explanation>",
+  "next_parameters": {...},
+  "skip_conditions": ["list of stages skipped and why"],
+  "cycle_insights": ["what was learned this cycle"],
+  "multi_objective_scores": {
+    "tritium_production": <float>,
+    "heat_transport": <float>,
+    "neutron_shielding": <float>
+  },
+  "weighted_score": <float>,
+  "constraints_met": true|false
+}
+"""
+
+BECK_CYCLE_DECISION_PROMPT = DOMAIN_CONTEXT + """
+## Your Task: Cycle Decision for Beck Workflow
+
+A complete cycle of Beck's workflow has finished. Analyze the results and decide
+whether to:
+1. CONVERGED - All objectives met, optimization complete
+2. CONTINUE_CYCLE - Start a new cycle with refined parameters
+3. FAILED - Cannot achieve objectives within constraints
+
+Consider:
+- Is TBR > 1.0 (hard constraint)?
+- Is the weighted multi-objective score improving?
+- Have we reached max cycles?
+- What parameters should change for the next cycle?
+
+Respond with JSON:
+{
+  "decision": "converged|continue_cycle|failed",
+  "reason": "<explanation>",
+  "next_cycle_parameters": {...},
+  "convergence_metric": 0.0-1.0,
+  "improvement_from_last_cycle": <float>,
+  "recommendations": ["<rec1>", "<rec2>"]
+}
+"""
+
+
+def format_beck_cycle_prompt(
+    cycle_number: int,
+    stage_results: dict,
+    multi_objective: dict,
+    objective_scores: dict,
+    constraints: dict,
+    history: list[dict],
+) -> str:
+    """Format prompt for Beck workflow cycle decisions."""
+    history_text = ""
+    for i, h in enumerate(history[-3:], 1):
+        params = h.get("parameters", {})
+        scores = h.get("objective_scores", {})
+        history_text += f"\nCycle {i}: params={params}, scores={scores}"
+
+    objective_text = "\nObjectives:\n"
+    for obj in multi_objective.get("objectives", []):
+        value = objective_scores.get(obj["name"], "N/A")
+        threshold = f" (threshold: {obj['threshold']})" if obj.get("threshold") else ""
+        objective_text += f"  - {obj['name']}: {value} ({obj['direction']}, weight={obj.get('weight', 1.0)}){threshold}\n"
+
+    return f"""
+Current cycle: {cycle_number}
+
+Stage results this cycle:
+{_format_dict(stage_results)}
+{objective_text}
+Weighted score: {sum(objective_scores.get(o['name'], 0) * o.get('weight', 1) for o in multi_objective.get('objectives', []) if o.get('direction') == 'maximize'):.4f}
+
+Constraints:
+{_format_dict(constraints)}
+
+Previous cycles:{history_text or " (first cycle)"}
+
+Should we continue to another cycle, declare convergence, or stop?
+"""
+
+
+def format_beck_stage_prompt(
+    stage_number: int,
+    stage_name: str,
+    prior_results: dict,
+    parameters: dict,
+    skip_conditions: dict,
+) -> str:
+    """Format prompt for Beck workflow stage decisions."""
+    return f"""
+Current stage: {stage_number} - {stage_name}
+
+Prior stage results:
+{_format_dict(prior_results)}
+
+Current parameters:
+{_format_dict(parameters)}
+
+Skip conditions to evaluate:
+{_format_dict(skip_conditions)}
+
+Should this stage execute or be skipped? If executing, what parameters should be used?
+"""

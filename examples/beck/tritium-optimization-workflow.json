@@ -1,0 +1,250 @@
+{
+  "version": "1.0.0",
+  "id": "beck-tritium-optimization-v1",
+  "name": "Beck Cyclic Tritium Breeding Optimization",
+  "description": "Multi-stage workflow with quantum corrections and cyclic feedback for tritium breeding optimization, based on Tom Beck's orchestration design (March 2026)",
+  "metadata": {
+    "workflow_type": "beck_cyclic",
+    "stages": 6,
+    "supports_quantum": true,
+    "multi_objective": true,
+    "author": "Tom Beck (ORNL)",
+    "reference": "Beck-orchestration-discussion-3-20-26.docx"
+  },
+  "parameters": {
+    "molten_salt": {
+      "type": "string",
+      "default": "FLiBe",
+      "description": "Molten salt material (e.g., FLiBe, LiF-BeF2)"
+    },
+    "temperature_k": {
+      "type": "number",
+      "default": 900,
+      "description": "Operating temperature in Kelvin"
+    },
+    "li6_enrichment": {
+      "type": "number",
+      "default": 0.075,
+      "description": "Li-6 enrichment fraction (natural ~0.075)"
+    },
+    "dft_accuracy_threshold": {
+      "type": "number",
+      "default": 0.95,
+      "description": "DFT accuracy above which quantum corrections are skipped"
+    },
+    "t2_yield_threshold": {
+      "type": "number",
+      "default": 0.85,
+      "description": "T2 yield above which additive analysis is skipped"
+    },
+    "max_clusters": {
+      "type": "integer",
+      "default": 5,
+      "description": "Maximum clusters for quantum VQE calculations"
+    }
+  },
+  "multi_objective": {
+    "objectives": [
+      {
+        "name": "tritium_production",
+        "metric": "steps.final-aggregation.outputs.tbr",
+        "direction": "maximize",
+        "weight": 0.5,
+        "threshold": 1.0,
+        "constraint_type": "hard"
+      },
+      {
+        "name": "heat_transport",
+        "metric": "steps.screening-neutronics.outputs.heat_transport_efficiency",
+        "direction": "maximize",
+        "weight": 0.3
+      },
+      {
+        "name": "neutron_shielding",
+        "metric": "steps.screening-neutronics.outputs.neutron_leakage",
+        "direction": "minimize",
+        "weight": 0.2
+      }
+    ],
+    "aggregation": "weighted_sum"
+  },
+  "steps": [
+    {
+      "id": "mstdb-query",
+      "name": "Query MSTDB for Candidate Salts",
+      "stage": "screening",
+      "service": "data",
+      "action": "query_materials",
+      "inputs": {
+        "constraints": {
+          "phase": "molten salt",
+          "min_lithium_density": 0.2
+        }
+      },
+      "timeout_seconds": 60
+    },
+    {
+      "id": "geometry-setup",
+      "name": "Create Blanket Geometry",
+      "stage": "screening",
+      "service": "neutronics",
+      "action": "create_geometry",
+      "depends_on": ["mstdb-query"],
+      "inputs": {
+        "geometry_type": "cylindrical_blanket",
+        "inner_radius_cm": 100,
+        "thickness_cm": 50,
+        "material": "{{ parameters.molten_salt }}"
+      },
+      "timeout_seconds": 120
+    },
+    {
+      "id": "screening-neutronics",
+      "name": "Initial Neutronics Screening",
+      "stage": "screening",
+      "service": "neutronics",
+      "action": "run_transport",
+      "depends_on": ["geometry-setup"],
+      "inputs": {
+        "geometry_id": "{{ steps.geometry-setup.outputs.geometry_id }}",
+        "source_energy_mev": 14.1,
+        "particles": 100000,
+        "tallies": ["tritium_production", "heat_deposition", "neutron_flux"]
+      },
+      "timeout_seconds": 600
+    },
+    {
+      "id": "threshold-check",
+      "name": "TBR Threshold Check",
+      "stage": "screening",
+      "service": "orchestrator",
+      "action": "aggregate_results",
+      "depends_on": ["screening-neutronics"],
+      "inputs": {
+        "tbr": "{{ steps.screening-neutronics.outputs.tritium_production_rate }}",
+        "formula": "passed = tbr > 1.05"
+      }
+    },
+    {
+      "id": "chemistry-retention",
+      "name": "Analyze Tritium Retention",
+      "stage": "chemistry",
+      "service": "chemistry",
+      "action": "analyze_retention",
+      "depends_on": ["threshold-check"],
+      "inputs": {
+        "material": "{{ parameters.molten_salt }}",
+        "temperature_k": "{{ parameters.temperature_k }}"
+      },
+      "timeout_seconds": 300
+    },
+    {
+      "id": "cluster-selection",
+      "name": "Select Clusters for Quantum",
+      "stage": "quantum",
+      "service": "quantum",
+      "action": "select_clusters",
+      "depends_on": ["chemistry-retention"],
+      "condition": "{{ steps.chemistry-retention.outputs.accuracy }} < {{ parameters.dft_accuracy_threshold }}",
+      "skip_defaults": {
+        "clusters": [],
+        "cluster_count": 0,
+        "skipped": true
+      },
+      "inputs": {
+        "material": "{{ parameters.molten_salt }}",
+        "max_clusters": "{{ parameters.max_clusters }}",
+        "selection_criteria": "energy_variance"
+      },
+      "timeout_seconds": 300
+    },
+    {
+      "id": "quantum-vqe",
+      "name": "Run ADAPT-VQE Calculations",
+      "stage": "quantum",
+      "service": "quantum",
+      "action": "run_adapt_vqe",
+      "depends_on": ["cluster-selection"],
+      "condition": "{{ steps.cluster-selection.outputs.skipped }} != true",
+      "skip_defaults": {
+        "outputs": {},
+        "skipped": true
+      },
+      "inputs": {
+        "cluster": "{{ steps.cluster-selection.outputs.clusters }}",
+        "operator_pool": "fermionic",
+        "max_operators": 50
+      },
+      "timeout_seconds": 14400
+    },
+    {
+      "id": "energy-corrections",
+      "name": "Compute Energy Corrections",
+      "stage": "quantum",
+      "service": "quantum",
+      "action": "compute_energy_corrections",
+      "depends_on": ["quantum-vqe"],
+      "condition": "{{ steps.quantum-vqe.outputs.skipped }} != true",
+      "skip_defaults": {
+        "average_correction_kcal_mol": 0,
+        "cluster_count": 0
+      },
+      "inputs": {
+        "vqe_results": ["{{ steps.quantum-vqe.outputs }}"],
+        "aggregation": "weighted_average"
+      },
+      "timeout_seconds": 300
+    },
+    {
+      "id": "t2-analysis",
+      "name": "Analyze Tritium Species",
+      "stage": "optimization",
+      "service": "chemistry",
+      "action": "analyze_retention",
+      "depends_on": ["chemistry-retention", "energy-corrections"],
+      "inputs": {
+        "material": "{{ parameters.molten_salt }}",
+        "temperature_k": "{{ parameters.temperature_k }}"
+      },
+      "timeout_seconds": 600
+    },
+    {
+      "id": "additive-analysis",
+      "name": "Evaluate Additive Materials",
+      "stage": "optimization",
+      "service": "chemistry",
+      "action": "predict_reaction",
+      "depends_on": ["t2-analysis"],
+      "condition": "{{ steps.t2-analysis.outputs.release_rate }} < {{ parameters.t2_yield_threshold }}",
+      "skip_defaults": {
+        "products": [],
+        "additive_applied": false
+      },
+      "inputs": {
+        "reactants": [
+          {"formula": "TF", "concentration": 0.5},
+          {"formula": "Be", "concentration": 0.01}
+        ],
+        "conditions": {
+          "temperature_k": "{{ parameters.temperature_k }}",
+          "pressure_pa": 101325
+        }
+      },
+      "timeout_seconds": 600
+    },
+    {
+      "id": "final-aggregation",
+      "name": "Aggregate Final Results",
+      "stage": "cycle_decision",
+      "service": "orchestrator",
+      "action": "aggregate_results",
+      "depends_on": ["screening-neutronics", "t2-analysis", "energy-corrections", "additive-analysis"],
+      "inputs": {
+        "tritium_produced": "{{ steps.screening-neutronics.outputs.tritium_production_rate }}",
+        "tritium_retained": "{{ steps.t2-analysis.outputs.retention_fraction }}",
+        "quantum_correction": "{{ steps.energy-corrections.outputs.average_correction_kcal_mol }}",
+        "formula": "tbr = tritium_produced * (1 - tritium_retained)"
+      }
+    }
+  ]
+}

@@ -63,7 +63,7 @@
         },
         "service": {
           "type": "string",
-          "enum": ["chemistry", "neutronics", "materials", "orchestrator"],
+          "enum": ["chemistry", "neutronics", "materials", "data", "quantum", "orchestrator"],
           "description": "Target service for this step"
         },
         "action": {
@@ -84,7 +84,17 @@
         },
         "condition": {
           "type": "string",
-          "description": "Optional condition expression for conditional execution"
+          "description": "Condition expression for conditional execution. Supports template syntax ({{ steps.X.outputs.Y }}), comparisons (<, >, <=, >=, ==, !=), and logical operators (and, or). Step is skipped if condition evaluates to false."
+        },
+        "skip_defaults": {
+          "type": "object",
+          "description": "Default output values to use when step is skipped due to condition. These values populate the step's outputs in the context for downstream steps.",
+          "additionalProperties": true
+        },
+        "stage": {
+          "type": "string",
+          "enum": ["screening", "chemistry", "quantum", "quantum_ml", "optimization", "cycle_decision"],
+          "description": "Beck workflow stage grouping for provenance tracking and visualization"
         },
         "retry": {
           "$ref": "#/definitions/retryPolicy"

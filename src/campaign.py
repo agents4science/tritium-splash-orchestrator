@@ -34,6 +34,9 @@ class CampaignState:
 
     Tracks the objective, constraints, history of iterations,
     and current best result for resumable campaigns.
+
+    Supports both single-objective (TBR maximization) and multi-objective
+    optimization with weighted aggregation or Pareto dominance.
     """
 
     id: str
@@ -47,6 +50,9 @@ class CampaignState:
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     updated_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     convergence_reason: str | None = None
+    # Multi-objective optimization support
+    multi_objective: dict | None = None  # {objectives: [...], aggregation: "weighted_sum"}
+    pareto_front: list[dict] = field(default_factory=list)  # Non-dominated solutions
 
     @classmethod
     def create(
@@ -109,14 +115,24 @@ class CampaignState:
             self.best_result = result
             self.best_parameters = parameters
 
+        # Update Pareto front for multi-objective campaigns
+        if self.multi_objective:
+            self.update_pareto_front(result, parameters)
+
     def _is_better(self, result: dict) -> bool:
         """Check if result is better than current best.
 
-        For TBR optimization, higher is better.
+        Supports multi-objective optimization with configurable aggregation.
+        Falls back to single-objective TBR maximization if multi_objective not set.
         """
         if self.best_result is None:
             return True
 
+        # Multi-objective mode
+        if self.multi_objective:
+            return self._is_better_multi(result)
+
+        # Legacy single-objective TBR mode
         new_tbr = self._extract_tbr(result)
         best_tbr = self._extract_tbr(self.best_result)
 
@@ -126,6 +142,176 @@ class CampaignState:
             return True
 
         return new_tbr > best_tbr
+
+    def _is_better_multi(self, result: dict) -> bool:
+        """Multi-objective comparison using configured aggregation."""
+        objectives = self.multi_objective.get("objectives", [])
+        aggregation = self.multi_objective.get("aggregation", "weighted_sum")
+
+        new_scores = self._extract_objective_scores(result, objectives)
+        best_scores = self._extract_objective_scores(self.best_result, objectives)
+
+        if aggregation == "weighted_sum":
+            return self._weighted_sum(new_scores, objectives) > self._weighted_sum(best_scores, objectives)
+        elif aggregation == "pareto":
+            return self._pareto_dominates(new_scores, best_scores, objectives)
+        elif aggregation == "lexicographic":
+            return self._lexicographic_better(new_scores, best_scores, objectives)
+
+        # Default to weighted sum
+        return self._weighted_sum(new_scores, objectives) > self._weighted_sum(best_scores, objectives)
+
+    def _extract_objective_scores(self, result: dict, objectives: list[dict]) -> dict[str, float | None]:
+        """Extract metric values for each objective from result."""
+        scores = {}
+        for obj in objectives:
+            metric_path = obj["metric"].split(".")
+            value = self._resolve_metric_path(result, metric_path)
+            scores[obj["name"]] = value
+        return scores
+
+    def _resolve_metric_path(self, result: dict, path: list[str]) -> float | None:
+        """Resolve metric path like ['steps', 'neutronics', 'outputs', 'tbr']."""
+        value = result
+        for key in path:
+            if isinstance(value, dict) and key in value:
+                value = value[key]
+            else:
+                return None
+        return value if isinstance(value, (int, float)) else None
+
+    def _weighted_sum(self, scores: dict[str, float | None], objectives: list[dict]) -> float:
+        """Calculate weighted sum of normalized objectives."""
+        total = 0.0
+        for obj in objectives:
+            value = scores.get(obj["name"])
+            if value is None:
+                continue
+            # Normalize direction (minimize -> negate)
+            if obj.get("direction") == "minimize":
+                value = -value
+            total += obj.get("weight", 1.0) * value
+        return total
+
+    def _pareto_dominates(
+        self,
+        new_scores: dict[str, float | None],
+        best_scores: dict[str, float | None],
+        objectives: list[dict],
+    ) -> bool:
+        """Check if new solution Pareto-dominates best.
+
+        A solution dominates another if it is at least as good in all
+        objectives and strictly better in at least one.
+        """
+        dominated_in_one = False
+        for obj in objectives:
+            new_val = new_scores.get(obj["name"])
+            best_val = best_scores.get(obj["name"])
+
+            if new_val is None or best_val is None:
+                continue
+
+            if obj.get("direction") == "minimize":
+                if new_val > best_val:
+                    return False  # Worse in this objective
+                if new_val < best_val:
+                    dominated_in_one = True
+            else:  # maximize
+                if new_val < best_val:
+                    return False  # Worse in this objective
+                if new_val > best_val:
+                    dominated_in_one = True
+
+        return dominated_in_one
+
+    def _lexicographic_better(
+        self,
+        new_scores: dict[str, float | None],
+        best_scores: dict[str, float | None],
+        objectives: list[dict],
+    ) -> bool:
+        """Lexicographic comparison: compare by first objective, then second, etc."""
+        for obj in objectives:
+            new_val = new_scores.get(obj["name"])
+            best_val = best_scores.get(obj["name"])
+
+            if new_val is None or best_val is None:
+                continue
+
+            # Normalize for direction
+            if obj.get("direction") == "minimize":
+                new_val, best_val = -new_val, -best_val
+
+            if new_val > best_val:
+                return True
+            if new_val < best_val:
+                return False
+
+        return False  # Equal in all objectives
+
+    def check_constraints_met(self, result: dict) -> tuple[bool, list[str]]:
+        """Check if hard constraints are satisfied.
+
+        Returns:
+            Tuple of (all_met: bool, violations: list of violation descriptions)
+        """
+        if not self.multi_objective:
+            return True, []
+
+        violations = []
+        for obj in self.multi_objective.get("objectives", []):
+            if obj.get("constraint_type") != "hard":
+                continue
+
+            threshold = obj.get("threshold")
+            if threshold is None:
+                continue
+
+            metric_path = obj["metric"].split(".")
+            value = self._resolve_metric_path(result, metric_path)
+            if value is None:
+                continue
+
+            if obj.get("direction") == "maximize" and value < threshold:
+                violations.append(f"{obj['name']}: {value:.4f} < {threshold} (required)")
+            elif obj.get("direction") == "minimize" and value > threshold:
+                violations.append(f"{obj['name']}: {value:.4f} > {threshold} (required)")
+
+        return len(violations) == 0, violations
+
+    def update_pareto_front(self, result: dict, parameters: dict) -> bool:
+        """Update Pareto front with new solution if non-dominated.
+
+        Returns:
+            True if solution was added to Pareto front
+        """
+        if not self.multi_objective:
+            return False
+
+        objectives = self.multi_objective.get("objectives", [])
+        new_scores = self._extract_objective_scores(result, objectives)
+
+        # Check if dominated by any existing solution
+        for existing in self.pareto_front:
+            existing_scores = existing.get("scores", {})
+            if self._pareto_dominates(existing_scores, new_scores, objectives):
+                return False  # New solution is dominated
+
+        # Remove any solutions dominated by the new one
+        self.pareto_front = [
+            existing for existing in self.pareto_front
+            if not self._pareto_dominates(new_scores, existing.get("scores", {}), objectives)
+        ]
+
+        # Add new solution
+        self.pareto_front.append({
+            "scores": new_scores,
+            "parameters": parameters,
+            "iteration": self.iteration,
+        })
+
+        return True
 
     def _extract_tbr(self, result: dict) -> float | None:
         """Extract TBR value from result dict."""
@@ -168,7 +354,7 @@ class CampaignState:
 
     def get_summary(self) -> dict:
         """Get a summary of campaign progress."""
-        return {
+        summary = {
             "id": self.id,
             "objective": self.objective,
             "status": self.status,
@@ -177,6 +363,15 @@ class CampaignState:
             "best_parameters": self.best_parameters,
             "constraints": self.constraints,
         }
+
+        # Add multi-objective info if configured
+        if self.multi_objective and self.best_result:
+            objectives = self.multi_objective.get("objectives", [])
+            summary["best_scores"] = self._extract_objective_scores(self.best_result, objectives)
+            summary["weighted_score"] = self._weighted_sum(summary["best_scores"], objectives)
+            summary["pareto_front_size"] = len(self.pareto_front)
+
+        return summary
 
     def to_prompt_context(self) -> str:
         """Format campaign state for LLM context."""
@@ -188,10 +383,26 @@ class CampaignState:
             f"Constraints: {json.dumps(self.constraints)}",
         ]
 
+        if self.multi_objective:
+            lines.append("\nMulti-objective configuration:")
+            lines.append(f"  Aggregation: {self.multi_objective.get('aggregation', 'weighted_sum')}")
+            for obj in self.multi_objective.get("objectives", []):
+                constraint = f" (threshold: {obj['threshold']})" if obj.get("threshold") else ""
+                lines.append(f"  - {obj['name']}: {obj['direction']} (weight={obj.get('weight', 1.0)}){constraint}")
+
         if self.best_result:
             best_tbr = self._extract_tbr(self.best_result)
-            lines.append(f"Best TBR so far: {best_tbr}")
+            lines.append(f"\nBest TBR so far: {best_tbr}")
             lines.append(f"Best parameters: {json.dumps(self.best_parameters)}")
+
+            if self.multi_objective:
+                objectives = self.multi_objective.get("objectives", [])
+                scores = self._extract_objective_scores(self.best_result, objectives)
+                lines.append(f"Best objective scores: {json.dumps(scores)}")
+                lines.append(f"Weighted score: {self._weighted_sum(scores, objectives):.4f}")
+
+        if self.pareto_front:
+            lines.append(f"\nPareto front size: {len(self.pareto_front)}")
 
         if self.history:
             lines.append("\nRecent history:")

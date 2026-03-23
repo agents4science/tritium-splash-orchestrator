@@ -1,0 +1,213 @@
+\documentclass[tikz,border=10pt]{standalone}
+\usepackage{tikz}
+\usetikzlibrary{shapes.geometric, arrows.meta, positioning, calc, fit, backgrounds}
+
+\begin{document}
+
+\begin{tikzpicture}[
+    % Node styles
+    process/.style={
+        rectangle,
+        draw,
+        text width=3.2cm,
+        minimum height=1.2cm,
+        align=center,
+        font=\small
+    },
+    decision/.style={
+        diamond,
+        draw,
+        text width=1.8cm,
+        minimum height=1.2cm,
+        align=center,
+        aspect=1.5,
+        font=\small
+    },
+    startstop/.style={
+        ellipse,
+        draw,
+        minimum width=1.5cm,
+        minimum height=0.8cm,
+        align=center,
+        font=\small
+    },
+    arrow/.style={
+        ->,
+        >=Stealth,
+        thick
+    },
+    label/.style={
+        font=\footnotesize,
+        text=black
+    },
+    column/.style={
+        font=\bfseries\large
+    }
+]
+
+% Column headers
+\node[column] (neutronics-header) at (0, 0) {PHASE DIAGRAMS};
+\node[column, below=0pt of neutronics-header] {NEUTRONICS};
+\node[column] (chemistry-header) at (5.5, 0) {CHEMISTRY};
+\node[column] (quantum-header) at (11, 0) {QUANTUM};
+
+% ============================================
+% LEFT COLUMN: Phase Diagrams / Neutronics
+% ============================================
+
+\node[process, below=0.8cm of neutronics-header] (mstdb) {
+    Molten salt composition,\\
+    Temperature,\\
+    Molten salt properties,\\
+    MSTDB,\\
+    Neutronics
+};
+
+\node[process, below=0.6cm of mstdb] (predict) {
+    Predict properties,\\
+    Predict tritium production
+};
+
+\node[process, below=0.8cm of predict] (assess) {
+    Assess viability\\
+    based on property\\
+    and tritium
+};
+
+% Left column arrows
+\draw[arrow] (mstdb) -- (predict);
+\draw[arrow] (predict) -- node[label, right] {?} (assess);
+\draw[arrow] (predict.west) -- ++(-0.4,0) |- node[label, above left, pos=0.25] {not OK} (mstdb.west);
+
+% ============================================
+% MIDDLE COLUMN: Chemistry
+% ============================================
+
+\node[process, below=0.8cm of chemistry-header] (tritium-species) {
+    Add tritium\\
+    species,\\
+    affinities?
+};
+
+\node[process, below=1cm of tritium-species] (compute-props) {
+    Compute\\
+    properties\\
+    vs MSTDB
+};
+
+\node[process, below=1cm of compute-props, text width=3.5cm] (nn-models) {
+    Over composition range,\\
+    develop NN/ML models\\
+    for MD simulation
+};
+
+\draw[arrow]
+  (assess.south) ++(-0.4,0)
+  -- ++(0,-0.5)  % force downward (adjust length as needed)
+  -| node[label, above] {OK: Explore further}
+  (nn-models.south);
+
+%\node[process, below=0.8cm of nn-models, fill=gray!20] (supersalt) {
+%    SuperSalt,\\
+%    MACE, etc.
+%};
+
+%\node[process, right=0.3cm of nn-models, text width=2cm] (dft) {
+%    DFT\\
+%    simulations
+%};
+
+% Chemistry arrows
+%\draw[arrow] (mstdb.east) -- ++(0.5,0) |- (tritium-species.west);
+% \draw[arrow] (tritium-species) -- node[label, right] {OK} (compute-props);
+\draw[arrow] (compute-props) -- node[label, right] {OK} (tritium-species);
+\draw[arrow] (nn-models) -- (compute-props);
+%\draw[arrow] (nn-models) -- (supersalt);
+%\draw[arrow] (nn-models) -- (dft);
+
+% ============================================
+% RIGHT COLUMN: Quantum
+% ============================================
+
+%\node[process, below=0.3cm of quantum-header, text width=2.5cm] (clusters) {
+%    Cluster\\
+%    configurations
+%};
+
+\node[process, below=0.8cm of quantum-header] (ibm-qc) {
+    Utilize IBM/QC\\
+    hardware and algs\\
+    to compute energies
+};
+
+\node[process, below=1cm of ibm-qc] (assemble-e) {
+    Assemble E data\\
+    and compute\\
+    affinity correction
+};
+
+\node[process, below=1cm of assemble-e] (assess-t2) {
+    Assess T$_2$\\
+    production
+};
+
+\node[process, below=1cm of assess-t2] (additives) {
+    Additives\\
+    such as Be?
+};
+
+\draw[arrow]
+  (tritium-species.north)
+  -- ++(0,0.3) % go up 1 cm
+  -| node[label, above, pos=0.2] {cluster configurations}
+  (ibm-qc.north);
+
+\node[startstop, below=0.5cm of additives] (end) {END};
+
+% Quantum arrows
+%\draw[arrow] (clusters) -- (ibm-qc);
+\draw[arrow] (ibm-qc) -- (assemble-e);
+\draw[arrow] (assemble-e) -- (assess-t2);
+\draw[arrow] (assess-t2) -- (additives);
+\draw[arrow] (additives) -- node[label, right] {OK?} (end);
+
+% ============================================
+% Cross-column connections
+% ============================================
+
+% Chemistry to Quantum: cluster configurations
+%\draw[arrow, dashed] (dft.north) |- (ibm-qc.west);
+
+% Quantum correction back to Chemistry
+\draw[arrow, dashed] (compute-props.east) -- ++(0.6,0) |- node[label, above, pos=0.2] {not OK}
+($(nn-models.east)!0.5!(nn-models.north east)$);
+
+\draw[arrow] (assemble-e.west) -- ++(-0.6,0) |- node[label, above, pos=0.2] {improve} (nn-models.east);
+
+\draw[arrow]
+  (additives.west)
+  -- ++(-12,0) node[label, below, pos=0.5] {explore further}
+  -- ++(0,6.5)
+  -- ($(mstdb.west)!0.3!(mstdb.north west)$);  % 60% up the left side
+
+% ============================================
+% Background boxes for columns
+% ============================================
+\begin{scope}[on background layer]
+    \node[fit=(neutronics-header)(assess),
+          fill=blue!5,
+          rounded corners,
+          inner sep=8pt] {};
+    \node[fit=(chemistry-header)(nn-models),
+          fill=green!5,
+          rounded corners,
+          inner sep=8pt] {};
+    \node[fit=(quantum-header)(end),
+          fill=orange!5,
+          rounded corners,
+          inner sep=8pt] {};
+\end{scope}
+
+\end{tikzpicture}
+
+\end{document}

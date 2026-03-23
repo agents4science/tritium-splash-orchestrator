@@ -30,7 +30,9 @@ from pathlib import Path
 from .workflows.runner import (
     plan_workflow,
     print_analysis,
+    print_beck_summary,
     print_execution_summary,
+    run_beck_workflow,
     run_campaign,
     run_composition_file,
     run_with_analysis,
@@ -132,6 +134,20 @@ Examples:
         help="Directory for campaign state files (default: campaigns)",
     )
 
+    # Beck's cyclic workflow
+    parser.add_argument(
+        "--beck",
+        action="store_true",
+        help="Run Beck's cyclic tritium breeding optimization workflow",
+    )
+
+    parser.add_argument(
+        "--max-cycles",
+        type=int,
+        default=10,
+        help="Maximum cycles for Beck workflow (default: 10)",
+    )
+
     # Telemetry
     parser.add_argument(
         "--telemetry",
@@ -193,7 +209,11 @@ async def main() -> int:
     if args.plan:
         return await handle_plan(args)
 
-    # Mode 2: Campaign - autonomous optimization
+    # Mode 2: Beck's cyclic workflow
+    if args.beck:
+        return await handle_beck(args, parameters)
+
+    # Mode 3: Campaign - autonomous optimization
     if args.campaign:
         return await handle_campaign(args, parameters)
 
@@ -250,6 +270,43 @@ async def handle_plan(args: argparse.Namespace) -> int:
             print(json.dumps(composition, indent=2))
 
         return 0
+
+    except Exception as e:
+        print(f"Error: {e}")
+        import traceback
+        traceback.print_exc()
+        return 1
+
+
+async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
+    """Handle --beck mode: Beck's cyclic tritium optimization."""
+    print("\n[Main] Starting Beck's cyclic tritium breeding optimization")
+
+    # Build multi-objective specification from parameters if provided
+    multi_objective = None
+    if "objectives" in parameters:
+        multi_objective = {"objectives": parameters.pop("objectives")}
+        if "aggregation" in parameters:
+            multi_objective["aggregation"] = parameters.pop("aggregation")
+
+    constraints = {
+        "max_cycles": args.max_cycles,
+        **parameters,
+    }
+
+    try:
+        result = await run_beck_workflow(
+            multi_objective=multi_objective,
+            constraints=constraints,
+            campaign_dir=args.campaign_dir,
+        )
+
+        if args.json:
+            print(json.dumps(result, indent=2, default=str))
+        else:
+            print_beck_summary(result)
+
+        return 0 if result.get("campaign_status") in ("converged", "completed") else 1
 
     except Exception as e:
         print(f"Error: {e}")

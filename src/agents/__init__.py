@@ -5,5 +5,13 @@ from .data import DataAgent
 from .director import DirectorAgent
 from .neutronics import NeutronicsAgent
 from .orchestrator import OrchestratorAgent
+from .quantum import QuantumAgent
 
-__all__ = ["ChemistryAgent", "DataAgent", "DirectorAgent", "NeutronicsAgent", "OrchestratorAgent"]
+__all__ = [
+    "ChemistryAgent",
+    "DataAgent",
+    "DirectorAgent",
+    "NeutronicsAgent",
+    "OrchestratorAgent",
+    "QuantumAgent",
+]

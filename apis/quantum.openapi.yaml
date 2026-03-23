@@ -1,0 +1,479 @@
+openapi: 3.0.3
+info:
+  title: Splash Quantum Computing Service API
+  description: |
+    Quantum WG service for high-accuracy energy calculations using quantum algorithms.
+
+    Provides VQE and ADAPT-VQE calculations on molecular clusters to generate
+    energy corrections that improve neural network potentials for MD simulations.
+
+    **Owner**: Quantum Working Group (ORNL/IBM)
+  version: 1.0.0
+  contact:
+    name: Quantum WG
+
+servers:
+  - url: https://splash.anl.gov/quantum/v1
+    description: Production
+  - url: https://splash-dev.anl.gov/quantum/v1
+    description: Development
+
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: Health check endpoint
+      tags: [System]
+      responses:
+        '200':
+          description: Service health status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+  /actions/select_clusters:
+    post:
+      operationId: selectClusters
+      summary: Select representative clusters for quantum calculations
+      description: |
+        From MD trajectories, selects configurations that are most informative
+        for quantum corrections - typically those with high energy variance or
+        gradient magnitude.
+      tags: [Actions]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/CompositionId'
+        - $ref: '#/components/parameters/StepId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClusterSelectionRequest'
+      responses:
+        '200':
+          description: Clusters selected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClusterSelectionResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /actions/run_vqe:
+    post:
+      operationId: runVQE
+      summary: Run Variational Quantum Eigensolver
+      description: |
+        VQE is a hybrid quantum-classical algorithm that finds ground state
+        energies by optimizing a parameterized quantum circuit (ansatz).
+      tags: [Actions]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/CompositionId'
+        - $ref: '#/components/parameters/StepId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VQERequest'
+      responses:
+        '202':
+          description: VQE job accepted (long-running)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VQEResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /actions/run_adapt_vqe:
+    post:
+      operationId: runAdaptVQE
+      summary: Run ADAPT-VQE for improved accuracy
+      description: |
+        ADAPT-VQE iteratively grows the ansatz by selecting operators that
+        maximize the energy gradient. Provides better accuracy for strongly
+        correlated systems common in molten salts.
+      tags: [Actions]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/CompositionId'
+        - $ref: '#/components/parameters/StepId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdaptVQERequest'
+      responses:
+        '202':
+          description: ADAPT-VQE job accepted (long-running)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdaptVQEResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /actions/compute_energy_corrections:
+    post:
+      operationId: computeEnergyCorrections
+      summary: Aggregate quantum corrections from multiple clusters
+      description: |
+        Combines energy corrections from individual cluster VQE runs into
+        a single correction suitable for NN potential training.
+      tags: [Actions]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/CompositionId'
+        - $ref: '#/components/parameters/StepId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnergyCorrectionRequest'
+      responses:
+        '200':
+          description: Corrections computed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnergyCorrectionResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /actions/estimate_resources:
+    post:
+      operationId: estimateResources
+      summary: Estimate quantum resources for a calculation
+      tags: [Actions]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResourceEstimateRequest'
+      responses:
+        '200':
+          description: Resource estimates
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResourceEstimateResponse'
+
+components:
+  parameters:
+    RequestId:
+      name: X-Request-ID
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Unique request ID for idempotency
+
+    CompositionId:
+      name: X-Composition-ID
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Parent composition ID
+
+    StepId:
+      name: X-Step-ID
+      in: header
+      required: true
+      schema:
+        type: string
+      description: Current step ID within composition
+
+  schemas:
+    HealthResponse:
+      type: object
+      required: [status, version, timestamp]
+      properties:
+        status:
+          type: string
+          enum: [healthy, degraded, unhealthy]
+        version:
+          type: string
+        backend:
+          type: string
+          description: Quantum backend (simulator, ibm_quantum, ionq)
+        active_jobs:
+          type: integer
+        timestamp:
+          type: string
+          format: date-time
+
+    ClusterSelectionRequest:
+      type: object
+      required: [material]
+      properties:
+        material:
+          type: string
+          description: Material formula (e.g., FLiBe)
+        dft_results:
+          type: object
+          description: DFT calculation results with geometries
+        max_clusters:
+          type: integer
+          default: 5
+          description: Maximum clusters to select
+        selection_criteria:
+          type: string
+          enum: [energy_variance, gradient_magnitude, random]
+          default: energy_variance
+
+    ClusterSelectionResponse:
+      type: object
+      properties:
+        request_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [completed, failed]
+        outputs:
+          type: object
+          properties:
+            clusters:
+              type: array
+              items:
+                $ref: '#/components/schemas/Cluster'
+            cluster_count:
+              type: integer
+            total_qubits_estimate:
+              type: integer
+
+    Cluster:
+      type: object
+      properties:
+        cluster_id:
+          type: string
+        atoms:
+          type: integer
+        electrons:
+          type: integer
+        dft_energy_hartree:
+          type: number
+        selection_score:
+          type: number
+
+    VQERequest:
+      type: object
+      required: [cluster]
+      properties:
+        cluster:
+          $ref: '#/components/schemas/Cluster'
+        ansatz:
+          type: string
+          enum: [UCCSD, hardware-efficient, ADAPT-VQE]
+          default: UCCSD
+        optimizer:
+          type: string
+          enum: [COBYLA, SPSA, L-BFGS-B]
+          default: COBYLA
+        max_iterations:
+          type: integer
+          default: 100
+        shots:
+          type: integer
+          default: 1024
+
+    VQEResponse:
+      type: object
+      properties:
+        request_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [completed, running, failed]
+        cluster_id:
+          type: string
+        outputs:
+          type: object
+          properties:
+            vqe_energy_hartree:
+              type: number
+            energy_correction_hartree:
+              type: number
+            energy_correction_kcal_mol:
+              type: number
+            converged:
+              type: boolean
+            final_iteration:
+              type: integer
+        metrics:
+          type: object
+          properties:
+            ansatz:
+              type: string
+            circuit_depth:
+              type: integer
+            compute_time_s:
+              type: number
+        uncertainty:
+          type: object
+          properties:
+            energy_std_hartree:
+              type: number
+            sampling_error:
+              type: number
+
+    AdaptVQERequest:
+      type: object
+      required: [cluster]
+      properties:
+        cluster:
+          $ref: '#/components/schemas/Cluster'
+        operator_pool:
+          type: string
+          enum: [fermionic, qubit, spin-complement]
+          default: fermionic
+        gradient_threshold:
+          type: number
+          default: 0.00001
+        max_operators:
+          type: integer
+          default: 50
+
+    AdaptVQEResponse:
+      type: object
+      properties:
+        request_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [completed, running, failed]
+        cluster_id:
+          type: string
+        outputs:
+          type: object
+          properties:
+            adapt_energy_hartree:
+              type: number
+            energy_correction_hartree:
+              type: number
+            energy_correction_kcal_mol:
+              type: number
+            operators_in_ansatz:
+              type: integer
+            converged:
+              type: boolean
+        uncertainty:
+          type: object
+          properties:
+            energy_std_hartree:
+              type: number
+            systematic_error_estimate:
+              type: number
+
+    EnergyCorrectionRequest:
+      type: object
+      required: [vqe_results]
+      properties:
+        vqe_results:
+          type: array
+          items:
+            type: object
+          description: List of VQE/ADAPT-VQE results
+        aggregation:
+          type: string
+          enum: [weighted_average, boltzmann, simple]
+          default: weighted_average
+
+    EnergyCorrectionResponse:
+      type: object
+      properties:
+        request_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [completed, failed]
+        outputs:
+          type: object
+          properties:
+            average_correction_kcal_mol:
+              type: number
+            correction_std_kcal_mol:
+              type: number
+            cluster_count:
+              type: integer
+            converged_clusters:
+              type: integer
+
+    ResourceEstimateRequest:
+      type: object
+      required: [cluster]
+      properties:
+        cluster:
+          $ref: '#/components/schemas/Cluster'
+        ansatz:
+          type: string
+          default: UCCSD
+
+    ResourceEstimateResponse:
+      type: object
+      properties:
+        outputs:
+          type: object
+          properties:
+            qubits_required:
+              type: integer
+            estimated_circuit_depth:
+              type: integer
+            recommended_shots:
+              type: integer
+            estimated_time_minutes:
+              type: number
+
+    ErrorResponse:
+      type: object
+      required: [error, request_id]
+      properties:
+        request_id:
+          type: string
+          format: uuid
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            details:
+              type: object
+
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+    InternalError:
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'

@@ -7,7 +7,14 @@ from typing import Any
 from academy.exchange import LocalExchangeFactory
 from academy.manager import Manager
 
-from ..agents import ChemistryAgent, DataAgent, DirectorAgent, NeutronicsAgent, OrchestratorAgent
+from ..agents import (
+    ChemistryAgent,
+    DataAgent,
+    DirectorAgent,
+    NeutronicsAgent,
+    OrchestratorAgent,
+    QuantumAgent,
+)
 from ..telemetry import trace_workflow, wrap_handle
 
 
@@ -337,4 +344,150 @@ def print_analysis(analysis: dict) -> None:
     if suggested:
         print(f"\nSuggested parameters for next run: {suggested}")
 
+    print()
+
+
+async def run_beck_workflow(
+    multi_objective: dict | None = None,
+    constraints: dict | None = None,
+    campaign_dir: str = "campaigns",
+) -> dict:
+    """Run Beck's cyclic tritium breeding optimization workflow.
+
+    Implements the 6-stage cyclic workflow with multi-objective optimization:
+    1. Screening (MSTDB/Vista query + neutronics)
+    2. HPC Chemistry (SuperSalt DFT + NN training)
+    3. Quantum corrections (conditional)
+    4. Quantum-enhanced ML (conditional)
+    5. T2 optimization
+    6. Cycle decision
+
+    Args:
+        multi_objective: Multi-objective specification (defaults to Beck's weights)
+        constraints: Campaign constraints (max_cycles, thresholds, etc.)
+        campaign_dir: Directory for state persistence
+
+    Returns:
+        Campaign result with Pareto front and best configuration
+    """
+    # Default multi-objective specification from Beck's document
+    if multi_objective is None:
+        multi_objective = {
+            "objectives": [
+                {
+                    "name": "tritium_production",
+                    "metric": "outputs.tbr",
+                    "direction": "maximize",
+                    "weight": 0.5,
+                    "threshold": 1.0,
+                    "constraint_type": "hard",
+                },
+                {
+                    "name": "heat_transport",
+                    "metric": "outputs.heat_transport_efficiency",
+                    "direction": "maximize",
+                    "weight": 0.3,
+                },
+                {
+                    "name": "neutron_shielding",
+                    "metric": "outputs.neutron_leakage",
+                    "direction": "minimize",
+                    "weight": 0.2,
+                },
+            ],
+            "aggregation": "weighted_sum",
+        }
+
+    constraints = constraints or {}
+    constraints.setdefault("max_cycles", 10)
+
+    print("\n" + "=" * 60)
+    print("BECK'S CYCLIC TRITIUM BREEDING OPTIMIZATION")
+    print("=" * 60)
+    print(f"Objectives: {len(multi_objective.get('objectives', []))} weighted objectives")
+    print(f"Max cycles: {constraints.get('max_cycles')}")
+    print("=" * 60 + "\n")
+
+    async with await Manager.from_exchange_factory(
+        factory=LocalExchangeFactory(),
+    ) as manager:
+        # Wrap campaign in trace span
+        async with trace_workflow(
+            "beck.cyclic_optimization",
+            {
+                "beck.max_cycles": constraints.get("max_cycles", 10),
+                "beck.objectives": str([o["name"] for o in multi_objective.get("objectives", [])]),
+            },
+        ):
+            # Launch all agents including quantum
+            print("[Runner] Launching agents for Beck workflow...")
+            orchestrator = wrap_handle(await manager.launch(OrchestratorAgent), "orchestrator")
+            neutronics = wrap_handle(await manager.launch(NeutronicsAgent), "neutronics")
+            chemistry = wrap_handle(await manager.launch(ChemistryAgent), "chemistry")
+            quantum = wrap_handle(await manager.launch(QuantumAgent), "quantum")
+            data = wrap_handle(await manager.launch(DataAgent), "data")
+            director = wrap_handle(await manager.launch(DirectorAgent), "director")
+
+            # Register services with orchestrator
+            print("[Runner] Registering services...")
+            await orchestrator.register_service("neutronics", neutronics)
+            await orchestrator.register_service("chemistry", chemistry)
+            await orchestrator.register_service("quantum", quantum)
+            await orchestrator.register_service("data", data)
+
+            # Configure director
+            await director.set_orchestrator(orchestrator)
+            await director.set_data_service(data)
+
+            # Run Beck campaign
+            result = await director.run_beck_campaign(
+                multi_objective=multi_objective,
+                constraints=constraints,
+                campaign_dir=campaign_dir,
+            )
+
+            return result
+
+
+def print_beck_summary(result: dict) -> None:
+    """Print Beck workflow result in human-readable format."""
+    print("\n" + "=" * 60)
+    print("BECK WORKFLOW RESULT")
+    print("=" * 60)
+
+    summary = result.get("summary", {})
+    print(f"\nStatus: {summary.get('status', 'unknown')}")
+    print(f"Cycles completed: {summary.get('iteration', 0)}")
+
+    # Multi-objective scores
+    if "best_scores" in summary:
+        print("\nBest objective scores:")
+        for name, value in summary["best_scores"].items():
+            if value is not None:
+                print(f"  {name}: {value:.4f}")
+
+    if "weighted_score" in summary:
+        print(f"\nWeighted score: {summary['weighted_score']:.4f}")
+
+    # Pareto front
+    pareto_size = result.get("pareto_front_size") or len(result.get("pareto_front", []))
+    if pareto_size:
+        print(f"\nPareto front size: {pareto_size}")
+
+    # Best parameters
+    if summary.get("best_parameters"):
+        print(f"\nBest parameters: {summary['best_parameters']}")
+
+    # TBR result
+    best_tbr = summary.get("best_tbr")
+    if best_tbr is not None:
+        print("\n" + "-" * 40)
+        print(f"TRITIUM BREEDING RATIO: {best_tbr:.4f}")
+        if best_tbr > 1.0:
+            print("Status: SELF-SUFFICIENT (TBR > 1.0)")
+        else:
+            print("Status: NOT SELF-SUFFICIENT (TBR < 1.0)")
+        print("-" * 40)
+
+    print(f"\nState saved to: {result.get('state_path', 'N/A')}")
     print()

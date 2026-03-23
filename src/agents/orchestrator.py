@@ -8,6 +8,7 @@ from typing import Any
 
 from academy.agent import Agent, Handle, action
 
+from ..condition import ConditionEvaluator
 from ..telemetry import get_tracer
 
 
@@ -139,6 +140,28 @@ class OrchestratorAgent(Agent):
         for step in execution_order:
             step_id = step["id"]
             print(f"\n[Orchestrator] Executing step: {step_id}")
+
+            # Check condition before execution
+            condition = step.get("condition")
+            if condition:
+                evaluator = ConditionEvaluator(context)
+                should_execute, reason = evaluator.evaluate(condition)
+
+                if not should_execute:
+                    print(f"[Orchestrator] Skipping step {step_id}: condition not met")
+                    print(f"[Orchestrator]   Condition: {condition}")
+                    print(f"[Orchestrator]   Reason: {reason}")
+
+                    # Use skip_defaults if provided, otherwise empty outputs
+                    skip_outputs = step.get("skip_defaults", {})
+                    context["steps"][step_id] = {"outputs": skip_outputs, "skipped": True}
+                    execution["step_results"][step_id] = {
+                        "status": "skipped",
+                        "skip_reason": reason,
+                        "condition": condition,
+                        "outputs": skip_outputs,
+                    }
+                    continue
 
             try:
                 result = await self._execute_step(step, context, execution)
