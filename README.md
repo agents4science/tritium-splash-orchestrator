@@ -148,7 +148,7 @@ See [examples/sample-output/campaign-mode.md](examples/sample-output/campaign-mo
 
 Run Tom Beck's multi-stage cyclic workflow for tritium breeding optimization. This workflow implements a sophisticated optimization loop across three scientific domains—Phase Diagrams/Neutronics, Chemistry, and Quantum Computing—with conditional stage execution and multi-objective optimization.
 
-![Beck Workflow Diagram](Docs/beck-workflow-diagram.pdf)
+![Beck Workflow Diagram](Docs/beck-workflow-diagram.png)
 
 The workflow cycles through:
 1. **Screening**: Query MSTDB for candidate molten salts, run neutronics, check TBR threshold
