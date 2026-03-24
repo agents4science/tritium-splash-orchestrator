@@ -1,5 +1,7 @@
 # Splash System Architecture
 
+> Part of the [Splash Orchestrator](../README.md) project.
+
 This document describes the architecture of the Splash autonomous science orchestration system for fusion energy research, with a focus on tritium breeding optimization.
 
 ## Table of Contents
