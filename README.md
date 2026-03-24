@@ -158,7 +158,7 @@ For a detailed explanation of each stage, see the **[Beck Workflow Narrative](Do
 
 See also:
 - **[Beck Physics Model](Docs/beck-physics-model.md)**: Detailed documentation of the surrogate physics model
-- **[Example Campaign Report](examples/sample-output/beck-campaign-report.txt)**: Sample output from the report generator
+- **[Example Campaign Report](examples/sample-output/beck-campaign-report.txt)**: Generated via `python -m src.report -a` (includes execution timeline, LLM reasoning, and full prompts/responses)
 
 ```bash
 # Run Beck's cyclic optimization
@@ -327,7 +327,7 @@ This workflow crosses WG boundaries seamlessly because all services speak the sa
 - **[Architecture](Docs/architecture.md)**: System architecture, agent components, methods, and production vs surrogate implementations
 - **[Beck Workflow Narrative](Docs/beck-workflow-narrative.md)**: Detailed explanation of each stage in Beck's cyclic optimization workflow
 - **[Beck Physics Model](Docs/beck-physics-model.md)**: Detailed documentation of the surrogate physics model
-- **[Example Campaign Report](examples/sample-output/beck-campaign-report.txt)**: Sample output from the report generator
+- **[Example Campaign Report](examples/sample-output/beck-campaign-report.txt)**: Generated via `python -m src.report -a`
 - **[HPC Deployment Plan](Docs/HPC_DEPLOYMENT_PLAN.md)**: 4-week implementation plan for production deployment
 - **[Governance](Docs/GOVERNANCE.md)**: Schema ownership, change processes, and versioning
 
