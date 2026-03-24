@@ -156,6 +156,10 @@ Run Tom Beck's multi-stage cyclic workflow for tritium breeding optimization. Th
 
 For a detailed explanation of each stage, see the **[Beck Workflow Narrative](Docs/beck-workflow-narrative.md)**.
 
+See also:
+- **[Beck Physics Model](Docs/beck-physics-model.md)**: Detailed documentation of the surrogate physics model
+- **[Example Campaign Report](examples/sample-output/beck-campaign-report.txt)**: Sample output from the report generator
+
 ```bash
 # Run Beck's cyclic optimization
 python -m src.main --beck --max-cycles 5
