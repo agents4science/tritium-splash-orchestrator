@@ -2,6 +2,21 @@
 
 ![Beck Workflow Diagram](beck-workflow-diagram.png)
 
+## Table of Contents
+
+- [Narrative Description](#narrative-description)
+- [The Problem](#the-problem)
+- [Workflow Overview](#workflow-overview)
+- [Column 1: Phase Diagrams / Neutronics](#column-1-phase-diagrams--neutronics)
+- [Column 2: Chemistry](#column-2-chemistry)
+- [Column 3: Quantum](#column-3-quantum)
+- [The Cycle](#the-cycle)
+- [Decision Points (Rounded Nodes)](#decision-points-rounded-nodes)
+- [Summary](#summary)
+- [How LLMs Are Used](#how-llms-are-used)
+
+---
+
 ## Narrative Description
 
 This document provides a detailed explanation of each stage in Beck's cyclic workflow for optimizing tritium breeding in fusion reactor blankets. The workflow spans three scientific domains—Phase Diagrams/Neutronics, Chemistry, and Quantum Computing—and iterates until tritium extraction targets are met.
