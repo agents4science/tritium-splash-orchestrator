@@ -10,7 +10,6 @@ This repository provides **draft material** relevant to a SPLASH implementation 
 * **API Contracts** — JSON Schemas for workflow composition, evaluation, and provenance, plus OpenAPI specs for each domain service (Data, Neutronics, Chemistry), enabling independent teams to develop against stable interfaces
 * **Working Reference Implementation** — Academy-based multi-agent system with an Orchestrator (executes workflows), Director (LLM-powered planning and optimization), and domain service agents with dummy physics models
 * **Reference Implementations for Four Execution Modes** - Simple workflow execution, LLM-generated plans, post-hoc analysis, autonomous optimization campaigns that iterate until objectives are met
-* **[Sketch of a 4-week implementation Plan](Docs/HPC_DEPLOYMENT_PLAN.md)** - Potential tasks for different groups and integration points.
 
 </em>
 
