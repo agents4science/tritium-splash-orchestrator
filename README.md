@@ -160,7 +160,7 @@ For a detailed explanation of each stage, see the **[Beck Workflow Narrative](Do
 
 See also:
 - **[Beck Physics Model](Docs/beck-physics-model.md)**: Detailed documentation of the surrogate physics model
-- **[Example Campaign Report](examples/sample-output/beck-campaign-report.txt)**: Generated via `python -m src.report -a` (includes execution timeline, LLM reasoning, and full prompts/responses)
+- **[Example Campaign Report](examples/sample-output/beck-campaign-report.md)**: Generated via `python -m src.report -a` (includes execution timeline, LLM reasoning, and full prompts/responses)
 
 ```bash
 # Run Beck's cyclic optimization
