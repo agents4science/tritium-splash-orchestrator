@@ -1,5 +1,7 @@
 # Beck Physics Model
 
+> Part of the [Splash Orchestrator](../README.md) project. See also: [Beck's Cyclic Tritium Optimization](../README.md#beck).
+
 This document describes the `BeckPhysicsModel` - a consistent dummy physics model that enables the Beck cyclic workflow to demonstrate real optimization behavior.
 
 ## Purpose
