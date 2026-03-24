@@ -1,5 +1,7 @@
 # Beck's Cyclic Tritium Optimization Workflow
 
+![Beck Workflow Diagram](beck-workflow-diagram.png)
+
 ## Narrative Description
 
 This document provides a detailed explanation of each stage in Beck's cyclic workflow for optimizing tritium breeding in fusion reactor blankets. The workflow spans three scientific domains—Phase Diagrams/Neutronics, Chemistry, and Quantum Computing—and iterates until tritium extraction targets are met.
