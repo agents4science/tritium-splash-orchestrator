@@ -68,7 +68,7 @@
     Predict tritium production
 };
 
-\node[process, below=0.8cm of predict] (assess) {
+\node[process, rounded corners=12pt,  below=0.8cm of predict] (assess) {
     Assess viability\\
     based on property\\
     and tritium
@@ -77,7 +77,7 @@
 % Left column arrows
 \draw[arrow] (mstdb) -- (predict);
 \draw[arrow] (predict) -- node[label, right] {?} (assess);
-\draw[arrow] (predict.west) -- ++(-0.4,0) |- node[label, above left, pos=0.25] {not OK} (mstdb.west);
+\draw[arrow] (assess.west) -- ++(-0.4,0) |- node[label, above left, pos=0.25, xshift=18pt, yshift=10pt] {not OK} (mstdb.west);
 
 % ============================================
 % MIDDLE COLUMN: Chemistry
@@ -89,7 +89,7 @@
     affinities?
 };
 
-\node[process, below=1cm of tritium-species] (compute-props) {
+\node[process, rounded corners=12pt,  below=1cm of tritium-species] (compute-props) {
     Compute\\
     properties\\
     vs MSTDB
@@ -140,7 +140,7 @@
     to compute energies
 };
 
-\node[process, below=1cm of ibm-qc] (assemble-e) {
+\node[process, rounded corners=12pt, below=1cm of ibm-qc] (assemble-e) {
     Assemble E data\\
     and compute\\
     affinity correction
@@ -151,7 +151,7 @@
     production
 };
 
-\node[process, below=1cm of assess-t2] (additives) {
+\node[process, rounded corners=12pt, below=1cm of assess-t2] (additives) {
     Additives\\
     such as Be?
 };
