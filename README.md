@@ -9,7 +9,7 @@
 This repository provides **draft material** relevant to a SPLASH implementation that combines Data, Neutronics, Chemistry, Director, and Orchestrator agents:
 * **API Contracts** — JSON Schemas for workflow composition, evaluation, and provenance, plus OpenAPI specs for each domain service (Data, Neutronics, Chemistry), enabling independent teams to develop against stable interfaces
 * **Working Reference Implementation** — Academy-based multi-agent system with an Orchestrator (executes workflows), Director (LLM-powered planning and optimization), and domain service agents with dummy physics models
-* **Reference Implementations for Four Execution Modes** - Simple workflow execution, LLM-generated plans, post-hoc analysis, autonomous optimization campaigns that iterate until objectives are met
+* **Reference Implementations for Five Execution Modes** - Simple workflow execution, LLM-generated plans, post-hoc analysis, autonomous optimization campaigns that iterate until objectives are met, and "Beck's Cyclic Tritium Optimization"
 
 </em>
 
@@ -324,15 +324,16 @@ This workflow crosses WG boundaries seamlessly because all services speak the sa
 
 ## Getting Involved
 
-1. **Join a Working Group**: Contact the relevant WG lead to participate in domain-specific development
-2. **Propose a Schema Change**: Open an issue describing your use case, then submit a PR per [CONTRIBUTING.md](CONTRIBUTING.md)
-3. **Add a New Service**: Implement the contract in `orchestrator_api_contract.md`, add your OpenAPI spec to `apis/`, and submit for review
+1. **Propose a Schema Change**: Open an issue describing your use case, then submit a PR per [CONTRIBUTING.md](CONTRIBUTING.md)
+2. **Add a New Service**: Implement the contract in `orchestrator_api_contract.md`, add your OpenAPI spec to `apis/`, and submit for review
 
 
 ## Documentation
 
 - **[Architecture](Docs/architecture.md)**: System architecture, agent components, methods, and production vs surrogate implementations
+- **[Beck Workflow Narrative](Docs/beck-workflow-narrative.md)**: Detailed explanation of each stage in Beck's cyclic optimization workflow
 - **[Beck Physics Model](Docs/beck-physics-model.md)**: Detailed documentation of the surrogate physics model
+- **[Example Campaign Report](examples/sample-output/beck-campaign-report.txt)**: Sample output from the report generator
 - **[HPC Deployment Plan](Docs/HPC_DEPLOYMENT_PLAN.md)**: 4-week implementation plan for production deployment
 - **[Governance](Docs/GOVERNANCE.md)**: Schema ownership, change processes, and versioning
 
@@ -342,4 +343,4 @@ Splash is a collaborative effort across Oak Ridge National Laboratory, Argonne N
 
 ## Contact
 
-For questions about governance or onboarding, contact the Orchestrator WG lead.
+For questions, contact the Orchestrator WG lead.
