@@ -2,6 +2,29 @@
 
 This document describes the architecture of the Splash autonomous science orchestration system for fusion energy research, with a focus on tritium breeding optimization.
 
+## Table of Contents
+
+- [Overview](#overview)
+- [Agent Components](#agent-components)
+  - [1. DirectorAgent](#1-directoragent) - LLM-powered orchestration
+  - [2. OrchestratorAgent](#2-orchestratoragent) - Workflow execution engine
+  - [3. NeutronicsAgent](#3-neutronicsagent) - TBR calculations
+  - [4. ChemistryAgent](#4-chemistryagent) - Tritium chemistry
+  - [5. QuantumAgent](#5-quantumagent) - Quantum corrections
+  - [6. DataAgent](#6-dataagent) - Material catalogs
+- [BeckPhysicsModel](#beckphysicsmodel) - Surrogate physics
+  - [Design Principles](#design-principles)
+  - [Methods](#methods)
+  - [Optimization Landscape](#optimization-landscape)
+  - [Key Chemistry: The Beryllium Additive Reaction](#key-chemistry-the-beryllium-additive-reaction)
+- [Data Flow in Beck's Cyclic Workflow](#data-flow-in-becks-cyclic-workflow)
+- [Production Readiness Summary](#production-readiness-summary)
+- [Running the System](#running-the-system)
+- [Configuration](#configuration)
+- [File Structure](#file-structure)
+
+---
+
 ## Overview
 
 Splash uses the **Academy agent framework** with a hub-and-spoke pattern. The system consists of 6 main agents plus a physics model that provides consistent surrogate computations for development and demonstration.
