@@ -1,6 +1,8 @@
 # Beck Optimization Campaign Report
 
 > Generated via `python -m src.report -a`
+>
+> See also: [Plain text version](beck-campaign-report.txt)
 
 ## Campaign Summary
 
