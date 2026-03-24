@@ -24,6 +24,8 @@ The campaign "failed" because it reached the max cycles limit before achieving t
 
 ## Campaign Summary
 
+High-level overview of the optimization run, including its unique ID, objective, final status, and total duration.
+
 | Field | Value |
 |-------|-------|
 | **Campaign ID** | `2d7b3ab2` |
@@ -40,6 +42,8 @@ Although TBR is above the hard constraint of 1.0, it has not reached the TBR thr
 
 ## Target Thresholds
 
+The convergence criteria the optimizer must meet to declare success. These thresholds define what "good enough" means for tritium breeding.
+
 | Threshold | Value |
 |-----------|-------|
 | TBR threshold | >= 1.05 |
@@ -51,6 +55,8 @@ Although TBR is above the hard constraint of 1.0, it has not reached the TBR thr
 
 ## Optimization Progress
 
+Shows how parameters evolved across cycles and the resulting metrics. Each row represents one complete pass through all six workflow stages.
+
 | Cycle | Li6 | Temp | Be | T2 Yield | TBR | Decision |
 |------:|----:|-----:|---:|---------:|----:|----------|
 | 1 | 30.0% | 850K | 0.50% | 73.6% | 1.143 | continue_cycle |
@@ -59,6 +65,8 @@ Although TBR is above the hard constraint of 1.0, it has not reached the TBR thr
 ---
 
 ## Best Result
+
+The configuration that achieved the best overall performance across all objectives. This may not be the final cycle if a previous iteration scored higher.
 
 ### Parameters
 
@@ -95,6 +103,8 @@ T0: [#####...................................] 12.7%
 
 ## LLM Reasoning (per cycle)
 
+The DirectorAgent's decision after each cycle: whether to continue, converge, or fail. Includes the LLM's reasoning and recommended parameter changes for the next iteration.
+
 ### Cycle 1
 
 | Field | Value |
@@ -127,6 +137,8 @@ T0: [#####...................................] 12.7%
 
 ## Pareto Front (non-dominated solutions)
 
+Solutions where no other solution is better in all objectives simultaneously. These represent the trade-off frontier between TBR, heat transport, and neutron leakage.
+
 | Cycle | TBR | Heat | Leakage |
 |------:|----:|-----:|--------:|
 | 1 | 1.1435 | 70.5% | 7.2% |
@@ -135,6 +147,8 @@ T0: [#####...................................] 12.7%
 ---
 
 ## Execution Trace Summary
+
+Aggregate statistics on execution: how many LLM calls were made, how many agent actions ran, and the total time spent in LLM inference vs. agent computation.
 
 | Metric | Value |
 |--------|-------|
@@ -148,6 +162,8 @@ T0: [#####...................................] 12.7%
 ---
 
 ## Execution Timeline
+
+Chronological log of all events during the campaign: stage starts/ends, agent actions with durations, and LLM calls with token counts.
 
 | Time | Cycle | Type | Details |
 |-----:|------:|------|---------|
@@ -193,6 +209,8 @@ T0: [#####...................................] 12.7%
 ---
 
 ## LLM Calls (Full Prompts and Responses)
+
+Complete transcripts of all LLM interactions, including the system prompt (domain context and instructions), user prompt (current results and history), and the model's JSON response. Useful for debugging and understanding the AI's decision-making.
 
 ### LLM Call #1 (Cycle 1, Stage: decision)
 
