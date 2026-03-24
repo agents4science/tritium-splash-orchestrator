@@ -211,3 +211,37 @@ Beck's workflow is a **closed-loop optimization** that:
 5. **Iterates** until extraction targets are achieved
 
 The key innovation is the integration of quantum computing to correct systematic DFT errors in T-F bond energies, which significantly improves predictions of tritium speciation and enables better optimization of extraction efficiency.
+
+---
+
+## How LLMs Are Used
+
+The workflow is orchestrated by a **DirectorAgent** that uses large language models to make intelligent decisions at key points in the optimization loop.
+
+### Cycle Decisions
+
+After each complete cycle through the six stages (screening, chemistry, quantum, quantum_ml, optimization, additives), the LLM analyzes results and decides:
+
+- **CONVERGED**: All objectives met—TBR > 1.05, T₂ yield > 85%, DFT accuracy > 95%
+- **CONTINUE_CYCLE**: Progress made but targets not yet reached; try refined parameters
+- **FAILED**: Maximum cycles reached without meeting objectives
+
+### Parameter Recommendations
+
+When continuing to another cycle, the LLM recommends specific parameter adjustments based on the physics:
+
+- Increase Li-6 enrichment to improve TBR
+- Raise temperature for better T₂ kinetics
+- Add beryllium up to solubility limit for TF→T₂ conversion
+- Adjust blanket thickness for heat transport vs. shielding trade-offs
+
+### Prompts and Reasoning
+
+The LLM receives a domain-specific system prompt explaining tritium breeding physics, the optimization levers, and trade-offs. The user prompt provides current cycle results, objectives, constraints, and history from previous cycles. The LLM responds with structured JSON containing its decision, reasoning, and recommended next parameters.
+
+### Further Reading
+
+- **[System Architecture](architecture.md)**: DirectorAgent methods and implementation status
+- **[Example Campaign Report](../examples/sample-output/beck-campaign-report.md)**: Full LLM prompts and responses from a real optimization run
+- **[Source: prompts.py](../src/prompts.py)**: LLM prompt templates
+- **[Source: director.py](../src/agents/director.py)**: DirectorAgent implementation
