@@ -154,12 +154,7 @@ Run Tom Beck's multi-stage cyclic workflow for tritium breeding optimization. Th
 
 ![Beck Workflow Diagram](Docs/beck-workflow-diagram.png)
 
-The workflow cycles through:
-1. **Screening**: Query MSTDB for candidate molten salts, run neutronics, check TBR threshold
-2. **Chemistry**: Develop NN/ML models via SuperSalt/MACE, run MD simulations
-3. **Quantum** (conditional): If DFT accuracy is insufficient, run VQE/ADAPT-VQE for energy corrections
-4. **T₂ Optimization**: Assess tritium species production, evaluate additives (e.g., Be) if needed
-5. **Cycle Decision**: Converge, continue exploring, or fail
+For a detailed explanation of each stage, see the **[Beck Workflow Narrative](Docs/beck-workflow-narrative.md)**.
 
 ```bash
 # Run Beck's cyclic optimization
@@ -168,11 +163,6 @@ python -m src.main --beck --max-cycles 5
 # With custom parameters
 python -m src.main --beck --max-cycles 10 --param temperature_k=950
 ```
-
-Features:
-- **Conditional execution**: Quantum stages skip if DFT accuracy is sufficient
-- **Multi-objective optimization**: Weighted objectives for tritium production, heat transport, and neutron shielding
-- **Pareto front tracking**: Maintains non-dominated solutions across cycles
 
 ### Viewing Campaign Reports
 

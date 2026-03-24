@@ -13,11 +13,7 @@ This document describes the architecture of the Splash autonomous science orches
   - [5. QuantumAgent](#5-quantumagent) - Quantum corrections
   - [6. DataAgent](#6-dataagent) - Material catalogs
 - [BeckPhysicsModel](#beckphysicsmodel) - Surrogate physics
-  - [Design Principles](#design-principles)
-  - [Methods](#methods)
-  - [Optimization Landscape](#optimization-landscape)
-  - [Key Chemistry: The Beryllium Additive Reaction](#key-chemistry-the-beryllium-additive-reaction)
-- [Data Flow in Beck's Cyclic Workflow](#data-flow-in-becks-cyclic-workflow)
+- [Beck's Cyclic Workflow](#becks-cyclic-workflow)
 - [Production Readiness Summary](#production-readiness-summary)
 - [Running the System](#running-the-system)
 - [Configuration](#configuration)
@@ -310,60 +306,14 @@ reaction_extent = 0.85 * be_factor^0.7 * temp_factor^0.5 * thermo_factor
 
 ---
 
-## Data Flow in Beck's Cyclic Workflow
+## Beck's Cyclic Workflow
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                         BECK CYCLE                              │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  ┌──────────┐    ┌───────────┐    ┌─────────┐    ┌──────────┐   │
-│  │ Stage 1  │───▶│  Stage 2  │───▶│ Stage 3 │───▶│ Stage 4  │   │
-│  │Screening │    │ Chemistry │    │ Quantum │    │Quantum-ML│   │
-│  └──────────┘    └───────────┘    └─────────┘    └──────────┘   │
-│       │               │               │               │         │
-│       │               │               │               │         │
-│       ▼               ▼               ▼               ▼         │
-│     TBR          Species dist.   Energy corr.    Improved       │
-│     Heat eff.    DFT accuracy    T-F binding     accuracy       │
-│     Leakage      Binding E                                      │
-│                                                                 │
-│                          │                                      │
-│                          ▼                                      │
-│                   ┌─────────────┐                               │
-│                   │   Stage 5   │                               │
-│                   │Optimization │                               │
-│                   └──────┬──────┘                               │
-│                          │                                      │
-│                          ▼                                      │
-│                   ┌─────────────┐                               │
-│                   │  Stage 5b   │  (if T2 < threshold)          │
-│                   │  Additives  │                               │
-│                   └──────┬──────┘                               │
-│                          │                                      │
-│                          ▼                                      │
-│                   ┌─────────────┐                               │
-│                   │   Stage 6   │                               │
-│                   │  Decision   │  (LLM reasoning)              │
-│                   └──────┬──────┘                               │
-│                          │                                      │
-│            ┌─────────────┼─────────────┐                        │
-│            ▼             ▼             ▼                        │
-│       CONVERGED    CONTINUE      FAILED                         │
-│       (success)    (next cycle)  (give up)                      │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
+For a detailed explanation of Beck's cyclic tritium optimization workflow, including the scientific rationale for each stage and the data flow between domains, see:
 
-### Stage Descriptions
+- **[Beck Workflow Narrative](beck-workflow-narrative.md)** - Comprehensive explanation of the workflow diagram
+- **[Beck Workflow Diagram](beck-workflow-diagram.png)** - Visual representation
 
-1. **Screening**: Neutronics Monte Carlo for TBR, heat transport, leakage
-2. **Chemistry**: DFT + neural network for tritium species distribution
-3. **Quantum**: VQE/ADAPT-VQE for energy corrections (conditional on DFT accuracy < 95%)
-4. **Quantum-ML**: Retrain NN potentials with quantum corrections (conditional on Stage 3)
-5. **Optimization**: Aggregate results, compute T2 yield
-5b. **Additives**: Apply Be additive if T2 < threshold (conditional)
-6. **Decision**: LLM analyzes results and decides next action
+The workflow is implemented in `DirectorAgent.run_beck_campaign()` and cycles through neutronics screening, chemistry modeling, quantum corrections, and T₂ optimization until convergence criteria are met.
 
 ---
 
