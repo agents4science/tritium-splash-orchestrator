@@ -314,44 +314,44 @@ reaction_extent = 0.85 * be_factor^0.7 * temp_factor^0.5 * thermo_factor
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│                         BECK CYCLE                               │
+│                         BECK CYCLE                              │
 ├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  ┌──────────┐    ┌───────────┐    ┌─────────┐    ┌──────────┐  │
-│  │ Stage 1  │───▶│  Stage 2  │───▶│ Stage 3 │───▶│ Stage 4  │  │
-│  │Screening │    │ Chemistry │    │ Quantum │    │Quantum-ML│  │
-│  └──────────┘    └───────────┘    └─────────┘    └──────────┘  │
+│                                                                 │
+│  ┌──────────┐    ┌───────────┐    ┌─────────┐    ┌──────────┐   │
+│  │ Stage 1  │───▶│  Stage 2  │───▶│ Stage 3 │───▶│ Stage 4  │   │
+│  │Screening │    │ Chemistry │    │ Quantum │    │Quantum-ML│   │
+│  └──────────┘    └───────────┘    └─────────┘    └──────────┘   │
 │       │               │               │               │         │
 │       │               │               │               │         │
 │       ▼               ▼               ▼               ▼         │
-│     TBR          Species dist.   Energy corr.    Improved      │
-│     Heat eff.    DFT accuracy    T-F binding     accuracy      │
+│     TBR          Species dist.   Energy corr.    Improved       │
+│     Heat eff.    DFT accuracy    T-F binding     accuracy       │
 │     Leakage      Binding E                                      │
-│                                                                  │
-│                          │                                       │
-│                          ▼                                       │
-│                   ┌─────────────┐                                │
-│                   │   Stage 5   │                                │
-│                   │Optimization │                                │
-│                   └──────┬──────┘                                │
-│                          │                                       │
-│                          ▼                                       │
-│                   ┌─────────────┐                                │
+│                                                                 │
+│                          │                                      │
+│                          ▼                                      │
+│                   ┌─────────────┐                               │
+│                   │   Stage 5   │                               │
+│                   │Optimization │                               │
+│                   └──────┬──────┘                               │
+│                          │                                      │
+│                          ▼                                      │
+│                   ┌─────────────┐                               │
 │                   │  Stage 5b   │  (if T2 < threshold)          │
-│                   │  Additives  │                                │
-│                   └──────┬──────┘                                │
-│                          │                                       │
-│                          ▼                                       │
-│                   ┌─────────────┐                                │
-│                   │   Stage 6   │                                │
+│                   │  Additives  │                               │
+│                   └──────┬──────┘                               │
+│                          │                                      │
+│                          ▼                                      │
+│                   ┌─────────────┐                               │
+│                   │   Stage 6   │                               │
 │                   │  Decision   │  (LLM reasoning)              │
-│                   └──────┬──────┘                                │
-│                          │                                       │
+│                   └──────┬──────┘                               │
+│                          │                                      │
 │            ┌─────────────┼─────────────┐                        │
 │            ▼             ▼             ▼                        │
 │       CONVERGED    CONTINUE      FAILED                         │
 │       (success)    (next cycle)  (give up)                      │
-│                                                                  │
+│                                                                 │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
