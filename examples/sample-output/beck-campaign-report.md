@@ -2,7 +2,12 @@
 
 > Generated via `python -m src.report -a`
 >
-> See also: [Plain text version](beck-campaign-report.txt)
+> See also:
+> - [Plain text version](beck-campaign-report.txt)
+> - [Beck's Cyclic Tritium Optimization](../../README.md#beck) (README)
+> - [Beck Workflow Narrative](../../Docs/beck-workflow-narrative.md)
+> - [Beck Physics Model](../../Docs/beck-physics-model.md)
+> - [System Architecture](../../Docs/architecture.md)
 
 ## Campaign Summary
 
