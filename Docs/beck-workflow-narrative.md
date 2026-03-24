@@ -1,5 +1,7 @@
 # Beck's Cyclic Tritium Optimization Workflow
 
+> Part of the [Splash Orchestrator](../README.md) project. See also: [Beck's Cyclic Tritium Optimization](../README.md#beck) in the main README.
+
 ![Beck Workflow Diagram](beck-workflow-diagram.png)
 
 ## Table of Contents
