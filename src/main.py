@@ -161,6 +161,20 @@ Examples:
         help="OpenTelemetry collector endpoint (default: http://localhost:4317)",
     )
 
+    # LLM logging
+    parser.add_argument(
+        "--no-log-llm",
+        action="store_true",
+        help="Disable logging of LLM prompts and responses",
+    )
+
+    parser.add_argument(
+        "--quiet",
+        "-q",
+        action="store_true",
+        help="Minimal output (disables verbose and LLM logging)",
+    )
+
     return parser.parse_args()
 
 
@@ -243,10 +257,15 @@ async def handle_plan(args: argparse.Namespace) -> int:
     """Handle --plan mode: generate workflow from objective."""
     print(f"\n[Main] Planning workflow for: {args.plan}")
 
+    verbose = not args.quiet
+    log_llm = verbose and not args.no_log_llm
+
     try:
         result = await plan_workflow(
             objective=args.plan,
             constraints=parse_parameters(args.param),
+            verbose=verbose,
+            log_llm=log_llm,
         )
 
         if result.get("status") != "success":
@@ -294,11 +313,17 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
         **parameters,
     }
 
+    # Determine logging settings
+    verbose = not args.quiet
+    log_llm = verbose and not args.no_log_llm
+
     try:
         result = await run_beck_workflow(
             multi_objective=multi_objective,
             constraints=constraints,
             campaign_dir=args.campaign_dir,
+            verbose=verbose,
+            log_llm=log_llm,
         )
 
         if args.json:
@@ -325,6 +350,9 @@ async def handle_campaign(args: argparse.Namespace, parameters: dict) -> int:
     print(f"\n[Main] Starting campaign: {args.campaign}")
     print(f"[Main] Constraints: {constraints}")
 
+    verbose = not args.quiet
+    log_llm = verbose and not args.no_log_llm
+
     try:
         # Use composition as base if provided and exists
         base_path = None
@@ -337,6 +365,8 @@ async def handle_campaign(args: argparse.Namespace, parameters: dict) -> int:
             constraints=constraints,
             base_composition_path=base_path,
             campaign_dir=args.campaign_dir,
+            verbose=verbose,
+            log_llm=log_llm,
         )
 
         if args.json:

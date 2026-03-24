@@ -1,23 +1,36 @@
-"""Neutronics Working Group agent for neutron transport and tritium production."""
+"""Neutronics Working Group agent for neutron transport and tritium production.
+
+This agent provides neutronics calculations using the BeckPhysicsModel
+for consistent, physically-motivated results that enable meaningful
+optimization in the Beck cyclic workflow.
+
+The dummy physics includes:
+- Li-6 enrichment effects on TBR (optimal ~35%)
+- Temperature/density effects
+- Thickness saturation effects
+- Trade-offs between TBR, heat transport, and neutron leakage
+"""
 
 import asyncio
-import random
 import uuid
 
 from academy.agent import Agent, action
+
+from ..physics_model import get_physics_model
 
 
 class NeutronicsAgent(Agent):
     """Neutronics service agent providing Monte Carlo transport simulations.
 
-    This agent simulates the Neutronics WG's computational services
-    for neutron transport and tritium breeding calculations.
+    Uses BeckPhysicsModel for consistent dummy physics that allows
+    the optimization workflow to demonstrate real convergence behavior.
     """
 
     def __init__(self):
         super().__init__()
         self._version = "1.0.0"
         self._geometries: dict[str, dict] = {}
+        self._physics = get_physics_model()
 
     @action
     async def health(self) -> dict:
@@ -79,7 +92,7 @@ class NeutronicsAgent(Agent):
             "status": "completed",
             "outputs": {
                 "geometry_id": geometry_id,
-                "cell_count": random.randint(1000, 5000),
+                "cell_count": int(1000 + 4000 * self._physics._random()),
                 "volume_cm3": round(volume, 2),
             },
         }
@@ -94,17 +107,25 @@ class NeutronicsAgent(Agent):
         source_energy_mev: float = 14.1,
         particles: int = 1000000,
         tallies: list[str] | None = None,
+        li6_enrichment: float | None = None,
+        temperature_k: float | None = None,
+        neutron_multiplier: str | None = None,
     ) -> dict:
         """Run Monte Carlo neutron transport simulation.
+
+        Uses BeckPhysicsModel for consistent results that enable optimization.
 
         Args:
             geometry_id: ID of geometry created by create_geometry
             source_energy_mev: Neutron source energy (14.1 MeV for D-T fusion)
             particles: Number of particle histories to simulate
             tallies: List of quantities to tally (tritium_production, heat_deposition, etc.)
+            li6_enrichment: Li-6 enrichment fraction (0.075 natural, optimal ~0.35)
+            temperature_k: Operating temperature in Kelvin
+            neutron_multiplier: Optional multiplier ("Be", "Pb", or None)
 
         Returns:
-            Tally results from transport simulation
+            Tally results from transport simulation including TBR
         """
         tallies = tallies or ["tritium_production"]
 
@@ -118,33 +139,42 @@ class NeutronicsAgent(Agent):
 
         # Get geometry info
         geometry = self._geometries.get(geometry_id, {})
-        material = geometry.get("material", "Li4SiO4")
+        thickness_cm = geometry.get("thickness_cm", 50.0)
         volume = geometry.get("volume_cm3", 1e6)
 
-        # Dummy physics:
-        # Li-6 + n -> T + He-4 (main breeding reaction)
-        # Li-7 + n -> T + He-4 + n (threshold reaction at high energy)
+        # Use defaults if not provided
+        li6_enrichment = li6_enrichment if li6_enrichment is not None else 0.075
+        temperature_k = temperature_k if temperature_k is not None else 800.0
 
-        # Tritium production rate depends on Li content and neutron flux
-        li6_enrichment = 0.075 if "Li4SiO4" in material else 0.05
-        base_tbr = 1.1 + li6_enrichment * 2
+        # Use physics model for consistent, optimizable results
+        screening_result = self._physics.screening(
+            li6_enrichment=li6_enrichment,
+            temperature_k=temperature_k,
+            blanket_thickness_cm=thickness_cm,
+            neutron_multiplier=neutron_multiplier,
+        )
 
-        # Statistical uncertainty from Monte Carlo
+        # Statistical uncertainty from Monte Carlo (scales with particle count)
         statistical_error = 1.0 / (particles ** 0.5)
 
-        tritium_production_rate = base_tbr * (1 + random.gauss(0, statistical_error))
-        heat_deposition = volume * 0.001 * source_energy_mev  # Simplified
-
         outputs = {
-            "tritium_production_rate": round(tritium_production_rate, 4),
+            "tritium_production_rate": round(screening_result.tbr, 4),
+            "tbr": round(screening_result.tbr, 4),
             "statistical_uncertainty": round(statistical_error * 100, 2),
+            "heat_transport_efficiency": round(screening_result.heat_transport_efficiency, 4),
+            "neutron_leakage": round(screening_result.neutron_leakage, 4),
+            "li_density_g_cm3": round(screening_result.li_density_g_cm3, 4),
+            "needs_multiplier": screening_result.needs_multiplier,
         }
 
         if "heat_deposition" in tallies:
+            # Heat deposition scales with volume and TBR
+            heat_deposition = volume * 0.001 * source_energy_mev * screening_result.tbr
             outputs["heat_deposition_w"] = round(heat_deposition, 2)
 
         if "neutron_flux" in tallies:
             outputs["neutron_flux"] = round(particles / volume * 1e10, 2)
+            outputs["neutron_flux_profile"] = screening_result.neutron_flux_profile
 
         result = {
             "status": "completed",
@@ -156,7 +186,8 @@ class NeutronicsAgent(Agent):
             },
         }
 
-        print(f"[Neutronics] TBR: {outputs['tritium_production_rate']} +/- {outputs['statistical_uncertainty']}%")
+        print(f"[Neutronics] TBR: {outputs['tbr']:.4f} +/- {outputs['statistical_uncertainty']:.2f}%")
+        print(f"[Neutronics] Heat transport: {outputs['heat_transport_efficiency']:.2f}, Leakage: {outputs['neutron_leakage']:.2f}")
         return result
 
     @action
@@ -181,7 +212,8 @@ class NeutronicsAgent(Agent):
         await asyncio.sleep(0.5)
 
         # For a fusion blanket, k-eff should be well below 1
-        k_eff = 0.15 + random.gauss(0, 0.01)
+        # Use physics model's internal RNG for consistency
+        k_eff = 0.15 + (self._physics._random() - 0.5) * 0.02
         std_dev = 0.001 / (cycles ** 0.5)
 
         return {

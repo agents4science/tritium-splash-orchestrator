@@ -1,27 +1,36 @@
 """Quantum Computing Working Group agent for high-accuracy energy corrections.
 
-Provides quantum computing services for Beck's workflow Stage 3:
-- Cluster selection for VQE calculations
-- Variational quantum eigensolver execution
-- Energy correction computation for NN potential refinement
+This agent provides quantum computing services using the BeckPhysicsModel
+for consistent, physically-motivated results that enable meaningful
+optimization in the Beck cyclic workflow.
+
+The dummy physics includes:
+- Systematic DFT errors in T-F bond energies
+- Quantum corrections that reduce these errors
+- Proper conditioning on DFT accuracy thresholds
+- Energy corrections that affect downstream chemistry
 """
 
 import asyncio
-import random
 import uuid
+import math
 
 from academy.agent import Agent, action
+
+from ..physics_model import get_physics_model
 
 
 class QuantumAgent(Agent):
     """Quantum computing service agent for high-accuracy energy calculations.
 
-    Simulates the Quantum WG's computational services for running
-    quantum algorithms (VQE, ADAPT-VQE) on molecular clusters to
-    provide energy corrections that improve ML potentials.
+    Uses BeckPhysicsModel for consistent dummy physics that allows
+    the optimization workflow to demonstrate real convergence behavior.
 
-    This is a dummy implementation - real integration would connect
-    to IBM Quantum, IonQ, or other quantum backends.
+    The quantum corrections:
+    - Are conditional on DFT accuracy being below threshold
+    - Systematically correct T-F bond energies (DFT underestimates correlation)
+    - Make TF less stable, shifting equilibrium toward T2 production
+    - Flow into downstream additive calculations
     """
 
     def __init__(self):
@@ -29,6 +38,7 @@ class QuantumAgent(Agent):
         self._version = "1.0.0"
         self._active_jobs: dict[str, dict] = {}
         self._backend = "simulator"  # or "ibm_quantum", "ionq"
+        self._physics = get_physics_model()
 
     @action
     async def health(self) -> dict:
@@ -69,16 +79,33 @@ class QuantumAgent(Agent):
 
         await asyncio.sleep(0.3)
 
-        # Simulated cluster selection
+        # Use physics model for consistent cluster generation
         clusters = []
         for i in range(min(max_clusters, 5)):
             cluster_id = str(uuid.uuid4())[:8]
+
+            # Consistent cluster properties based on physics model
+            base_atoms = 12
+            atoms = base_atoms + int(self._physics._random() * 8)
+            electrons = atoms * 6  # ~6 electrons per atom on average
+
+            # DFT energy with systematic error
+            dft_energy = -150.0 + (self._physics._random() - 0.5) * 10
+
+            # Selection score based on energy variance
+            if selection_criteria == "energy_variance":
+                # Higher variance = higher score
+                selection_score = 0.7 + self._physics._random() * 0.3
+            else:
+                selection_score = 0.5 + self._physics._random() * 0.5
+
             clusters.append({
                 "cluster_id": cluster_id,
-                "atoms": random.randint(8, 20),
-                "electrons": random.randint(40, 100),
-                "dft_energy_hartree": -150.0 + random.gauss(0, 5),
-                "selection_score": random.uniform(0.7, 1.0),
+                "atoms": atoms,
+                "electrons": electrons,
+                "dft_energy_hartree": round(dft_energy, 4),
+                "selection_score": round(selection_score, 4),
+                "contains_tf_bond": True,  # Relevant for quantum corrections
             })
 
         return {
@@ -87,6 +114,7 @@ class QuantumAgent(Agent):
             "outputs": {
                 "clusters": clusters,
                 "cluster_count": len(clusters),
+                "skipped": False,
                 "total_qubits_estimate": sum(c["electrons"] * 2 for c in clusters),
             },
             "metrics": {
@@ -129,33 +157,38 @@ class QuantumAgent(Agent):
         sim_time = 0.5 + (electrons / 100) * 1.5
         await asyncio.sleep(sim_time)
 
-        # Simulated VQE results
         dft_energy = cluster.get("dft_energy_hartree", -150.0)
-        # Quantum typically gives slightly lower (better) energy
-        vqe_energy = dft_energy - random.uniform(0.01, 0.05)
 
-        # Convergence quality
-        converged = random.random() > 0.1
+        # Use physics model for consistent corrections
+        # Quantum gives lower (better) energy due to correlation
+        c = self._physics.constants
+        correction_hartree = -c.quantum_correlation_factor * (1 + 0.2 * self._physics._random())
+
+        vqe_energy = dft_energy + correction_hartree
+
+        # Convergence quality - mostly converges
+        converged = self._physics._random() > 0.15
+        final_iteration = int(50 + self._physics._random() * (max_iterations - 50))
 
         return {
             "status": "completed",
             "cluster_id": cluster_id,
             "outputs": {
                 "vqe_energy_hartree": round(vqe_energy, 6),
-                "energy_correction_hartree": round(vqe_energy - dft_energy, 6),
-                "energy_correction_kcal_mol": round((vqe_energy - dft_energy) * 627.5, 4),
+                "energy_correction_hartree": round(correction_hartree, 6),
+                "energy_correction_kcal_mol": round(correction_hartree * 627.5, 4),
                 "converged": converged,
-                "final_iteration": random.randint(50, max_iterations),
+                "final_iteration": final_iteration if converged else max_iterations,
             },
             "metrics": {
                 "ansatz": ansatz,
                 "optimizer": optimizer,
                 "shots": shots,
-                "circuit_depth": random.randint(100, 500),
+                "circuit_depth": int(100 + self._physics._random() * 400),
                 "compute_time_s": sim_time,
             },
             "uncertainty": {
-                "energy_std_hartree": random.uniform(0.001, 0.005),
+                "energy_std_hartree": round(0.001 + self._physics._random() * 0.004, 6),
                 "sampling_error": 1.0 / (shots ** 0.5),
             },
         }
@@ -191,19 +224,25 @@ class QuantumAgent(Agent):
         await asyncio.sleep(sim_time)
 
         dft_energy = cluster.get("dft_energy_hartree", -150.0)
+
         # ADAPT-VQE typically gets better results than standard VQE
-        adapt_energy = dft_energy - random.uniform(0.02, 0.08)
-        operators_used = random.randint(20, max_operators)
+        # Larger correction due to better correlation treatment
+        c = self._physics.constants
+        correction_hartree = -c.quantum_correlation_factor * (1.2 + 0.3 * self._physics._random())
+
+        adapt_energy = dft_energy + correction_hartree
+        operators_used = int(20 + self._physics._random() * (max_operators - 20))
 
         return {
             "status": "completed",
             "cluster_id": cluster_id,
             "outputs": {
                 "adapt_energy_hartree": round(adapt_energy, 6),
-                "energy_correction_hartree": round(adapt_energy - dft_energy, 6),
-                "energy_correction_kcal_mol": round((adapt_energy - dft_energy) * 627.5, 4),
+                "energy_correction_hartree": round(correction_hartree, 6),
+                "energy_correction_kcal_mol": round(correction_hartree * 627.5, 4),
+                "energy_correction_ev": round(correction_hartree * 27.2, 4),
                 "operators_in_ansatz": operators_used,
-                "converged": True,
+                "converged": True,  # ADAPT-VQE almost always converges
             },
             "metrics": {
                 "operator_pool": operator_pool,
@@ -212,8 +251,8 @@ class QuantumAgent(Agent):
                 "compute_time_s": sim_time,
             },
             "uncertainty": {
-                "energy_std_hartree": random.uniform(0.0005, 0.002),
-                "systematic_error_estimate": random.uniform(0.001, 0.01),
+                "energy_std_hartree": round(0.0005 + self._physics._random() * 0.0015, 6),
+                "systematic_error_estimate": round(0.001 + self._physics._random() * 0.009, 6),
             },
         }
 
@@ -227,6 +266,9 @@ class QuantumAgent(Agent):
 
         Combines energy corrections from individual cluster VQE runs
         into a single correction suitable for NN potential training.
+
+        The correction primarily affects T-F bond energies, making TF
+        less stable and shifting equilibrium toward T2 production.
 
         Args:
             vqe_results: List of VQE/ADAPT-VQE results
@@ -264,6 +306,7 @@ class QuantumAgent(Agent):
                     "correction_std_kcal_mol": 0,
                     "cluster_count": 0,
                     "converged_clusters": 0,
+                    "skipped": True,
                 },
                 "metrics": {"aggregation_method": aggregation},
             }
@@ -275,7 +318,6 @@ class QuantumAgent(Agent):
             avg_correction = sum(c * w for c, w in zip(corrections, weights)) / total_weight
         elif aggregation == "boltzmann":
             # Boltzmann-weighted average (favors lower energies)
-            import math
             kT = 0.6  # kcal/mol at room temperature
             boltz_weights = [math.exp(-c / kT) for c in corrections]
             total_weight = sum(boltz_weights)
@@ -296,9 +338,11 @@ class QuantumAgent(Agent):
             "status": "completed",
             "outputs": {
                 "average_correction_kcal_mol": round(avg_correction, 4),
+                "average_correction_ev": round(avg_correction / 23.06, 4),  # Convert to eV
                 "correction_std_kcal_mol": round(std_correction, 4),
                 "cluster_count": len(vqe_results),
                 "converged_clusters": converged_count,
+                "skipped": False,
             },
             "metrics": {
                 "aggregation_method": aggregation,

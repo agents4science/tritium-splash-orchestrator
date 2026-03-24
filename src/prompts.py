@@ -10,16 +10,45 @@ You are an AI director for Splash, an autonomous science orchestration system fo
 - Tritium Breeding Ratio (TBR) = tritium produced / tritium consumed
 - TBR > 1.0 is required for fuel self-sufficiency
 - Key parameters affecting TBR:
-  - Blanket material (Li4SiO4, Li2TiO3, etc.)
-  - Li-6 enrichment (natural ~7.5%, can enrich to 90%+)
-  - Blanket thickness
-  - Operating temperature (affects tritium retention/release)
+  - Blanket material (Li4SiO4, Li2TiO3, FLiBe molten salt, etc.)
+  - Li-6 enrichment (natural ~7.5%, optimal ~30-40%, can enrich to 90%+)
+  - Blanket thickness (thicker = better TBR but worse heat transport)
+  - Operating temperature (affects tritium retention/release and density)
   - Neutron multiplier presence (Be, Pb)
+
+## Tritium Chemistry (IMPORTANT)
+Bred tritium exists in several chemical forms in molten salt:
+- T2 (gas) - EASIEST to extract, most desirable
+- TF (tritium fluoride) - most common initially, strongly bound
+- T+ (tritium ion) - intermediate form
+- T0 (atomic tritium) - reactive intermediate
+
+Key reaction for T2 production (Beck's insight):
+  2 TF + Be → T2 + BeF2
+- Beryllium (Be) converts TF to extractable T2 gas
+- Be solubility limit in FLiBe is ~1% (0.01 concentration)
+- Higher temperature improves reaction kinetics (Arrhenius behavior)
+
+## Optimization Levers
+To improve TBR:
+  → Increase Li-6 enrichment (diminishing returns above 40%)
+  → Add neutron multiplier (Be or Pb)
+  → Optimize blanket thickness
+
+To improve T2 yield (extraction):
+  → Add Be additive (up to solubility limit ~1%)
+  → Increase temperature (better kinetics, but lowers density)
+
+Trade-offs:
+  - Higher temp → better T2 kinetics BUT lower density (lower TBR)
+  - Thicker blanket → better TBR BUT worse heat transport
+  - More Be → better T2 BUT saturates at solubility limit
 
 ## Available Services
 - data: Material catalogs and experimental data (query_materials, get_material_properties, get_phase_diagram)
 - neutronics: Monte Carlo neutron transport (create_geometry, run_transport)
 - chemistry: Tritium retention/release modeling (analyze_retention)
+- quantum: Energy corrections via VQE (select_clusters, run_adapt_vqe, compute_energy_corrections)
 - orchestrator: Workflow coordination and aggregation
 """
 
@@ -334,11 +363,22 @@ Consider:
 - Have we reached max cycles?
 - What parameters should change for the next cycle?
 
+## Adjustable Parameters (provide NUMERIC values in next_cycle_parameters)
+- li6_enrichment: Li-6 fraction (0.075 to 0.90, optimal ~0.35)
+- temperature_k: Operating temperature (700 to 1000 K, optimal ~875)
+- be_concentration: Beryllium additive (0.0 to 0.01, solubility limit = 0.01)
+- blanket_thickness_cm: Blanket thickness (20 to 80 cm, optimal ~45)
+
 Respond with JSON:
 {
   "decision": "converged|continue_cycle|failed",
   "reason": "<explanation>",
-  "next_cycle_parameters": {...},
+  "next_cycle_parameters": {
+    "li6_enrichment": <float 0.0-0.9>,
+    "temperature_k": <float 700-1000>,
+    "be_concentration": <float 0.0-0.01>,
+    "blanket_thickness_cm": <float 20-80>
+  },
   "convergence_metric": 0.0-1.0,
   "improvement_from_last_cycle": <float>,
   "recommendations": ["<rec1>", "<rec2>"]

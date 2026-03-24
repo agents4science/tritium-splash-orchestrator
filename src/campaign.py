@@ -29,6 +29,37 @@ class IterationRecord:
 
 
 @dataclass
+class TraceEntry:
+    """A single trace entry for agent/LLM activity logging."""
+
+    timestamp: str
+    entry_type: str  # "agent_action", "llm_call", "stage_start", "stage_end"
+    cycle: int | None = None
+    stage: str | None = None
+
+    # For agent actions
+    agent: str | None = None
+    action: str | None = None
+    parameters: dict | None = None
+    result_summary: str | None = None
+    duration_ms: float | None = None
+
+    # For LLM calls
+    llm_provider: str | None = None
+    system_prompt: str | None = None
+    user_prompt: str | None = None
+    response: str | None = None
+    token_estimate: int | None = None
+
+    def to_dict(self) -> dict:
+        return {k: v for k, v in asdict(self).items() if v is not None}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "TraceEntry":
+        return cls(**data)
+
+
+@dataclass
 class CampaignState:
     """Persistent state for an autonomous optimization campaign.
 
@@ -53,6 +84,8 @@ class CampaignState:
     # Multi-objective optimization support
     multi_objective: dict | None = None  # {objectives: [...], aggregation: "weighted_sum"}
     pareto_front: list[dict] = field(default_factory=list)  # Non-dominated solutions
+    # Detailed trace log for agent/LLM activity
+    trace_log: list[dict] = field(default_factory=list)
 
     @classmethod
     def create(
@@ -326,6 +359,121 @@ class CampaignState:
             if "tbr" in outputs:
                 return outputs["tbr"]
         return None
+
+    def add_trace(
+        self,
+        entry_type: str,
+        cycle: int | None = None,
+        stage: str | None = None,
+        agent: str | None = None,
+        action: str | None = None,
+        parameters: dict | None = None,
+        result_summary: str | None = None,
+        duration_ms: float | None = None,
+        llm_provider: str | None = None,
+        system_prompt: str | None = None,
+        user_prompt: str | None = None,
+        response: str | None = None,
+        token_estimate: int | None = None,
+    ) -> None:
+        """Add a trace entry to the log."""
+        entry = TraceEntry(
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            entry_type=entry_type,
+            cycle=cycle,
+            stage=stage,
+            agent=agent,
+            action=action,
+            parameters=parameters,
+            result_summary=result_summary,
+            duration_ms=duration_ms,
+            llm_provider=llm_provider,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            response=response,
+            token_estimate=token_estimate,
+        )
+        self.trace_log.append(entry.to_dict())
+
+    def add_llm_trace(
+        self,
+        provider: str,
+        system_prompt: str,
+        user_prompt: str,
+        response: str,
+        cycle: int | None = None,
+        stage: str | None = None,
+        duration_ms: float | None = None,
+    ) -> None:
+        """Convenience method to add an LLM call trace."""
+        # Estimate tokens (rough: 4 chars per token)
+        total_chars = len(system_prompt) + len(user_prompt) + len(response)
+        token_estimate = total_chars // 4
+
+        self.add_trace(
+            entry_type="llm_call",
+            cycle=cycle,
+            stage=stage,
+            llm_provider=provider,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            response=response,
+            token_estimate=token_estimate,
+            duration_ms=duration_ms,
+        )
+
+    def add_agent_trace(
+        self,
+        agent: str,
+        action: str,
+        parameters: dict | None = None,
+        result_summary: str | None = None,
+        cycle: int | None = None,
+        stage: str | None = None,
+        duration_ms: float | None = None,
+    ) -> None:
+        """Convenience method to add an agent action trace."""
+        self.add_trace(
+            entry_type="agent_action",
+            cycle=cycle,
+            stage=stage,
+            agent=agent,
+            action=action,
+            parameters=parameters,
+            result_summary=result_summary,
+            duration_ms=duration_ms,
+        )
+
+    def add_stage_trace(
+        self,
+        stage: str,
+        event: str,  # "start" or "end"
+        cycle: int | None = None,
+        result_summary: str | None = None,
+    ) -> None:
+        """Convenience method to add a stage start/end trace."""
+        self.add_trace(
+            entry_type=f"stage_{event}",
+            cycle=cycle,
+            stage=stage,
+            result_summary=result_summary,
+        )
+
+    def get_trace_summary(self) -> dict:
+        """Get summary statistics of trace log."""
+        llm_calls = [t for t in self.trace_log if t.get("entry_type") == "llm_call"]
+        agent_actions = [t for t in self.trace_log if t.get("entry_type") == "agent_action"]
+
+        total_tokens = sum(t.get("token_estimate", 0) for t in llm_calls)
+        total_llm_time = sum(t.get("duration_ms", 0) for t in llm_calls)
+
+        return {
+            "total_entries": len(self.trace_log),
+            "llm_calls": len(llm_calls),
+            "agent_actions": len(agent_actions),
+            "estimated_tokens": total_tokens,
+            "llm_time_ms": total_llm_time,
+        }
 
     def mark_converged(self, reason: str) -> None:
         """Mark campaign as successfully converged."""

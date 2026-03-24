@@ -180,6 +180,8 @@ def print_execution_summary(result: dict) -> None:
 async def plan_workflow(
     objective: str,
     constraints: dict | None = None,
+    verbose: bool = True,
+    log_llm: bool = True,
 ) -> dict:
     """Use LLM to generate a workflow composition from an objective.
 
@@ -188,6 +190,8 @@ async def plan_workflow(
     Args:
         objective: High-level goal (e.g., "maximize TBR for Li4SiO4")
         constraints: Optional constraints (materials, temperature range, etc.)
+        verbose: Enable verbose output
+        log_llm: Log full LLM prompts and responses
 
     Returns:
         Generated composition dict
@@ -199,7 +203,8 @@ async def plan_workflow(
         director = wrap_handle(await manager.launch(DirectorAgent), "director")
         data = wrap_handle(await manager.launch(DataAgent), "data")
 
-        # Register data service with director
+        # Configure director and register services
+        await director.configure(verbose=verbose, log_llm=log_llm)
         await director.set_data_service(data)
 
         result = await director.plan_workflow(objective, constraints)
@@ -210,6 +215,8 @@ async def run_with_analysis(
     composition: dict,
     parameters: dict | None = None,
     objective: str | None = None,
+    verbose: bool = True,
+    log_llm: bool = True,
 ) -> dict:
     """Execute a workflow and analyze the results with LLM.
 
@@ -217,6 +224,8 @@ async def run_with_analysis(
         composition: Workflow composition
         parameters: Optional parameter overrides
         objective: Goal for analysis context
+        verbose: Enable verbose output
+        log_llm: Log full LLM prompts and responses
 
     Returns:
         Dict with execution result and analysis
@@ -231,7 +240,8 @@ async def run_with_analysis(
         data = wrap_handle(await manager.launch(DataAgent), "data")
         director = wrap_handle(await manager.launch(DirectorAgent), "director")
 
-        # Register services
+        # Configure director and register services
+        await director.configure(verbose=verbose, log_llm=log_llm)
         await orchestrator.register_service("neutronics", neutronics)
         await orchestrator.register_service("chemistry", chemistry)
         await orchestrator.register_service("data", data)
@@ -260,6 +270,8 @@ async def run_campaign(
     constraints: dict | None = None,
     base_composition_path: str | None = None,
     campaign_dir: str = "campaigns",
+    verbose: bool = True,
+    log_llm: bool = True,
 ) -> dict:
     """Run an autonomous optimization campaign.
 
@@ -271,6 +283,8 @@ async def run_campaign(
         constraints: Limits (max_iterations, parameter ranges, etc.)
         base_composition_path: Optional starting composition to modify
         campaign_dir: Directory for campaign state persistence
+        verbose: Enable verbose output
+        log_llm: Log full LLM prompts and responses
 
     Returns:
         Campaign result with final state and best parameters
@@ -287,14 +301,16 @@ async def run_campaign(
             },
         ):
             # Launch all agents
-            print("[Runner] Launching agents for campaign...")
+            if verbose:
+                print("[Runner] Launching agents for campaign...")
             orchestrator = wrap_handle(await manager.launch(OrchestratorAgent), "orchestrator")
             neutronics = wrap_handle(await manager.launch(NeutronicsAgent), "neutronics")
             chemistry = wrap_handle(await manager.launch(ChemistryAgent), "chemistry")
             data = wrap_handle(await manager.launch(DataAgent), "data")
             director = wrap_handle(await manager.launch(DirectorAgent), "director")
 
-            # Register services
+            # Configure director and register services
+            await director.configure(verbose=verbose, log_llm=log_llm)
             await orchestrator.register_service("neutronics", neutronics)
             await orchestrator.register_service("chemistry", chemistry)
             await orchestrator.register_service("data", data)
@@ -351,6 +367,8 @@ async def run_beck_workflow(
     multi_objective: dict | None = None,
     constraints: dict | None = None,
     campaign_dir: str = "campaigns",
+    verbose: bool = True,
+    log_llm: bool = True,
 ) -> dict:
     """Run Beck's cyclic tritium breeding optimization workflow.
 
@@ -366,6 +384,8 @@ async def run_beck_workflow(
         multi_objective: Multi-objective specification (defaults to Beck's weights)
         constraints: Campaign constraints (max_cycles, thresholds, etc.)
         campaign_dir: Directory for state persistence
+        verbose: Enable verbose output
+        log_llm: Log full LLM prompts and responses
 
     Returns:
         Campaign result with Pareto front and best configuration
@@ -420,13 +440,17 @@ async def run_beck_workflow(
             },
         ):
             # Launch all agents including quantum
-            print("[Runner] Launching agents for Beck workflow...")
+            if verbose:
+                print("[Runner] Launching agents for Beck workflow...")
             orchestrator = wrap_handle(await manager.launch(OrchestratorAgent), "orchestrator")
             neutronics = wrap_handle(await manager.launch(NeutronicsAgent), "neutronics")
             chemistry = wrap_handle(await manager.launch(ChemistryAgent), "chemistry")
             quantum = wrap_handle(await manager.launch(QuantumAgent), "quantum")
             data = wrap_handle(await manager.launch(DataAgent), "data")
             director = wrap_handle(await manager.launch(DirectorAgent), "director")
+
+            # Configure director logging
+            await director.configure(verbose=verbose, log_llm=log_llm)
 
             # Register services with orchestrator
             print("[Runner] Registering services...")

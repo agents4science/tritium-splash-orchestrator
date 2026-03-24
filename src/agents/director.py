@@ -1,4 +1,8 @@
-"""Director agent for intelligent workflow orchestration."""
+"""Director agent for intelligent workflow orchestration.
+
+Uses BeckPhysicsModel for consistent dummy physics that enables
+the Beck cyclic workflow to demonstrate real optimization behavior.
+"""
 
 import asyncio
 import json
@@ -11,6 +15,7 @@ from academy.agent import Agent, Handle, action
 from ..campaign import CampaignState
 from ..telemetry import get_tracer
 from ..llm_fallback import LLMProvider, create_llm
+from ..physics_model import BeckPhysicsModel, get_physics_model
 from ..prompts import (
     ADAPTATION_SYSTEM_PROMPT,
     ANALYSIS_SYSTEM_PROMPT,
@@ -35,29 +40,91 @@ class DirectorAgent(Agent):
     3. Campaigns: Autonomous iteration until objective achieved
     """
 
-    def __init__(self, llm: LLMProvider | None = None, verbose: bool = True):
+    def __init__(
+        self,
+        llm: LLMProvider | None = None,
+        verbose: bool = True,
+        log_llm: bool = True,
+    ):
         super().__init__()
         self._llm = llm or create_llm(verbose=verbose)
         self._verbose = verbose
+        self._log_llm = log_llm
+        self._llm_call_count = 0
         self._orchestrator: Handle | None = None
         self._data_service: Handle | None = None
+        self._physics = get_physics_model()
         self._current_objective: str | None = None
         self._available_materials: list[dict] | None = None
 
-    async def _reason(self, system: str, user: str, max_tokens: int = 2048) -> str:
-        """Call LLM for reasoning (wraps sync call in thread)."""
-        if self._verbose:
-            print(f"[Director] Calling {self._llm.name}...")
+    async def _reason(
+        self,
+        system: str,
+        user: str,
+        max_tokens: int = 2048,
+        campaign: "CampaignState | None" = None,
+        cycle: int | None = None,
+        stage: str | None = None,
+    ) -> str:
+        """Call LLM for reasoning (wraps sync call in thread).
 
+        Args:
+            system: System prompt
+            user: User prompt
+            max_tokens: Max tokens for response
+            campaign: Optional campaign to log trace to
+            cycle: Optional cycle number for trace context
+            stage: Optional stage name for trace context
+        """
+        import time
+
+        self._llm_call_count += 1
+        call_id = self._llm_call_count
+
+        if self._verbose:
+            print(f"[Director] Calling {self._llm.name} (call #{call_id})...")
+
+        if self._log_llm:
+            print(f"\n{'='*60}")
+            print(f"[LLM Call #{call_id}] Provider: {self._llm.name}")
+            print(f"{'='*60}")
+            print(f"[LLM Call #{call_id}] SYSTEM PROMPT:")
+            print(f"{'-'*40}")
+            print(system)
+            print(f"{'-'*40}")
+            print(f"[LLM Call #{call_id}] USER PROMPT:")
+            print(f"{'-'*40}")
+            print(user)
+            print(f"{'-'*40}")
+
+        start_time = time.time()
         response = await asyncio.to_thread(
             self._llm.complete,
             system=system,
             user=user,
             max_tokens=max_tokens,
         )
+        duration_ms = (time.time() - start_time) * 1000
 
-        if self._verbose:
-            print(f"[Director] Response received ({len(response)} chars)")
+        if self._log_llm:
+            print(f"[LLM Call #{call_id}] RESPONSE ({len(response)} chars, {duration_ms:.0f}ms):")
+            print(f"{'-'*40}")
+            print(response)
+            print(f"{'='*60}\n")
+        elif self._verbose:
+            print(f"[Director] Response received ({len(response)} chars, {duration_ms:.0f}ms)")
+
+        # Log to campaign trace if provided
+        if campaign:
+            campaign.add_llm_trace(
+                provider=self._llm.name,
+                system_prompt=system,
+                user_prompt=user,
+                response=response,
+                cycle=cycle,
+                stage=stage,
+                duration_ms=duration_ms,
+            )
 
         return response
 
@@ -73,6 +140,21 @@ class DirectorAgent(Agent):
             text = text[:-3]
 
         return json.loads(text.strip())
+
+    @action
+    async def configure(self, verbose: bool = True, log_llm: bool = True) -> dict:
+        """Configure director logging settings.
+
+        Args:
+            verbose: Enable verbose output
+            log_llm: Log full LLM prompts and responses
+
+        Returns:
+            Confirmation
+        """
+        self._verbose = verbose
+        self._log_llm = log_llm
+        return {"status": "configured", "verbose": verbose, "log_llm": log_llm}
 
     @action
     async def set_orchestrator(self, orchestrator: Handle) -> dict:
@@ -696,21 +778,36 @@ class DirectorAgent(Agent):
         """Execute a single Beck cycle with all 6 stages."""
         tracer = get_tracer()
         stage_results = {}
+
+        # Extract all adjustable parameters from constraints
+        # These are updated by LLM's next_cycle_parameters between cycles
         parameters = {
-            "temperature_k": constraints.get("temperature_k", 900),
+            "li6_enrichment": constraints.get("li6_enrichment", 0.3),
+            "temperature_k": constraints.get("temperature_k", 850),
+            "be_concentration": constraints.get("be_concentration", 0.005),
+            "blanket_thickness_cm": constraints.get("blanket_thickness_cm", 50),
+            "neutron_multiplier": constraints.get("neutron_multiplier"),
             "molten_salt": constraints.get("molten_salt", "FLiBe"),
+            "dft_accuracy_threshold": constraints.get("dft_accuracy_threshold", 0.95),
+            "t2_yield_threshold": constraints.get("t2_yield_threshold", 0.85),
         }
+
+        if self._verbose:
+            print(f"[Director] Cycle {cycle_number} parameters: li6={parameters['li6_enrichment']:.2f}, "
+                  f"T={parameters['temperature_k']}K, Be={parameters['be_concentration']:.4f}")
 
         # Stage 1: Screening
         print(f"[Director] Stage 1: Screening")
         if tracer:
             with tracer.start_as_current_span(f"beck.cycle.{cycle_number}.screening"):
                 stage_results["screening"] = await self._execute_beck_stage(
-                    stage=1, stage_name="screening", parameters=parameters
+                    stage=1, stage_name="screening", parameters=parameters,
+                    campaign=campaign, cycle=cycle_number
                 )
         else:
             stage_results["screening"] = await self._execute_beck_stage(
-                stage=1, stage_name="screening", parameters=parameters
+                stage=1, stage_name="screening", parameters=parameters,
+                campaign=campaign, cycle=cycle_number
             )
 
         # Check screening threshold
@@ -722,7 +819,8 @@ class DirectorAgent(Agent):
         print(f"[Director] Stage 2: HPC Chemistry")
         stage_results["chemistry"] = await self._execute_beck_stage(
             stage=2, stage_name="chemistry", parameters=parameters,
-            prior_results=stage_results.get("screening", {})
+            prior_results=stage_results.get("screening", {}),
+            campaign=campaign, cycle=cycle_number
         )
 
         # Stage 3: Quantum (conditional)
@@ -741,7 +839,8 @@ class DirectorAgent(Agent):
             print(f"[Director] Stage 3: Quantum Corrections ({', '.join(reasons)})")
             stage_results["quantum"] = await self._execute_beck_stage(
                 stage=3, stage_name="quantum", parameters=parameters,
-                prior_results=stage_results.get("chemistry", {})
+                prior_results=stage_results.get("chemistry", {}),
+                campaign=campaign, cycle=cycle_number
             )
         else:
             print(f"[Director] Stage 3: SKIPPED (DFT accuracy {dft_accuracy:.2f} >= {accuracy_threshold}, uncertainty {dft_uncertainty:.2f} <= {uncertainty_threshold})")
@@ -752,7 +851,8 @@ class DirectorAgent(Agent):
             print(f"[Director] Stage 4: Quantum-Enhanced ML")
             stage_results["quantum_ml"] = await self._execute_beck_stage(
                 stage=4, stage_name="quantum_ml", parameters=parameters,
-                prior_results=stage_results.get("quantum", {})
+                prior_results=stage_results.get("quantum", {}),
+                campaign=campaign, cycle=cycle_number
             )
         else:
             print(f"[Director] Stage 4: SKIPPED (Stage 3 was skipped)")
@@ -765,7 +865,8 @@ class DirectorAgent(Agent):
             prior_results={
                 "chemistry": stage_results.get("chemistry", {}),
                 "quantum_ml": stage_results.get("quantum_ml", {}),
-            }
+            },
+            campaign=campaign, cycle=cycle_number
         )
 
         # Check T2 yield for additives
@@ -774,8 +875,12 @@ class DirectorAgent(Agent):
             print(f"[Director] T2 yield {t2_yield:.2f} below threshold, evaluating additives")
             stage_results["additives"] = await self._execute_beck_stage(
                 stage=5, stage_name="additives", parameters=parameters,
-                prior_results=stage_results.get("optimization", {})
+                prior_results=stage_results,  # Pass all results so we can access chemistry & quantum
+                campaign=campaign, cycle=cycle_number
             )
+            # Log the improved T2 yield
+            improved_t2 = stage_results["additives"].get("outputs", {}).get("improved_t2_yield", 0)
+            print(f"[Director] After Be additive: T2 yield = {improved_t2:.2%}")
         else:
             stage_results["additives"] = {"status": "skipped", "reason": "T2 yield sufficient"}
 
@@ -794,72 +899,198 @@ class DirectorAgent(Agent):
         stage_name: str,
         parameters: dict,
         prior_results: dict | None = None,
+        campaign: "CampaignState | None" = None,
+        cycle: int | None = None,
     ) -> dict:
-        """Execute a single Beck workflow stage.
+        """Execute a single Beck workflow stage using BeckPhysicsModel.
 
-        In the full implementation, this would dispatch to actual services.
-        For now, returns simulated results.
+        Uses consistent physics model so optimization can converge to
+        actual optima rather than random values.
         """
-        import random
+        import time
 
-        # Simulate stage execution
+        start_time = time.time()
+
+        # Log stage start
+        if campaign:
+            campaign.add_stage_trace(stage=stage_name, event="start", cycle=cycle)
+
+        # Simulate stage execution time
         await asyncio.sleep(0.2)
 
+        # Extract parameters with defaults
+        li6_enrichment = parameters.get("li6_enrichment", 0.3)
+        temperature_k = parameters.get("temperature_k", 850)
+        be_concentration = parameters.get("be_concentration", 0.005)
+        blanket_thickness_cm = parameters.get("blanket_thickness_cm", 50)
+        neutron_multiplier = parameters.get("neutron_multiplier")
+
         if stage_name == "screening":
-            return {
+            # Stage 1: Neutronics screening
+            physics_result = self._physics.screening(
+                li6_enrichment=li6_enrichment,
+                temperature_k=temperature_k,
+                blanket_thickness_cm=blanket_thickness_cm,
+                neutron_multiplier=neutron_multiplier,
+            )
+            result = {
                 "status": "completed",
                 "outputs": {
-                    "tbr": 1.05 + random.uniform(0, 0.1),
-                    "heat_transport_efficiency": 0.7 + random.uniform(0, 0.2),
-                    "neutron_leakage": 0.1 + random.uniform(0, 0.1),
+                    "tbr": round(physics_result.tbr, 4),
+                    "heat_transport_efficiency": round(physics_result.heat_transport_efficiency, 4),
+                    "neutron_leakage": round(physics_result.neutron_leakage, 4),
+                    "li_density_g_cm3": round(physics_result.li_density_g_cm3, 4),
+                    "needs_multiplier": physics_result.needs_multiplier,
                 },
             }
+
         elif stage_name == "chemistry":
-            return {
+            # Stage 2: HPC Chemistry / DFT
+            screening_data = prior_results.get("screening", {}).get("outputs", {})
+            physics_result = self._physics.chemistry(
+                temperature_k=temperature_k,
+                screening_results=screening_data,
+            )
+            result = {
                 "status": "completed",
                 "outputs": {
-                    "accuracy": 0.85 + random.uniform(0, 0.15),
-                    "uncertainty": 0.01 + random.uniform(0, 0.04),
-                    "nn_trained": True,
+                    "accuracy": round(physics_result.dft_accuracy, 4),
+                    "uncertainty": round(physics_result.dft_uncertainty, 4),
+                    "t2_yield": round(physics_result.t2_yield, 4),
+                    "species_distribution": {k: round(v, 4) for k, v in physics_result.species_distribution.items()},
+                    "binding_energies_ev": {k: round(v, 3) for k, v in physics_result.binding_energies_ev.items()},
+                    "nn_trained": physics_result.nn_trained,
                 },
             }
+
         elif stage_name == "quantum":
-            return {
+            # Stage 3: Quantum corrections
+            chemistry_data = prior_results.get("chemistry", {}).get("outputs", {})
+            accuracy_threshold = parameters.get("dft_accuracy_threshold", 0.95)
+            physics_result = self._physics.quantum_corrections(
+                chemistry_results=chemistry_data,
+                accuracy_threshold=accuracy_threshold,
+            )
+            result = {
                 "status": "completed",
+                "skipped": not physics_result.applied,
+                "skip_reason": physics_result.skip_reason,
                 "outputs": {
-                    "energy_correction_kcal_mol": -2.5 + random.uniform(-1, 1),
-                    "cluster_count": random.randint(3, 5),
-                    "converged_clusters": random.randint(2, 5),
+                    "applied": physics_result.applied,
+                    "energy_correction_ev": round(physics_result.energy_correction_ev, 4),
+                    "corrected_binding_energies_ev": {
+                        k: round(v, 3) for k, v in physics_result.corrected_binding_energies_ev.items()
+                    },
+                    "uncertainty_reduction": round(physics_result.uncertainty_reduction, 4),
+                    "cluster_count": physics_result.cluster_count,
+                    "converged_clusters": physics_result.converged_clusters,
                 },
             }
+
         elif stage_name == "quantum_ml":
-            return {
-                "status": "completed",
-                "outputs": {
-                    "improved_accuracy": 0.92 + random.uniform(0, 0.05),
-                    "retrained": True,
-                },
-            }
+            # Stage 4: Quantum-enhanced ML (implicit - corrections flow through)
+            quantum_data = prior_results.get("quantum", {}).get("outputs", {})
+            applied = quantum_data.get("applied", False)
+
+            if not applied:
+                result = {
+                    "status": "completed",
+                    "skipped": True,
+                    "skip_reason": "Quantum stage was skipped",
+                    "outputs": {"retrained": False},
+                }
+            else:
+                # Improved accuracy from quantum corrections
+                chemistry_data = prior_results.get("chemistry", {}).get("outputs", {})
+                base_accuracy = chemistry_data.get("accuracy", 0.9)
+                improved_accuracy = min(0.98, base_accuracy + 0.05)
+
+                result = {
+                    "status": "completed",
+                    "outputs": {
+                        "improved_accuracy": round(improved_accuracy, 4),
+                        "retrained": True,
+                    },
+                }
+
         elif stage_name == "optimization":
-            return {
+            # Stage 5: T2 optimization (before additives)
+            chemistry_data = prior_results.get("chemistry", {}).get("outputs", {})
+            screening_data = prior_results.get("screening", {}).get("outputs", {})
+
+            result = {
                 "status": "completed",
                 "outputs": {
-                    "t2_yield": 0.75 + random.uniform(0, 0.2),
-                    "tbr": 1.08 + random.uniform(0, 0.1),
-                    "tritium_species": {"T0": 0.1, "T+": 0.15, "TF": 0.5, "T2": 0.25},
+                    "t2_yield": chemistry_data.get("t2_yield", 0.25),
+                    "tbr": screening_data.get("tbr", 1.0),
+                    "tritium_species": chemistry_data.get("species_distribution", {}),
                 },
             }
+
         elif stage_name == "additives":
-            return {
+            # Stage 5b: Additive optimization (Be for T2 production)
+            chemistry_data = prior_results.get("chemistry", {}).get("outputs", {})
+            quantum_data = prior_results.get("quantum", {}).get("outputs", {})
+            t2_threshold = parameters.get("t2_yield_threshold", 0.85)
+
+            physics_result = self._physics.additives(
+                temperature_k=temperature_k,
+                be_concentration=be_concentration,
+                chemistry_results=chemistry_data,
+                quantum_results=quantum_data if quantum_data.get("applied") else None,
+                t2_threshold=t2_threshold,
+            )
+            result = {
                 "status": "completed",
                 "outputs": {
-                    "additive": "Be",
-                    "improved_t2_yield": 0.85 + random.uniform(0, 0.1),
-                    "reaction_extent": 0.7 + random.uniform(0, 0.2),
+                    "additive": physics_result.additive,
+                    "additive_applied": physics_result.applied,
+                    "be_concentration": round(physics_result.concentration, 4),
+                    "improved_t2_yield": round(physics_result.t2_yield, 4),
+                    "reaction_extent": round(physics_result.reaction_extent, 4),
+                    "species_distribution": {k: round(v, 4) for k, v in physics_result.species_distribution.items()},
+                    "solubility_limited": physics_result.solubility_limited,
                 },
             }
+
         else:
-            return {"status": "completed", "outputs": {}}
+            result = {"status": "completed", "outputs": {}}
+
+        # Log stage end with result summary
+        if campaign:
+            duration_ms = (time.time() - start_time) * 1000
+            outputs = result.get("outputs", {})
+            # Create a brief summary of key outputs
+            summary_parts = []
+            if "tbr" in outputs:
+                summary_parts.append(f"TBR={outputs['tbr']:.3f}")
+            if "t2_yield" in outputs:
+                summary_parts.append(f"T2={outputs['t2_yield']:.2%}")
+            if "improved_t2_yield" in outputs:
+                summary_parts.append(f"T2={outputs['improved_t2_yield']:.2%}")
+            if "accuracy" in outputs:
+                summary_parts.append(f"acc={outputs['accuracy']:.2%}")
+            if "applied" in outputs:
+                summary_parts.append(f"applied={outputs['applied']}")
+            summary = ", ".join(summary_parts) if summary_parts else "completed"
+
+            campaign.add_stage_trace(
+                stage=stage_name,
+                event="end",
+                cycle=cycle,
+                result_summary=summary,
+            )
+            campaign.add_agent_trace(
+                agent="DirectorAgent",
+                action=f"execute_{stage_name}",
+                parameters=parameters,
+                result_summary=summary,
+                cycle=cycle,
+                stage=stage_name,
+                duration_ms=duration_ms,
+            )
+
+        return result
 
     def _should_run_quantum(
         self,
@@ -878,18 +1109,38 @@ class DirectorAgent(Agent):
         """Aggregate outputs from all Beck stages into final result."""
         outputs = {}
 
-        # Get final TBR from optimization or screening
-        optimization = stage_results.get("optimization", {}).get("outputs", {})
+        # Get results from each stage
         screening = stage_results.get("screening", {}).get("outputs", {})
+        chemistry = stage_results.get("chemistry", {}).get("outputs", {})
+        quantum = stage_results.get("quantum", {}).get("outputs", {})
+        optimization = stage_results.get("optimization", {}).get("outputs", {})
+        additives = stage_results.get("additives", {}).get("outputs", {})
 
-        outputs["tbr"] = optimization.get("tbr") or screening.get("tbr", 0)
+        # TBR from screening (doesn't change)
+        outputs["tbr"] = screening.get("tbr", 0)
         outputs["heat_transport_efficiency"] = screening.get("heat_transport_efficiency", 0)
         outputs["neutron_leakage"] = screening.get("neutron_leakage", 0)
-        outputs["t2_yield"] = optimization.get("t2_yield", 0)
 
-        # Note which stages ran
-        outputs["quantum_applied"] = stage_results.get("quantum", {}).get("status") != "skipped"
-        outputs["additives_applied"] = stage_results.get("additives", {}).get("status") != "skipped"
+        # T2 yield - use additives result if applied, otherwise chemistry
+        if additives.get("additive_applied"):
+            outputs["t2_yield"] = additives.get("improved_t2_yield", 0)
+            outputs["species_distribution"] = additives.get("species_distribution", {})
+        else:
+            outputs["t2_yield"] = chemistry.get("t2_yield", optimization.get("t2_yield", 0))
+            outputs["species_distribution"] = chemistry.get("species_distribution", {})
+
+        # DFT/quantum accuracy
+        outputs["dft_accuracy"] = chemistry.get("accuracy", 0)
+        outputs["quantum_applied"] = quantum.get("applied", False)
+        if quantum.get("applied"):
+            outputs["energy_correction_ev"] = quantum.get("energy_correction_ev", 0)
+
+        # Additive info
+        outputs["additives_applied"] = additives.get("additive_applied", False)
+        if additives.get("additive_applied"):
+            outputs["additive"] = additives.get("additive", "none")
+            outputs["be_concentration"] = additives.get("be_concentration", 0)
+            outputs["reaction_extent"] = additives.get("reaction_extent", 0)
 
         return outputs
 
@@ -938,7 +1189,8 @@ class DirectorAgent(Agent):
         )
 
         response = await self._reason(
-            BECK_CYCLE_DECISION_PROMPT, user_prompt, max_tokens=1024
+            BECK_CYCLE_DECISION_PROMPT, user_prompt, max_tokens=1024,
+            campaign=campaign, cycle=cycle_number, stage="decision"
         )
 
         try:

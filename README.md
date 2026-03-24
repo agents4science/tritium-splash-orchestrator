@@ -84,7 +84,12 @@ The patterns explored here—schema-driven composition, explicit provenance, LLM
 │   ├── golden/                      # Canonical valid compositions
 │   └── sample-output/               # Example CLI output
 ├── docker-compose.yml               # Jaeger for trace visualization
-└── Docs/                            # Reference documentation
+├── Docs/
+│   ├── architecture.md              # System architecture documentation
+│   ├── beck-physics-model.md        # Physics model documentation
+│   ├── beck-workflow-diagram.png    # Beck workflow visualization
+│   └── ...                          # Additional documentation
+└── campaigns/                       # Saved campaign states (JSON)
 ```
 
 ## Quick Start
@@ -169,6 +174,39 @@ Features:
 - **Conditional execution**: Quantum stages skip if DFT accuracy is sufficient
 - **Multi-objective optimization**: Weighted objectives for tritium production, heat transport, and neutron shielding
 - **Pareto front tracking**: Maintains non-dominated solutions across cycles
+
+### Viewing Campaign Reports
+
+After running a campaign, use the report generator to view results:
+
+```bash
+# Basic report of latest campaign
+python -m src.report
+
+# With execution timeline (agents, stages, LLM calls)
+python -m src.report -t
+
+# With full LLM prompts and responses
+python -m src.report -l
+
+# All details
+python -m src.report -a
+
+# Specific campaign by ID
+python -m src.report 9bc1d6ec
+
+# Save to file
+python -m src.report -o report.txt
+```
+
+The report shows:
+- Campaign summary and status
+- Optimization progress table (parameters and results per cycle)
+- Best result with all outputs
+- Tritium species distribution visualization
+- Pareto front of non-dominated solutions
+- Execution trace summary (LLM calls, agent actions, timing)
+- Full LLM prompts/responses (with `-l` flag)
 
 ### LLM Provider Selection
 
@@ -292,9 +330,12 @@ This workflow crosses WG boundaries seamlessly because all services speak the sa
 3. **Add a New Service**: Implement the contract in `orchestrator_api_contract.md`, add your OpenAPI spec to `apis/`, and submit for review
 
 
-## Governance
+## Documentation
 
-See [Docs/GOVERNANCE.md](Docs/GOVERNANCE.md) for a proposed governance model covering schema ownership, change processes, and versioning.
+- **[Architecture](Docs/architecture.md)**: System architecture, agent components, methods, and production vs surrogate implementations
+- **[Beck Physics Model](Docs/beck-physics-model.md)**: Detailed documentation of the surrogate physics model
+- **[HPC Deployment Plan](Docs/HPC_DEPLOYMENT_PLAN.md)**: 4-week implementation plan for production deployment
+- **[Governance](Docs/GOVERNANCE.md)**: Schema ownership, change processes, and versioning
 
 ## Acknowledgments
 
