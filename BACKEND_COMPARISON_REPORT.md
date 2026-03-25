@@ -36,9 +36,11 @@ The system has **four independent backends**, each configurable separately:
 | **Neutronics** | BeckPhysicsModel | OpenMC (Monte Carlo) | Surrogate only* |
 | **Chemistry** | BeckPhysicsModel | MACE (neural network) | **Both tested** |
 | **Quantum** | BeckPhysicsModel | PySCF (CCSD(T)) | Surrogate only |
-| **Data** | In-memory catalog | Materials Project API | Surrogate only |
+| **Data** | In-memory catalog | Materials Project API | Both tested** |
 
 *OpenMC not available on ARM Mac; requires Linux/HPC with nuclear data (~5GB)
+
+**The Materials Project backend was tested and works (queries real formation energies, band gaps, etc.) but currently only provides context to the LLM - the Beck workflow physics stages use hardcoded FLiBe properties. Full integration would require feeding MP data into the physics calculations.
 
 **In this comparison, we varied only the chemistry backend** (Surrogate vs MACE). A full production run on HPC would use:
 ```bash
@@ -300,6 +302,34 @@ OPENAI_MODEL=gpt-4                 # or 'gpt-4o-mini'
 | **Chemistry** | Fixed species ratios with temperature scaling | MACE neural network + Boltzmann statistics |
 | **Quantum** | Empirical energy corrections (~1 eV shift) | PySCF CCSD(T) on molecular clusters |
 | **Data** | Hardcoded FLiBe, Li4SiO4, Li2TiO3 properties | Materials Project API (150k+ materials) |
+
+### 6.3 Materials Project Data Backend
+
+The Materials Project backend is functional and can query real computed properties:
+
+```python
+# Example: Query Li4SiO4 from Materials Project
+from src.backends import get_data_backend
+backend = get_data_backend()  # With SPLASH_DATA_BACKEND=mp
+
+mat = backend.get_material('Li4SiO4')
+# Returns: mp-5012
+#   Density: 2.57 g/cm³
+#   Formation energy: -2.88 eV/atom
+#   Band gap: 5.08 eV
+
+# Query all Li-F compounds
+results = backend.query_materials({'elements': ['Li', 'F']})
+# Returns 100+ materials with computed properties
+```
+
+**Current limitation**: The Beck workflow uses hardcoded material properties in BeckPhysicsModel. The MP data is available to the LLM for reasoning but doesn't directly affect physics calculations. Full integration would require:
+
+1. Using MP formation energies for thermodynamic calculations
+2. Using MP densities for neutronics screening
+3. Using MP band gaps for electronic property considerations
+
+This is a straightforward enhancement for future work.
 
 ### 6.2 Running Comparisons
 
