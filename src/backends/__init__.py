@@ -1,63 +1,84 @@
-"""Neutronics computation backends with configurable selection.
+"""Configurable backends for neutronics and chemistry calculations.
 
-This module provides a pluggable backend system for neutronics calculations,
+This module provides pluggable backend systems for physics calculations,
 allowing the same workflow code to run with either surrogate physics (fast,
-for development) or real Monte Carlo (accurate, for production/HPC).
+for development) or real simulation codes (accurate, for production/HPC).
+
+Neutronics Backends:
+    - surrogate: BeckPhysicsModel (default, instant)
+    - openmc: Real Monte Carlo neutron transport
+
+Chemistry Backends:
+    - surrogate: BeckPhysicsModel (default, instant)
+    - mace: MACE neural network potential with Arrhenius kinetics
 
 Usage:
-    from src.backends import get_backend
+    from src.backends import get_backend, get_chemistry_backend
 
-    # Uses SPLASH_NEUTRONICS_BACKEND environment variable (default: surrogate)
-    backend = get_backend()
+    # Neutronics (uses SPLASH_NEUTRONICS_BACKEND env var)
+    neutronics = get_backend()
 
-    # Or configure explicitly
-    configure_backend("openmc")
-    backend = get_backend()
+    # Chemistry (uses SPLASH_CHEMISTRY_BACKEND env var)
+    chemistry = get_chemistry_backend()
 
 Environment Variables:
     SPLASH_NEUTRONICS_BACKEND: "surrogate" (default) or "openmc"
-    OPENMC_CROSS_SECTIONS: Path to OpenMC nuclear data (required for OpenMC)
+    SPLASH_CHEMISTRY_BACKEND: "surrogate" (default) or "mace"
+    OPENMC_CROSS_SECTIONS: Path to OpenMC nuclear data
+    MACE_MODEL_PATH: Path to MACE model checkpoint
 
 Example (local development):
-    export SPLASH_NEUTRONICS_BACKEND=surrogate
     python -m src.main --beck --max-cycles 5
 
 Example (Polaris HPC):
-    module load openmc
     export SPLASH_NEUTRONICS_BACKEND=openmc
-    export OPENMC_CROSS_SECTIONS=/path/to/cross_sections.xml
+    export SPLASH_CHEMISTRY_BACKEND=mace
     python -m src.main --beck --max-cycles 5
 """
 
 import os
 from typing import Literal
 
+# Neutronics backends
 from .base import NeutronicsBackend, TransportResult
 from .surrogate_backend import SurrogateBackend
 
+# Chemistry backends
+from .chemistry_base import ChemistryBackend, ChemistryResult, AdditiveResult
+from .chemistry_surrogate import SurrogateChemistryBackend
+
 __all__ = [
+    # Neutronics
     "NeutronicsBackend",
     "TransportResult",
     "SurrogateBackend",
     "get_backend",
     "configure_backend",
     "is_openmc_available",
+    "reset_backend",
+    # Chemistry
+    "ChemistryBackend",
+    "ChemistryResult",
+    "AdditiveResult",
+    "SurrogateChemistryBackend",
+    "get_chemistry_backend",
+    "configure_chemistry_backend",
+    "is_mace_available",
+    "reset_chemistry_backend",
 ]
 
-# Module-level state
-_configured_backend: str | None = None
-_backend_instance: NeutronicsBackend | None = None
+# =============================================================================
+# Neutronics Backend Management
+# =============================================================================
+
+_configured_neutronics_backend: str | None = None
+_neutronics_backend_instance: NeutronicsBackend | None = None
 
 
 def is_openmc_available() -> bool:
-    """Check if OpenMC is installed and nuclear data is configured.
-
-    Returns:
-        True if OpenMC can be used, False otherwise
-    """
+    """Check if OpenMC is installed and nuclear data is configured."""
     try:
         from .openmc_backend import OpenMCBackend
-
         return OpenMCBackend().is_available()
     except ImportError:
         return False
@@ -67,86 +88,132 @@ def configure_backend(
     backend: Literal["surrogate", "openmc", "auto"] = "auto",
     **kwargs,
 ) -> str:
-    """Configure which backend to use.
-
-    Args:
-        backend: Backend name, or "auto" to detect based on availability
-        **kwargs: Backend-specific configuration (passed to backend init)
-
-    Returns:
-        Name of the configured backend
-    """
-    global _configured_backend, _backend_instance
+    """Configure which neutronics backend to use."""
+    global _configured_neutronics_backend, _neutronics_backend_instance
 
     if backend == "auto":
-        # Use OpenMC if available, otherwise fall back to surrogate
         backend = "openmc" if is_openmc_available() else "surrogate"
 
-    _configured_backend = backend
-    _backend_instance = None  # Reset cached instance
-
+    _configured_neutronics_backend = backend
+    _neutronics_backend_instance = None
     return backend
 
 
 def get_backend(backend: str | None = None) -> NeutronicsBackend:
-    """Get or create the configured backend instance.
+    """Get or create the configured neutronics backend instance.
 
     Backend selection priority:
     1. Explicit `backend` argument
     2. Value set by configure_backend()
     3. SPLASH_NEUTRONICS_BACKEND environment variable
     4. Default: "surrogate"
-
-    Args:
-        backend: Override backend selection (None = use configured/env)
-
-    Returns:
-        NeutronicsBackend instance
     """
-    global _backend_instance
+    global _neutronics_backend_instance
 
-    # Determine which backend to use
     backend_name = (
         backend
-        or _configured_backend
+        or _configured_neutronics_backend
         or os.environ.get("SPLASH_NEUTRONICS_BACKEND", "surrogate").lower()
     )
 
-    # Return cached instance if same backend
-    if _backend_instance is not None and _backend_instance.name == backend_name:
-        return _backend_instance
+    if _neutronics_backend_instance is not None and _neutronics_backend_instance.name == backend_name:
+        return _neutronics_backend_instance
 
-    # Create new instance
     if backend_name == "openmc":
         try:
             from .openmc_backend import OpenMCBackend
-
-            _backend_instance = OpenMCBackend()
-            if not _backend_instance.is_available():
-                print(
-                    "[Backend] WARNING: OpenMC requested but not available "
-                    "(missing library or nuclear data), falling back to surrogate"
-                )
-                _backend_instance = SurrogateBackend()
+            _neutronics_backend_instance = OpenMCBackend()
+            if not _neutronics_backend_instance.is_available():
+                print("[Backend] WARNING: OpenMC not available, falling back to surrogate")
+                _neutronics_backend_instance = SurrogateBackend()
         except ImportError:
-            print(
-                "[Backend] WARNING: OpenMC backend not found, "
-                "falling back to surrogate"
-            )
-            _backend_instance = SurrogateBackend()
+            print("[Backend] WARNING: OpenMC not found, falling back to surrogate")
+            _neutronics_backend_instance = SurrogateBackend()
     else:
-        _backend_instance = SurrogateBackend()
+        _neutronics_backend_instance = SurrogateBackend()
 
-    print(f"[Backend] Using {_backend_instance.name} neutronics backend")
-    return _backend_instance
+    print(f"[Backend] Using {_neutronics_backend_instance.name} neutronics backend")
+    return _neutronics_backend_instance
 
 
 def reset_backend() -> None:
-    """Reset backend instance (useful for testing).
+    """Reset neutronics backend instance."""
+    global _neutronics_backend_instance, _configured_neutronics_backend
+    _neutronics_backend_instance = None
+    _configured_neutronics_backend = None
 
-    Clears the cached backend instance so the next get_backend() call
-    will create a fresh instance.
+
+# =============================================================================
+# Chemistry Backend Management
+# =============================================================================
+
+_configured_chemistry_backend: str | None = None
+_chemistry_backend_instance: ChemistryBackend | None = None
+
+
+def is_mace_available() -> bool:
+    """Check if MACE is installed."""
+    try:
+        import mace
+        return True
+    except ImportError:
+        return False
+
+
+def configure_chemistry_backend(
+    backend: Literal["surrogate", "mace", "auto"] = "auto",
+    **kwargs,
+) -> str:
+    """Configure which chemistry backend to use."""
+    global _configured_chemistry_backend, _chemistry_backend_instance
+
+    if backend == "auto":
+        backend = "mace" if is_mace_available() else "surrogate"
+
+    _configured_chemistry_backend = backend
+    _chemistry_backend_instance = None
+    return backend
+
+
+def get_chemistry_backend(backend: str | None = None) -> ChemistryBackend:
+    """Get or create the configured chemistry backend instance.
+
+    Backend selection priority:
+    1. Explicit `backend` argument
+    2. Value set by configure_chemistry_backend()
+    3. SPLASH_CHEMISTRY_BACKEND environment variable
+    4. Default: "surrogate"
     """
-    global _backend_instance, _configured_backend
-    _backend_instance = None
-    _configured_backend = None
+    global _chemistry_backend_instance
+
+    backend_name = (
+        backend
+        or _configured_chemistry_backend
+        or os.environ.get("SPLASH_CHEMISTRY_BACKEND", "surrogate").lower()
+    )
+
+    if _chemistry_backend_instance is not None and _chemistry_backend_instance.name == backend_name:
+        return _chemistry_backend_instance
+
+    if backend_name == "mace":
+        try:
+            from .chemistry_mace import MACEChemistryBackend
+            _chemistry_backend_instance = MACEChemistryBackend()
+            if not _chemistry_backend_instance.is_available():
+                print("[Backend] WARNING: MACE not available, falling back to surrogate")
+                _chemistry_backend_instance = SurrogateChemistryBackend()
+        except ImportError:
+            print("[Backend] WARNING: MACE not found, falling back to surrogate")
+            _chemistry_backend_instance = SurrogateChemistryBackend()
+    else:
+        _chemistry_backend_instance = SurrogateChemistryBackend()
+
+    print(f"[Backend] Using {_chemistry_backend_instance.name} chemistry backend")
+    return _chemistry_backend_instance
+
+
+def reset_chemistry_backend() -> None:
+    """Reset chemistry backend instance."""
+    global _chemistry_backend_instance, _configured_chemistry_backend
+    _chemistry_backend_instance = None
+    _configured_chemistry_backend = None
