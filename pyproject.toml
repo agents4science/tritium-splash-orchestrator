@@ -38,6 +38,13 @@ telemetry = [
     "opentelemetry-sdk>=1.20",
     "opentelemetry-exporter-otlp>=1.20",
 ]
+openmc = [
+    "openmc>=0.14.0",
+]
+neutronics = [
+    "openmc>=0.14.0",
+    "numpy>=1.24",
+]
 
 [project.scripts]
 splash = "src.main:cli"

@@ -1,14 +1,21 @@
 """Neutronics Working Group agent for neutron transport and tritium production.
 
-This agent provides neutronics calculations using the BeckPhysicsModel
-for consistent, physically-motivated results that enable meaningful
-optimization in the Beck cyclic workflow.
+This agent provides neutronics calculations using a configurable backend:
+- Surrogate: BeckPhysicsModel for fast development/testing (default)
+- OpenMC: Real Monte Carlo neutron transport (for HPC/production)
 
-The dummy physics includes:
-- Li-6 enrichment effects on TBR (optimal ~35%)
-- Temperature/density effects
-- Thickness saturation effects
-- Trade-offs between TBR, heat transport, and neutron leakage
+Backend selection via environment variable:
+    SPLASH_NEUTRONICS_BACKEND=surrogate|openmc
+
+For OpenMC, also set:
+    OPENMC_CROSS_SECTIONS=/path/to/cross_sections.xml
+
+Example (local development):
+    python -m src.main --beck --max-cycles 5
+
+Example (Polaris HPC):
+    export SPLASH_NEUTRONICS_BACKEND=openmc
+    python -m src.main --beck --max-cycles 5
 """
 
 import asyncio
@@ -16,21 +23,21 @@ import uuid
 
 from academy.agent import Agent, action
 
-from ..physics_model import get_physics_model
+from ..backends import get_backend
 
 
 class NeutronicsAgent(Agent):
     """Neutronics service agent providing Monte Carlo transport simulations.
 
-    Uses BeckPhysicsModel for consistent dummy physics that allows
-    the optimization workflow to demonstrate real convergence behavior.
+    Uses a configurable backend (surrogate or OpenMC) for calculations.
+    The backend is selected via SPLASH_NEUTRONICS_BACKEND environment variable.
     """
 
     def __init__(self):
         super().__init__()
-        self._version = "1.0.0"
+        self._version = "2.0.0"
         self._geometries: dict[str, dict] = {}
-        self._physics = get_physics_model()
+        self._backend = get_backend()
 
     @action
     async def health(self) -> dict:
@@ -39,6 +46,7 @@ class NeutronicsAgent(Agent):
             "status": "healthy",
             "version": self._version,
             "service": "neutronics",
+            "backend": self._backend.name,
         }
 
     @action
@@ -47,7 +55,7 @@ class NeutronicsAgent(Agent):
         geometry_type: str,
         inner_radius_cm: float | None = None,
         thickness_cm: float | None = None,
-        material: str = "Li4SiO4",
+        material: str = "FLiBe",
     ) -> dict:
         """Create simulation geometry for neutron transport.
 
@@ -61,30 +69,20 @@ class NeutronicsAgent(Agent):
             Geometry definition with unique ID
         """
         print(f"[Neutronics] Creating {geometry_type} geometry with {material}")
+        print(f"[Neutronics] Backend: {self._backend.name}")
 
         await asyncio.sleep(0.2)
 
         geometry_id = str(uuid.uuid4())
 
-        # Calculate volume based on geometry type
-        if geometry_type == "cylindrical_blanket":
-            outer_radius = inner_radius_cm + thickness_cm
-            # Volume per unit length
-            volume = 3.14159 * (outer_radius**2 - inner_radius_cm**2)
-        elif geometry_type == "spherical":
-            outer_radius = inner_radius_cm + thickness_cm
-            volume = (4/3) * 3.14159 * (outer_radius**3 - inner_radius_cm**3)
-        else:
-            volume = thickness_cm * 100 * 100  # slab 1m x 1m
-
-        geometry = {
-            "geometry_id": geometry_id,
-            "geometry_type": geometry_type,
-            "inner_radius_cm": inner_radius_cm,
-            "thickness_cm": thickness_cm,
-            "material": material,
-            "volume_cm3": volume,
-        }
+        # Use backend to create geometry
+        geometry = self._backend.create_geometry(
+            geometry_type=geometry_type,
+            inner_radius_cm=inner_radius_cm,
+            thickness_cm=thickness_cm,
+            material=material,
+        )
+        geometry["geometry_id"] = geometry_id
 
         self._geometries[geometry_id] = geometry
 
@@ -92,8 +90,8 @@ class NeutronicsAgent(Agent):
             "status": "completed",
             "outputs": {
                 "geometry_id": geometry_id,
-                "cell_count": int(1000 + 4000 * self._physics._random()),
-                "volume_cm3": round(volume, 2),
+                "cell_count": int(geometry.get("volume_cm3", 1e6) / 200),
+                "volume_cm3": round(geometry.get("volume_cm3", 0), 2),
             },
         }
 
@@ -113,7 +111,7 @@ class NeutronicsAgent(Agent):
     ) -> dict:
         """Run Monte Carlo neutron transport simulation.
 
-        Uses BeckPhysicsModel for consistent results that enable optimization.
+        Uses the configured backend (surrogate or OpenMC) for calculations.
 
         Args:
             geometry_id: ID of geometry created by create_geometry
@@ -130,65 +128,88 @@ class NeutronicsAgent(Agent):
         tallies = tallies or ["tritium_production"]
 
         print(f"[Neutronics] Running transport with {particles:,} particles")
+        print(f"[Neutronics] Backend: {self._backend.name}")
         print(f"[Neutronics] Source energy: {source_energy_mev} MeV")
         print(f"[Neutronics] Tallies: {tallies}")
 
-        # Simulate longer computation for Monte Carlo
-        sim_time = min(2.0, particles / 1000000)
-        await asyncio.sleep(sim_time)
-
         # Get geometry info
         geometry = self._geometries.get(geometry_id, {})
-        thickness_cm = geometry.get("thickness_cm", 50.0)
-        volume = geometry.get("volume_cm3", 1e6)
 
         # Use defaults if not provided
         li6_enrichment = li6_enrichment if li6_enrichment is not None else 0.075
         temperature_k = temperature_k if temperature_k is not None else 800.0
 
-        # Use physics model for consistent, optimizable results
-        screening_result = self._physics.screening(
-            li6_enrichment=li6_enrichment,
-            temperature_k=temperature_k,
-            blanket_thickness_cm=thickness_cm,
-            neutron_multiplier=neutron_multiplier,
-        )
+        # Run transport using backend
+        if self._backend.name == "openmc":
+            # OpenMC is CPU-intensive, run in executor
+            from ..backends.openmc_backend import run_transport_async
 
-        # Statistical uncertainty from Monte Carlo (scales with particle count)
-        statistical_error = 1.0 / (particles ** 0.5)
+            result = await run_transport_async(
+                self._backend,
+                geometry,
+                source_energy_mev,
+                particles,
+                li6_enrichment,
+                temperature_k,
+                neutron_multiplier,
+            )
+        else:
+            # Surrogate is fast, add small delay to simulate
+            await asyncio.sleep(0.2)
+            result = self._backend.run_transport(
+                geometry,
+                source_energy_mev,
+                particles,
+                li6_enrichment,
+                temperature_k,
+                neutron_multiplier,
+            )
+
+        # Compute statistical error percentage
+        if result.tbr > 0:
+            statistical_error = result.tbr_uncertainty / result.tbr * 100
+        else:
+            statistical_error = 100.0
 
         outputs = {
-            "tritium_production_rate": round(screening_result.tbr, 4),
-            "tbr": round(screening_result.tbr, 4),
-            "statistical_uncertainty": round(statistical_error * 100, 2),
-            "heat_transport_efficiency": round(screening_result.heat_transport_efficiency, 4),
-            "neutron_leakage": round(screening_result.neutron_leakage, 4),
-            "li_density_g_cm3": round(screening_result.li_density_g_cm3, 4),
-            "needs_multiplier": screening_result.needs_multiplier,
+            "tritium_production_rate": round(result.tbr, 4),
+            "tbr": round(result.tbr, 4),
+            "statistical_uncertainty": round(statistical_error, 2),
+            "heat_transport_efficiency": round(result.heat_transport_efficiency, 4),
+            "neutron_leakage": round(result.neutron_leakage, 4),
+            "li_density_g_cm3": round(result.li_density_g_cm3, 4),
+            "needs_multiplier": result.needs_multiplier,
         }
 
-        if "heat_deposition" in tallies:
-            # Heat deposition scales with volume and TBR
-            heat_deposition = volume * 0.001 * source_energy_mev * screening_result.tbr
+        if "heat_deposition" in tallies and result.neutron_flux_profile:
+            # Estimate heat deposition from flux profile
+            volume = geometry.get("volume_cm3", 1e6)
+            heat_deposition = volume * 0.001 * source_energy_mev * result.tbr
             outputs["heat_deposition_w"] = round(heat_deposition, 2)
 
-        if "neutron_flux" in tallies:
-            outputs["neutron_flux"] = round(particles / volume * 1e10, 2)
-            outputs["neutron_flux_profile"] = screening_result.neutron_flux_profile
+        if "neutron_flux" in tallies and result.neutron_flux_profile:
+            outputs["neutron_flux_profile"] = result.neutron_flux_profile
 
-        result = {
+        response = {
             "status": "completed",
             "outputs": outputs,
             "metrics": {
-                "particles_simulated": particles,
-                "compute_time_s": sim_time,
+                "particles_simulated": result.particles_simulated,
+                "compute_time_s": result.compute_time_s,
                 "geometry_id": geometry_id,
+                "backend": self._backend.name,
             },
         }
 
-        print(f"[Neutronics] TBR: {outputs['tbr']:.4f} +/- {outputs['statistical_uncertainty']:.2f}%")
-        print(f"[Neutronics] Heat transport: {outputs['heat_transport_efficiency']:.2f}, Leakage: {outputs['neutron_leakage']:.2f}")
-        return result
+        print(
+            f"[Neutronics] TBR: {outputs['tbr']:.4f} "
+            f"+/- {outputs['statistical_uncertainty']:.2f}%"
+        )
+        print(
+            f"[Neutronics] Heat transport: {outputs['heat_transport_efficiency']:.2f}, "
+            f"Leakage: {outputs['neutron_leakage']:.2f}"
+        )
+        return response
 
     @action
     async def calculate_criticality(
@@ -199,6 +220,8 @@ class NeutronicsAgent(Agent):
     ) -> dict:
         """Calculate k-effective for geometry.
 
+        For fusion blankets, k-effective should be well below 1.0 (subcritical).
+
         Args:
             geometry_id: ID of geometry
             cycles: Number of fission cycles
@@ -208,18 +231,19 @@ class NeutronicsAgent(Agent):
             k-effective and statistical uncertainty
         """
         print(f"[Neutronics] Running criticality calculation")
+        print(f"[Neutronics] Backend: {self._backend.name}")
 
         await asyncio.sleep(0.5)
 
-        # For a fusion blanket, k-eff should be well below 1
-        # Use physics model's internal RNG for consistency
-        k_eff = 0.15 + (self._physics._random() - 0.5) * 0.02
-        std_dev = 0.001 / (cycles ** 0.5)
+        geometry = self._geometries.get(geometry_id, {})
+        result = self._backend.calculate_criticality(
+            geometry, cycles, particles_per_cycle
+        )
 
         return {
             "status": "completed",
             "outputs": {
-                "k_effective": round(k_eff, 5),
-                "std_dev": round(std_dev, 6),
+                "k_effective": result["k_effective"],
+                "std_dev": result["std_dev"],
             },
         }
