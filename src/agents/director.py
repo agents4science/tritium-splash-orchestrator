@@ -1,7 +1,13 @@
 """Director agent for intelligent workflow orchestration.
 
-Uses BeckPhysicsModel for consistent dummy physics that enables
-the Beck cyclic workflow to demonstrate real optimization behavior.
+Uses configurable physics backends for chemistry, quantum, and neutronics
+calculations. Backend selection is controlled by environment variables:
+- SPLASH_NEUTRONICS_BACKEND=surrogate|openmc
+- SPLASH_CHEMISTRY_BACKEND=surrogate|mace
+- SPLASH_QUANTUM_BACKEND=surrogate|pyscf
+
+The BeckPhysicsModel is still used for screening (neutronics) when
+the surrogate backend is selected.
 """
 
 import asyncio
@@ -12,6 +18,7 @@ from typing import Any
 
 from academy.agent import Agent, Handle, action
 
+from ..backends import get_backend, get_chemistry_backend, get_quantum_backend
 from ..campaign import CampaignState
 from ..telemetry import get_tracer
 from ..llm_fallback import LLMProvider, create_llm
@@ -53,7 +60,10 @@ class DirectorAgent(Agent):
         self._llm_call_count = 0
         self._orchestrator: Handle | None = None
         self._data_service: Handle | None = None
-        self._physics = get_physics_model()
+        self._physics = get_physics_model()  # For screening/neutronics
+        self._chemistry_backend = get_chemistry_backend()
+        self._quantum_backend = get_quantum_backend()
+        self._neutronics_backend = get_backend()
         self._current_objective: str | None = None
         self._available_materials: list[dict] | None = None
 
@@ -945,45 +955,46 @@ class DirectorAgent(Agent):
             }
 
         elif stage_name == "chemistry":
-            # Stage 2: HPC Chemistry / DFT
+            # Stage 2: HPC Chemistry / DFT - uses configurable backend
             screening_data = prior_results.get("screening", {}).get("outputs", {})
-            physics_result = self._physics.chemistry(
+            chemistry_result = self._chemistry_backend.analyze_retention(
+                material="FLiBe",
                 temperature_k=temperature_k,
                 screening_results=screening_data,
             )
             result = {
                 "status": "completed",
                 "outputs": {
-                    "accuracy": round(physics_result.dft_accuracy, 4),
-                    "uncertainty": round(physics_result.dft_uncertainty, 4),
-                    "t2_yield": round(physics_result.t2_yield, 4),
-                    "species_distribution": {k: round(v, 4) for k, v in physics_result.species_distribution.items()},
-                    "binding_energies_ev": {k: round(v, 3) for k, v in physics_result.binding_energies_ev.items()},
-                    "nn_trained": physics_result.nn_trained,
+                    "accuracy": round(chemistry_result.dft_accuracy, 4),
+                    "uncertainty": round(chemistry_result.dft_uncertainty, 4),
+                    "t2_yield": round(chemistry_result.t2_yield, 4),
+                    "species_distribution": {k: round(v, 4) for k, v in chemistry_result.species_distribution.items()},
+                    "binding_energies_ev": {k: round(v, 3) for k, v in chemistry_result.binding_energies_ev.items()},
+                    "nn_trained": chemistry_result.nn_trained,
                 },
             }
 
         elif stage_name == "quantum":
-            # Stage 3: Quantum corrections
+            # Stage 3: Quantum corrections - uses configurable backend
             chemistry_data = prior_results.get("chemistry", {}).get("outputs", {})
             accuracy_threshold = parameters.get("dft_accuracy_threshold", 0.95)
-            physics_result = self._physics.quantum_corrections(
+            quantum_result = self._quantum_backend.compute_corrections(
                 chemistry_results=chemistry_data,
                 accuracy_threshold=accuracy_threshold,
             )
             result = {
                 "status": "completed",
-                "skipped": not physics_result.applied,
-                "skip_reason": physics_result.skip_reason,
+                "skipped": not quantum_result.applied,
+                "skip_reason": quantum_result.skip_reason,
                 "outputs": {
-                    "applied": physics_result.applied,
-                    "energy_correction_ev": round(physics_result.energy_correction_ev, 4),
+                    "applied": quantum_result.applied,
+                    "energy_correction_ev": round(quantum_result.energy_correction_ev, 4),
                     "corrected_binding_energies_ev": {
-                        k: round(v, 3) for k, v in physics_result.corrected_binding_energies_ev.items()
+                        k: round(v, 3) for k, v in quantum_result.corrected_binding_energies_ev.items()
                     },
-                    "uncertainty_reduction": round(physics_result.uncertainty_reduction, 4),
-                    "cluster_count": physics_result.cluster_count,
-                    "converged_clusters": physics_result.converged_clusters,
+                    "uncertainty_reduction": round(quantum_result.uncertainty_reduction, 4),
+                    "cluster_count": quantum_result.cluster_count,
+                    "converged_clusters": quantum_result.converged_clusters,
                 },
             }
 
@@ -1028,28 +1039,27 @@ class DirectorAgent(Agent):
             }
 
         elif stage_name == "additives":
-            # Stage 5b: Additive optimization (Be for T2 production)
+            # Stage 5b: Additive optimization (Be for T2 production) - uses backend
             chemistry_data = prior_results.get("chemistry", {}).get("outputs", {})
             quantum_data = prior_results.get("quantum", {}).get("outputs", {})
-            t2_threshold = parameters.get("t2_yield_threshold", 0.85)
 
-            physics_result = self._physics.additives(
+            # Use chemistry backend for additive reaction with the existing chemistry data
+            additive_result = self._chemistry_backend.compute_additive_reaction(
                 temperature_k=temperature_k,
                 be_concentration=be_concentration,
-                chemistry_results=chemistry_data,
-                quantum_results=quantum_data if quantum_data.get("applied") else None,
-                t2_threshold=t2_threshold,
+                chemistry_results=chemistry_data,  # Pass existing chemistry results
+                quantum_corrections=quantum_data if quantum_data.get("applied") else None,
             )
             result = {
                 "status": "completed",
                 "outputs": {
-                    "additive": physics_result.additive,
-                    "additive_applied": physics_result.applied,
-                    "be_concentration": round(physics_result.concentration, 4),
-                    "improved_t2_yield": round(physics_result.t2_yield, 4),
-                    "reaction_extent": round(physics_result.reaction_extent, 4),
-                    "species_distribution": {k: round(v, 4) for k, v in physics_result.species_distribution.items()},
-                    "solubility_limited": physics_result.solubility_limited,
+                    "additive": additive_result.additive,
+                    "additive_applied": additive_result.applied,
+                    "be_concentration": round(additive_result.concentration, 4),
+                    "improved_t2_yield": round(additive_result.t2_yield, 4),
+                    "reaction_extent": round(additive_result.reaction_extent, 4),
+                    "species_distribution": {k: round(v, 4) for k, v in additive_result.species_distribution.items()},
+                    "solubility_limited": additive_result.solubility_limited,
                 },
             }
 

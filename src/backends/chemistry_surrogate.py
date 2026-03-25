@@ -114,7 +114,7 @@ class SurrogateChemistryBackend(ChemistryBackend):
             be_concentration=be_concentration,
             chemistry_results=chem_dict,
             quantum_results=quantum_corrections,
-            t2_threshold=0.0,  # Always compute
+            t2_threshold=1.0,  # Set high so we always compute (skip only if T2 >= 100%)
         )
 
         return AdditiveResult(
