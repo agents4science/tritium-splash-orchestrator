@@ -27,9 +27,27 @@ Beck's cyclic optimization workflow iterates through:
 
 We can configure the system along two independent axes:
 
-**Physics Backends** (How accurately we model the chemistry):
-- **Surrogate**: Fast empirical model (BeckPhysicsModel) - good for development
-- **MACE**: Neural network potential with proper Boltzmann statistics - production quality
+**Physics Backends** (How accurately we model the physics):
+
+The system has **four independent backends**, each configurable separately:
+
+| Backend | Surrogate | Production | Tested Here |
+|---------|-----------|------------|-------------|
+| **Neutronics** | BeckPhysicsModel | OpenMC (Monte Carlo) | Surrogate only* |
+| **Chemistry** | BeckPhysicsModel | MACE (neural network) | **Both tested** |
+| **Quantum** | BeckPhysicsModel | PySCF (CCSD(T)) | Surrogate only |
+| **Data** | In-memory catalog | Materials Project API | Surrogate only |
+
+*OpenMC not available on ARM Mac; requires Linux/HPC with nuclear data (~5GB)
+
+**In this comparison, we varied only the chemistry backend** (Surrogate vs MACE). A full production run on HPC would use:
+```bash
+SPLASH_NEUTRONICS_BACKEND=openmc \
+SPLASH_CHEMISTRY_BACKEND=mace \
+SPLASH_QUANTUM_BACKEND=pyscf \
+SPLASH_DATA_BACKEND=mp \
+python -m src.main --beck --max-cycles 10
+```
 
 **LLM Directors** (How intelligently we adjust parameters between cycles):
 - **Mock**: No intelligence - keeps parameters fixed (baseline)
@@ -263,16 +281,25 @@ GPT-4 correctly identified the key trade-offs:
 ### 6.1 Environment Variables
 
 ```bash
-# Backend selection
-SPLASH_CHEMISTRY_BACKEND=mace      # or 'surrogate'
-SPLASH_QUANTUM_BACKEND=pyscf       # or 'surrogate'
-SPLASH_NEUTRONICS_BACKEND=openmc   # or 'surrogate'
-SPLASH_DATA_BACKEND=mp             # or 'surrogate'
+# Backend selection (each is independent)
+SPLASH_NEUTRONICS_BACKEND=openmc   # or 'surrogate' - TBR calculation
+SPLASH_CHEMISTRY_BACKEND=mace      # or 'surrogate' - species distribution
+SPLASH_QUANTUM_BACKEND=pyscf       # or 'surrogate' - binding energy corrections
+SPLASH_DATA_BACKEND=mp             # or 'surrogate' - materials database
 
 # LLM selection
 OPENAI_API_KEY=sk-...              # Enables OpenAI
 OPENAI_MODEL=gpt-4                 # or 'gpt-4o-mini'
 ```
+
+### 6.2 What Each Backend Does
+
+| Backend | Surrogate Behavior | Production Behavior |
+|---------|-------------------|---------------------|
+| **Neutronics** | Empirical TBR formula based on Li-6, thickness, temperature | OpenMC Monte Carlo with real neutron cross-sections |
+| **Chemistry** | Fixed species ratios with temperature scaling | MACE neural network + Boltzmann statistics |
+| **Quantum** | Empirical energy corrections (~1 eV shift) | PySCF CCSD(T) on molecular clusters |
+| **Data** | Hardcoded FLiBe, Li4SiO4, Li2TiO3 properties | Materials Project API (150k+ materials) |
 
 ### 6.2 Running Comparisons
 
