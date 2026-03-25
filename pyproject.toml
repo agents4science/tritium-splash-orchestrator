@@ -33,6 +33,13 @@ dev = [
 hpc = [
     "globus-compute-sdk>=2.0",
 ]
+polaris = [
+    "globus-compute-sdk>=2.0",
+    "globus-compute-endpoint>=2.0",
+    "mace-torch>=0.3.0",
+    "pyscf>=2.4.0",
+    "openmc>=0.14.0",
+]
 telemetry = [
     "opentelemetry-api>=1.20",
     "opentelemetry-sdk>=1.20",
