@@ -18,7 +18,7 @@ from typing import Any
 
 from academy.agent import Agent, Handle, action
 
-from ..backends import get_backend, get_chemistry_backend, get_quantum_backend
+from ..backends import get_backend, get_chemistry_backend, get_quantum_backend, get_data_backend
 from ..campaign import CampaignState
 from ..telemetry import get_tracer
 from ..llm_fallback import LLMProvider, create_llm
@@ -64,8 +64,10 @@ class DirectorAgent(Agent):
         self._chemistry_backend = get_chemistry_backend()
         self._quantum_backend = get_quantum_backend()
         self._neutronics_backend = get_backend()
+        self._data_backend = get_data_backend()
         self._current_objective: str | None = None
         self._available_materials: list[dict] | None = None
+        self._material_properties: dict | None = None  # Cached MP properties
 
     async def _reason(
         self,
@@ -795,6 +797,52 @@ class DirectorAgent(Agent):
             "state_path": str(final_path),
         }
 
+    def _fetch_material_properties(self, molten_salt: str) -> dict:
+        """Fetch material properties from data backend.
+
+        Returns a dict with density, lithium_density, formation_energy, etc.
+        Uses cached values if available.
+        """
+        # Check cache
+        if self._material_properties and self._material_properties.get("name") == molten_salt:
+            return self._material_properties
+
+        # Fetch from data backend
+        props = self._data_backend.get_molten_salt_properties(molten_salt)
+
+        if props:
+            self._material_properties = {
+                "name": props.name,
+                "density_g_cm3": props.density_g_cm3,
+                "lithium_density_g_cm3": props.lithium_density_g_cm3,
+                "reference_temperature_k": props.reference_temperature_k,
+                "density_temp_coefficient": props.density_temp_coefficient,
+                "melting_point_k": props.melting_point_k,
+                "be_solubility_limit": props.be_solubility_limit,
+                "formation_energy_ev_atom": props.formation_energy_ev_atom,
+                "data_source": props.data_source,
+            }
+            if self._verbose:
+                print(f"[Director] Material properties from {props.data_source}:")
+                print(f"           density={props.density_g_cm3:.3f} g/cm³, "
+                      f"Li_density={props.lithium_density_g_cm3:.3f} g/cm³, "
+                      f"E_form={props.formation_energy_ev_atom:.3f} eV/atom")
+        else:
+            # Fallback to hardcoded defaults
+            self._material_properties = {
+                "name": molten_salt,
+                "density_g_cm3": 1.94,
+                "lithium_density_g_cm3": 0.28,
+                "reference_temperature_k": 800.0,
+                "density_temp_coefficient": 0.00039,
+                "melting_point_k": 732.0,
+                "be_solubility_limit": 0.01,
+                "formation_energy_ev_atom": -3.18,
+                "data_source": "hardcoded",
+            }
+
+        return self._material_properties
+
     async def _execute_beck_cycle(
         self,
         campaign: CampaignState,
@@ -818,6 +866,10 @@ class DirectorAgent(Agent):
             "dft_accuracy_threshold": constraints.get("dft_accuracy_threshold", 0.95),
             "t2_yield_threshold": constraints.get("t2_yield_threshold", 0.85),
         }
+
+        # Fetch material properties from data backend
+        material_props = self._fetch_material_properties(parameters["molten_salt"])
+        parameters["material_properties"] = material_props
 
         if self._verbose:
             print(f"[Director] Cycle {cycle_number} parameters: li6={parameters['li6_enrichment']:.2f}, "
@@ -974,10 +1026,12 @@ class DirectorAgent(Agent):
         elif stage_name == "chemistry":
             # Stage 2: HPC Chemistry / DFT - uses configurable backend
             screening_data = prior_results.get("screening", {}).get("outputs", {})
+            material_props = parameters.get("material_properties", {})
             chemistry_result = self._chemistry_backend.analyze_retention(
-                material="FLiBe",
+                material=parameters.get("molten_salt", "FLiBe"),
                 temperature_k=temperature_k,
                 screening_results=screening_data,
+                material_properties=material_props,
             )
             result = {
                 "status": "completed",

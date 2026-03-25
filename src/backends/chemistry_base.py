@@ -105,6 +105,7 @@ class ChemistryBackend(ABC):
         material: str,
         temperature_k: float,
         screening_results: dict | None = None,
+        material_properties: dict | None = None,
     ) -> ChemistryResult:
         """Analyze tritium retention and species distribution.
 
@@ -115,6 +116,8 @@ class ChemistryBackend(ABC):
             material: Material specification (e.g., "FLiBe")
             temperature_k: Operating temperature in Kelvin
             screening_results: Optional neutronics screening results
+            material_properties: Optional material properties from data backend
+                (density, formation energy, thermal conductivity, etc.)
 
         Returns:
             ChemistryResult with species distribution and metrics

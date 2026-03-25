@@ -272,6 +272,7 @@ class MACEChemistryBackend(ChemistryBackend):
         material: str,
         temperature_k: float,
         screening_results: dict | None = None,
+        material_properties: dict | None = None,
     ) -> ChemistryResult:
         """Analyze tritium retention using MACE/kinetics model.
 
@@ -284,11 +285,18 @@ class MACEChemistryBackend(ChemistryBackend):
         - Stochastic sampling from uncertainty distribution
         - Different activation energy (42.5 vs 45.0 kJ/mol)
         - Entropy contributions to free energy
+        - Uses real material properties from Materials Project when available
         """
         start_time = time.time()
 
         # Try to initialize calculator (foundation model or custom)
         calculator = self._get_calculator()
+
+        # Use material properties from data backend if available
+        mat_props = material_properties or {}
+        if mat_props:
+            data_source = mat_props.get("data_source", "unknown")
+            print(f"[MACE] Using material properties from {data_source}")
 
         # Compute binding energies (with stochastic fluctuations)
         species_list = ["T-F", "T-Li", "T-Be", "T-T"]
@@ -296,6 +304,16 @@ class MACEChemistryBackend(ChemistryBackend):
             s: self._get_binding_energy(s, temperature_k)
             for s in species_list
         }
+
+        # Apply formation energy correction from Materials Project
+        # More negative formation energy → more stable salt → stronger T-F binding
+        formation_energy = mat_props.get("formation_energy_ev_atom")
+        if formation_energy is not None:
+            # Shift T-F binding based on salt stability
+            # Reference: FLiBe formation energy ~ -3.18 eV/atom
+            e_form_shift = (formation_energy + 3.18) * 0.1  # 10% coupling
+            binding_energies["T-F"] += e_form_shift
+            print(f"[MACE] Formation energy correction: {e_form_shift:.3f} eV")
 
         # Compute equilibrium distribution using Boltzmann statistics
         distribution = self._compute_equilibrium_distribution(
@@ -307,8 +325,13 @@ class MACEChemistryBackend(ChemistryBackend):
 
         # Retention model: T2 escapes easily, TF is retained in salt
         # MACE uses slightly different retention model than surrogate
-        tf_retention = 0.85 + 0.1 * self._rng.random()  # Higher TF retention
-        t2_retention = 0.15 + 0.1 * self._rng.random()  # Lower T2 retention
+        # Use density from material properties if available
+        density = mat_props.get("density_g_cm3", 1.94)
+        density_factor = density / 1.94  # Normalize to FLiBe reference
+
+        # Higher density → more tritium retention (diffusion limited)
+        tf_retention = (0.85 + 0.1 * self._rng.random()) * (0.9 + 0.1 * density_factor)
+        t2_retention = (0.15 + 0.1 * self._rng.random()) * (0.8 + 0.2 * density_factor)
         retention_fraction = (
             distribution["TF"] * tf_retention +
             distribution["T2"] * t2_retention +

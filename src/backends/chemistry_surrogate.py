@@ -41,10 +41,19 @@ class SurrogateChemistryBackend(ChemistryBackend):
         material: str,
         temperature_k: float,
         screening_results: dict | None = None,
+        material_properties: dict | None = None,
     ) -> ChemistryResult:
         """Analyze tritium retention using BeckPhysicsModel.chemistry()."""
         # Default screening data if not provided
         screening_data = screening_results or {"li_density_g_cm3": 0.45}
+
+        # Use lithium density from material properties if available
+        if material_properties:
+            li_density = material_properties.get("lithium_density_g_cm3")
+            if li_density is not None:
+                screening_data = screening_data.copy()
+                screening_data["li_density_g_cm3"] = li_density
+                print(f"[Surrogate] Using Li density from MP: {li_density:.3f} g/cm³")
 
         # Use physics model
         result = self._physics.chemistry(

@@ -13,9 +13,63 @@ The catalog includes key tritium breeding materials from
 from .data_base import (
     DataBackend,
     MaterialRecord,
+    MoltenSaltProperties,
     PhaseDiagramData,
     ExperimentRecord,
 )
+
+
+# Molten salt properties for blanket materials
+MOLTEN_SALT_CATALOG = {
+    "FLiBe": MoltenSaltProperties(
+        name="FLiBe",
+        density_g_cm3=1.94,
+        lithium_density_g_cm3=0.28,
+        reference_temperature_k=800.0,
+        density_temp_coefficient=0.00039,  # ~0.039% per K
+        melting_point_k=732.0,
+        boiling_point_k=1703.0,
+        thermal_conductivity=1.0,
+        viscosity_mpa_s=5.0,
+        be_solubility_limit=0.01,  # ~1% Be solubility
+        lif_fraction=0.67,  # 2LiF:BeF2
+        bef2_fraction=0.33,
+        formation_energy_ev_atom=-3.18,  # From LiF + BeF2
+        data_source="ORNL-MSR-Program + Bessmann-2019",
+    ),
+    "LiF-BeF2": MoltenSaltProperties(
+        name="LiF-BeF2",
+        density_g_cm3=1.94,
+        lithium_density_g_cm3=0.28,
+        reference_temperature_k=800.0,
+        density_temp_coefficient=0.00039,
+        melting_point_k=732.0,
+        boiling_point_k=1703.0,
+        thermal_conductivity=1.0,
+        viscosity_mpa_s=5.0,
+        be_solubility_limit=0.01,
+        lif_fraction=0.67,
+        bef2_fraction=0.33,
+        formation_energy_ev_atom=-3.18,
+        data_source="ORNL-MSR-Program",
+    ),
+    "LiF": MoltenSaltProperties(
+        name="LiF",
+        density_g_cm3=2.64,
+        lithium_density_g_cm3=0.54,
+        reference_temperature_k=800.0,
+        density_temp_coefficient=0.00045,
+        melting_point_k=1121.0,
+        boiling_point_k=1949.0,
+        thermal_conductivity=4.0,
+        viscosity_mpa_s=1.5,
+        be_solubility_limit=0.005,  # Lower Be solubility without BeF2
+        lif_fraction=1.0,
+        bef2_fraction=0.0,
+        formation_energy_ev_atom=-3.19,
+        data_source="CRC Handbook",
+    ),
+}
 
 
 # Curated material catalog for tritium breeding applications
@@ -218,6 +272,7 @@ class SurrogateDataBackend(DataBackend):
         self._materials = MATERIAL_CATALOG
         self._phase_diagrams = PHASE_DIAGRAMS
         self._experiments = EXPERIMENTS
+        self._molten_salts = MOLTEN_SALT_CATALOG
 
     @property
     def name(self) -> str:
@@ -308,3 +363,23 @@ class SurrogateDataBackend(DataBackend):
             matches.append(exp)
 
         return matches
+
+    def get_molten_salt_properties(self, salt_name: str) -> MoltenSaltProperties | None:
+        """Get properties for a molten salt blanket material.
+
+        Args:
+            salt_name: Salt identifier (e.g., 'FLiBe', 'LiF-BeF2')
+
+        Returns:
+            MoltenSaltProperties or None if not found
+        """
+        # Direct lookup
+        if salt_name in self._molten_salts:
+            return self._molten_salts[salt_name]
+
+        # Try case-insensitive match
+        for key, props in self._molten_salts.items():
+            if key.lower() == salt_name.lower():
+                return props
+
+        return None

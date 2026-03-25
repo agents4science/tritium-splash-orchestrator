@@ -53,6 +53,53 @@ class MaterialRecord:
 
 
 @dataclass
+class MoltenSaltProperties:
+    """Properties specific to molten salt blanket materials (FLiBe, etc.)."""
+
+    name: str
+    """Salt name (e.g., 'FLiBe', 'LiF-BeF2')."""
+
+    density_g_cm3: float
+    """Density at reference temperature (g/cm³)."""
+
+    lithium_density_g_cm3: float
+    """Lithium atom density (g/cm³)."""
+
+    reference_temperature_k: float
+    """Reference temperature for density (K)."""
+
+    density_temp_coefficient: float
+    """Density change per K (typically negative)."""
+
+    melting_point_k: float
+    """Melting point (K)."""
+
+    boiling_point_k: float | None
+    """Boiling point (K)."""
+
+    thermal_conductivity: float | None
+    """Thermal conductivity W/(m·K)."""
+
+    viscosity_mpa_s: float | None
+    """Dynamic viscosity at reference temp (mPa·s)."""
+
+    be_solubility_limit: float
+    """Maximum Be solubility (molar fraction)."""
+
+    lif_fraction: float
+    """LiF molar fraction in the salt."""
+
+    bef2_fraction: float
+    """BeF2 molar fraction in the salt."""
+
+    formation_energy_ev_atom: float | None = None
+    """Formation energy from MP (eV/atom)."""
+
+    data_source: str = "unknown"
+    """Data provenance."""
+
+
+@dataclass
 class PhaseDiagramData:
     """Phase diagram information for a material system."""
 
@@ -193,3 +240,15 @@ class DataBackend(ABC):
             True if backend can be used, False otherwise
         """
         pass
+
+    def get_molten_salt_properties(self, salt_name: str) -> MoltenSaltProperties | None:
+        """Get properties for a molten salt blanket material.
+
+        Args:
+            salt_name: Salt identifier (e.g., 'FLiBe', 'LiF-BeF2')
+
+        Returns:
+            MoltenSaltProperties or None if not found
+        """
+        # Default implementation returns None - subclasses can override
+        return None

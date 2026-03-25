@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING
 from .data_base import (
     DataBackend,
     MaterialRecord,
+    MoltenSaltProperties,
     PhaseDiagramData,
     ExperimentRecord,
 )
@@ -351,3 +352,113 @@ class MaterialsProjectBackend(DataBackend):
         # Return empty list - experimental data should come from
         # specialized databases or the surrogate backend
         return []
+
+    def get_molten_salt_properties(self, salt_name: str) -> MoltenSaltProperties | None:
+        """Get properties for a molten salt blanket material from MP.
+
+        Queries LiF and BeF2 from Materials Project and computes
+        FLiBe mixture properties.
+
+        Args:
+            salt_name: Salt identifier (e.g., 'FLiBe', 'LiF-BeF2')
+
+        Returns:
+            MoltenSaltProperties with MP-derived values
+        """
+        if not self.is_available():
+            return None
+
+        # Normalize name
+        name_lower = salt_name.lower().replace("-", "").replace("_", "")
+        is_flibe = name_lower in ["flibe", "lifbef2", "li2bef4"]
+
+        try:
+            mpr = self._get_client()
+
+            with mpr:
+                # Get LiF properties
+                lif_docs = mpr.materials.summary.search(
+                    material_ids=["mp-1138"],  # Most stable LiF
+                    fields=["material_id", "density", "formation_energy_per_atom"],
+                )
+                lif_data = lif_docs[0] if lif_docs else None
+
+                # Get BeF2 properties
+                bef2_docs = mpr.materials.summary.search(
+                    material_ids=["mp-1778"],  # BeF2
+                    fields=["material_id", "density", "formation_energy_per_atom"],
+                )
+                bef2_data = bef2_docs[0] if bef2_docs else None
+
+            if not lif_data or not bef2_data:
+                print("[MP Backend] Could not fetch LiF or BeF2 data")
+                return None
+
+            # Extract values
+            lif_density = lif_data.density if hasattr(lif_data, 'density') else 2.64
+            lif_e_form = lif_data.formation_energy_per_atom if hasattr(lif_data, 'formation_energy_per_atom') else -3.19
+            bef2_density = bef2_data.density if hasattr(bef2_data, 'density') else 1.99
+            bef2_e_form = bef2_data.formation_energy_per_atom if hasattr(bef2_data, 'formation_energy_per_atom') else -2.85
+
+            print(f"[MP Backend] LiF: density={lif_density:.2f} g/cm³, E_form={lif_e_form:.3f} eV/atom")
+            print(f"[MP Backend] BeF2: density={bef2_density:.2f} g/cm³, E_form={bef2_e_form:.3f} eV/atom")
+
+            if is_flibe:
+                # FLiBe is 2LiF:BeF2 (67% LiF, 33% BeF2 by mole)
+                # Compute mixture properties
+                # Weighted average density (approximate for liquid)
+                mixture_density = 0.67 * lif_density + 0.33 * bef2_density
+                # Molten salt is less dense than solid - apply ~25% reduction
+                mixture_density *= 0.75
+
+                # Formation energy of mixture
+                mixture_e_form = 0.67 * lif_e_form + 0.33 * bef2_e_form
+
+                # Li density: LiF has 1 Li per formula unit, MW = 25.94
+                # In 2LiF:BeF2, there are 2 Li atoms per formula unit
+                # Li atomic mass = 6.94 g/mol
+                li_mass_fraction = (2 * 6.94) / (2 * 25.94 + 47.01)  # FLiBe MW
+                lithium_density = mixture_density * li_mass_fraction
+
+                return MoltenSaltProperties(
+                    name="FLiBe",
+                    density_g_cm3=round(mixture_density, 3),
+                    lithium_density_g_cm3=round(lithium_density, 3),
+                    reference_temperature_k=800.0,
+                    density_temp_coefficient=0.00039,
+                    melting_point_k=732.0,
+                    boiling_point_k=1703.0,
+                    thermal_conductivity=1.0,
+                    viscosity_mpa_s=5.0,
+                    be_solubility_limit=0.01,
+                    lif_fraction=0.67,
+                    bef2_fraction=0.33,
+                    formation_energy_ev_atom=round(mixture_e_form, 3),
+                    data_source=f"Materials Project (LiF: mp-1138, BeF2: mp-1778)",
+                )
+            else:
+                # Pure LiF
+                # Li density calculation
+                li_mass_fraction = 6.94 / 25.94  # Li/LiF
+                lithium_density = lif_density * 0.75 * li_mass_fraction  # Liquid density
+
+                return MoltenSaltProperties(
+                    name="LiF",
+                    density_g_cm3=round(lif_density * 0.75, 3),  # Liquid
+                    lithium_density_g_cm3=round(lithium_density, 3),
+                    reference_temperature_k=800.0,
+                    density_temp_coefficient=0.00045,
+                    melting_point_k=1121.0,
+                    boiling_point_k=1949.0,
+                    thermal_conductivity=4.0,
+                    viscosity_mpa_s=1.5,
+                    be_solubility_limit=0.005,
+                    lif_fraction=1.0,
+                    bef2_fraction=0.0,
+                    formation_energy_ev_atom=round(lif_e_form, 3),
+                    data_source=f"Materials Project (mp-1138)",
+                )
+
+        except Exception as e:
+            print(f"[MP Backend] Molten salt query error: {e}")
+            return None
