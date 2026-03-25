@@ -42,11 +42,12 @@ Contracts make integration failures visible at PR time, not production time.
 
 A working orchestration system built on [Academy](https://github.com/agents4science/academy), demonstrating:
 
-- **Multi-agent coordination** ([`src/agents/orchestrator.py`](src/agents/orchestrator.py)): Orchestrator dispatches to domain services ([`data.py`](src/agents/data.py), [`neutronics.py`](src/agents/neutronics.py), [`chemistry.py`](src/agents/chemistry.py))
+- **Multi-agent coordination** ([`src/agents/orchestrator.py`](src/agents/orchestrator.py)): Orchestrator dispatches to domain services ([`data.py`](src/agents/data.py), [`neutronics.py`](src/agents/neutronics.py), [`chemistry.py`](src/agents/chemistry.py), [`quantum.py`](src/agents/quantum.py))
 - **LLM-powered intelligence** ([`src/agents/director.py`](src/agents/director.py)): Planning, adaptive control, and autonomous optimization
 - **Campaign management** ([`src/campaign.py`](src/campaign.py)): Iterative experiments with state persistence
+- **Configurable backends** ([`src/backends/`](src/backends/)): Pluggable physics engines—use fast surrogates for development or real simulation codes (OpenMC, MACE, PySCF, Materials Project) for production
 
-The reference implementation uses dummy physics models—real WG services would implement actual simulations.
+The reference implementation includes both surrogate physics models (fast, deterministic) and interfaces to production simulation codes for HPC deployment.
 
 ## Vision
 
@@ -70,11 +71,26 @@ The patterns explored here—schema-driven composition, explicit provenance, LLM
 │   ├── agents/                      # Academy agent implementations
 │   │   ├── orchestrator.py          # Workflow orchestration hub
 │   │   ├── director.py              # LLM-powered intelligent controller
-│   │   ├── data.py                  # Data WG service (dummy)
-│   │   ├── neutronics.py            # Neutronics WG service (dummy)
-│   │   └── chemistry.py             # Chemistry WG service (dummy)
+│   │   ├── data.py                  # Data WG service
+│   │   ├── neutronics.py            # Neutronics WG service
+│   │   ├── chemistry.py             # Chemistry WG service
+│   │   └── quantum.py               # Quantum WG service
+│   ├── backends/                    # Pluggable physics backends
+│   │   ├── base.py                  # Neutronics backend interface
+│   │   ├── surrogate_backend.py     # BeckPhysicsModel wrapper
+│   │   ├── openmc_backend.py        # OpenMC Monte Carlo
+│   │   ├── chemistry_base.py        # Chemistry backend interface
+│   │   ├── chemistry_surrogate.py   # Chemistry surrogate
+│   │   ├── chemistry_mace.py        # MACE neural network potential
+│   │   ├── quantum_base.py          # Quantum backend interface
+│   │   ├── quantum_surrogate.py     # Quantum surrogate
+│   │   ├── quantum_pyscf.py         # PySCF CCSD(T)
+│   │   ├── data_base.py             # Data backend interface
+│   │   ├── data_surrogate.py        # In-memory material catalog
+│   │   └── data_mp.py               # Materials Project API
 │   ├── workflows/                   # Workflow execution
 │   │   └── runner.py                # Agent launcher and campaign runner
+│   ├── physics_model.py             # BeckPhysicsModel (surrogate physics)
 │   ├── prompts.py                   # LLM system prompts
 │   ├── campaign.py                  # Campaign state persistence
 │   ├── telemetry.py                 # OpenTelemetry instrumentation (optional)
@@ -168,6 +184,103 @@ python -m src.main --beck --max-cycles 5
 
 # With custom parameters
 python -m src.main --beck --max-cycles 10 --param temperature_k=950
+```
+
+## Configurable Physics Backends
+
+Splash uses a pluggable backend architecture that allows the same workflow code to run with either **surrogate physics** (fast, for development) or **real simulation codes** (accurate, for production/HPC).
+
+### Available Backends
+
+| Agent | Surrogate (Default) | Production Backend | Environment Variable |
+|-------|--------------------|--------------------|---------------------|
+| **Neutronics** | BeckPhysicsModel | OpenMC (Monte Carlo) | `SPLASH_NEUTRONICS_BACKEND` |
+| **Chemistry** | BeckPhysicsModel | MACE (Neural Network Potential) | `SPLASH_CHEMISTRY_BACKEND` |
+| **Quantum** | BeckPhysicsModel | PySCF (CCSD(T)) | `SPLASH_QUANTUM_BACKEND` |
+| **Data** | In-memory catalog | Materials Project API | `SPLASH_DATA_BACKEND` |
+
+### Local Development (Default)
+
+By default, all agents use fast surrogate backends with the BeckPhysicsModel:
+
+```bash
+# Uses surrogate backends (instant, deterministic)
+python -m src.main --beck --max-cycles 5
+```
+
+### HPC/Production Mode
+
+For production runs on HPC systems like Polaris at Argonne, enable real simulation codes:
+
+```bash
+# Configure all backends for production
+export SPLASH_NEUTRONICS_BACKEND=openmc
+export SPLASH_CHEMISTRY_BACKEND=mace
+export SPLASH_QUANTUM_BACKEND=pyscf
+export SPLASH_DATA_BACKEND=mp
+
+# Additional configuration
+export OPENMC_CROSS_SECTIONS=/path/to/cross_sections.xml
+export MACE_MODEL_PATH=/path/to/mace_model.pt
+export MP_API_KEY=your_materials_project_api_key
+
+# Run with real physics
+python -m src.main --beck --max-cycles 5
+```
+
+### Installing Backend Dependencies
+
+Each backend has optional dependencies:
+
+```bash
+# Neutronics (OpenMC Monte Carlo)
+pip install .[openmc]
+
+# Chemistry (MACE neural network potential)
+pip install .[chemistry]
+
+# Quantum (PySCF coupled-cluster)
+pip install .[quantum]
+
+# Data (Materials Project API)
+pip install .[data]
+
+# All production backends
+pip install .[openmc,chemistry,quantum,data]
+```
+
+### Backend Details
+
+**Neutronics (OpenMC)**
+- Real Monte Carlo neutron transport simulation
+- Computes TBR from (n,Xt) tritium production tallies
+- Requires nuclear cross-section data (~5 GB download)
+- Runs in ThreadPoolExecutor for async compatibility
+
+**Chemistry (MACE)**
+- Multi-Atomic Cluster Expansion neural network potential
+- Arrhenius kinetics for Be + TF → T2 + BeF2 reaction
+- Boltzmann equilibrium for tritium species distribution
+- Falls back to reference DFT values if model not available
+
+**Quantum (PySCF)**
+- CCSD(T) "gold standard" quantum chemistry
+- Computes correlation energy corrections to DFT binding energies
+- More accurate than current NISQ quantum computers for these system sizes
+- Provides corrections that weaken T-F bonds → favors T2 production
+
+**Data (Materials Project)**
+- Access to ~150,000 computed material properties
+- Phase diagram data from DFT thermodynamics
+- Requires free API key from materialsproject.org
+
+### Automatic Fallback
+
+If a production backend is requested but not available (missing dependencies or configuration), Splash automatically falls back to the surrogate with a warning:
+
+```
+[Backend] WARNING: OpenMC not available, falling back to surrogate
+[Backend] Using surrogate neutronics backend
 ```
 
 ### Viewing Campaign Reports
