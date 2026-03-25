@@ -31,4 +31,5 @@ campaigns/
 
 # Temporary files
 *.png
+!reports/*.png
 *.tar
