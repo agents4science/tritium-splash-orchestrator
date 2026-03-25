@@ -575,15 +575,52 @@ python -m src.main --beck --max-cycles 5
 [MACE] Formation energy correction: 0.002 eV
 ```
 
-### 10.5 Conclusions
+### 10.5 GPT-4 + Materials Project Full Run
+
+A complete 4-cycle optimization with **GPT-4** LLM and **real Materials Project data**:
+
+```
+Campaign: 26525128
+Status: CONVERGED
+Data source: Materials Project (LiF: mp-1138, BeF2: mp-1778)
+LLM: GPT-4
+```
+
+**Parameter Evolution (GPT-4 optimization):**
+
+| Cycle | Li-6 | Temp | Be | TBR | Heat | T2 Yield |
+|-------|------|------|-----|-----|------|----------|
+| 1 | 30% | 850K | 0.50% | 1.136 | 71.3% | 93.1% |
+| 2 | 30% | 850K | 0.50% | 1.136 | 71.3% | 93.1% |
+| 3 | 35% | 875K | 0.75% | 1.161 | 70.6% | 93.1% |
+| 4 | **36%** | **875K** | **0.85%** | **1.168** | **72.4%** | **93.1%** |
+
+**GPT-4's Optimization Strategy:**
+- Increased Li-6 enrichment from 30% to 36% to boost TBR
+- Raised temperature from 850K to 875K for better kinetics
+- Increased Be from 0.50% to 0.85% (still below 1% solubility limit)
+- Maintained blanket thickness at 50cm
+
+**Convergence Reason (from GPT-4):**
+> "The optimization reached all objectives. The TBR is above 1.0 (1.1677), which fulfills the hard constraint. The weighted multi-objective score has improved and is currently 0.8009. The T2 yield is well above the threshold of 0.85 (0.931)."
+
+**Key Observations:**
+1. Real MP data (density=2.022 g/cm³) flows through entire workflow
+2. Formation energy correction of 0.002 eV applied in MACE
+3. GPT-4 correctly identifies trade-offs and respects constraints
+4. Convergence achieved in 4 cycles (below max 5)
+
+### 10.6 Conclusions
 
 1. **MP data validates literature values** - The surrogate ORNL data is close to MP computed values
 2. **Small but measurable differences** - 4% density difference, 0.002 eV formation energy correction
 3. **Both achieve tritium self-sufficiency** - TBR > 1.0 with either data source
 4. **MP enables systematic exploration** - Can query any Li-containing material in MP's 150k+ database
+5. **GPT-4 + MP is production-ready** - Full optimization converges with real computed data
 
 ---
 
 *Report updated: March 2026*
 *Campaign IDs: 62e4cfc9 (Mock), 1f30945f (GPT-4o-mini), 7c3cfc61 (GPT-4)*
-*MP Data Comparison: Using API key with mp-1138 (LiF) and mp-1778 (BeF2)*
+*GPT-4 + MP Campaign: 26525128 (converged, 4 cycles)*
+*MP Data: LiF (mp-1138), BeF2 (mp-1778)*
