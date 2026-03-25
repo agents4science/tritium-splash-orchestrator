@@ -168,10 +168,11 @@ def create_llm(model: str = None, verbose: bool = True) -> LLMProvider:
     argonne_key = _get_argonne_api_key()
 
     if openai_key:
+        openai_model = model or os.getenv("OPENAI_MODEL", "gpt-4o-mini")
         if verbose:
-            print("Using OpenAI provider")
+            print(f"Using OpenAI provider with model {openai_model}")
         return OpenAICompatibleLLM(
-            model=model or "gpt-4o-mini",
+            model=openai_model,
             base_url="https://api.openai.com/v1",
             api_key=openai_key,
         )

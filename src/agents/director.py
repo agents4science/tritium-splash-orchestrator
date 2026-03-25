@@ -139,17 +139,34 @@ class DirectorAgent(Agent):
         return response
 
     def _parse_json_response(self, response: str) -> dict:
-        """Parse JSON from LLM response, handling markdown code blocks."""
-        # Strip markdown code blocks if present
-        text = response.strip()
-        if text.startswith("```json"):
-            text = text[7:]
-        elif text.startswith("```"):
-            text = text[3:]
-        if text.endswith("```"):
-            text = text[:-3]
+        """Parse JSON from LLM response, handling markdown code blocks and surrounding text."""
+        import re
 
-        return json.loads(text.strip())
+        text = response.strip()
+
+        # Try to find JSON in markdown code block first
+        code_block_match = re.search(r'```(?:json)?\s*(\{.*?\})\s*```', text, re.DOTALL)
+        if code_block_match:
+            return json.loads(code_block_match.group(1))
+
+        # Try to find standalone JSON object
+        json_match = re.search(r'\{[^{}]*"decision"[^{}]*\}', text, re.DOTALL)
+        if json_match:
+            # Found a simple JSON, but we need the full nested structure
+            # Find the opening brace and match to closing
+            start = text.find('{')
+            if start != -1:
+                depth = 0
+                for i, char in enumerate(text[start:], start):
+                    if char == '{':
+                        depth += 1
+                    elif char == '}':
+                        depth -= 1
+                        if depth == 0:
+                            return json.loads(text[start:i+1])
+
+        # Fallback: try to parse the whole thing
+        return json.loads(text)
 
     @action
     async def configure(self, verbose: bool = True, log_llm: bool = True) -> dict:
