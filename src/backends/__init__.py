@@ -1,4 +1,4 @@
-"""Configurable backends for neutronics, chemistry, and quantum calculations.
+"""Configurable backends for neutronics, chemistry, quantum, and data.
 
 This module provides pluggable backend systems for physics calculations,
 allowing the same workflow code to run with either surrogate physics (fast,
@@ -16,8 +16,15 @@ Quantum Backends:
     - surrogate: BeckPhysicsModel (default, instant)
     - pyscf: PySCF CCSD(T) for accurate energy corrections
 
+Data Backends:
+    - surrogate: In-memory catalog (default, instant)
+    - mp: Materials Project API for real material data
+
 Usage:
-    from src.backends import get_backend, get_chemistry_backend, get_quantum_backend
+    from src.backends import (
+        get_backend, get_chemistry_backend,
+        get_quantum_backend, get_data_backend
+    )
 
     # Neutronics (uses SPLASH_NEUTRONICS_BACKEND env var)
     neutronics = get_backend()
@@ -28,12 +35,17 @@ Usage:
     # Quantum (uses SPLASH_QUANTUM_BACKEND env var)
     quantum = get_quantum_backend()
 
+    # Data (uses SPLASH_DATA_BACKEND env var)
+    data = get_data_backend()
+
 Environment Variables:
     SPLASH_NEUTRONICS_BACKEND: "surrogate" (default) or "openmc"
     SPLASH_CHEMISTRY_BACKEND: "surrogate" (default) or "mace"
     SPLASH_QUANTUM_BACKEND: "surrogate" (default) or "pyscf"
+    SPLASH_DATA_BACKEND: "surrogate" (default) or "mp"
     OPENMC_CROSS_SECTIONS: Path to OpenMC nuclear data
     MACE_MODEL_PATH: Path to MACE model checkpoint
+    MP_API_KEY: Materials Project API key
 
 Example (local development):
     python -m src.main --beck --max-cycles 5
@@ -42,6 +54,7 @@ Example (Polaris HPC):
     export SPLASH_NEUTRONICS_BACKEND=openmc
     export SPLASH_CHEMISTRY_BACKEND=mace
     export SPLASH_QUANTUM_BACKEND=pyscf
+    export SPLASH_DATA_BACKEND=mp
     python -m src.main --beck --max-cycles 5
 """
 
@@ -59,6 +72,10 @@ from .chemistry_surrogate import SurrogateChemistryBackend
 # Quantum backends
 from .quantum_base import QuantumBackend, QuantumResult, ClusterResult
 from .quantum_surrogate import SurrogateQuantumBackend
+
+# Data backends
+from .data_base import DataBackend, MaterialRecord, PhaseDiagramData, ExperimentRecord
+from .data_surrogate import SurrogateDataBackend
 
 __all__ = [
     # Neutronics
@@ -87,6 +104,16 @@ __all__ = [
     "configure_quantum_backend",
     "is_pyscf_available",
     "reset_quantum_backend",
+    # Data
+    "DataBackend",
+    "MaterialRecord",
+    "PhaseDiagramData",
+    "ExperimentRecord",
+    "SurrogateDataBackend",
+    "get_data_backend",
+    "configure_data_backend",
+    "is_mp_available",
+    "reset_data_backend",
 ]
 
 # =============================================================================
@@ -315,3 +342,79 @@ def reset_quantum_backend() -> None:
     global _quantum_backend_instance, _configured_quantum_backend
     _quantum_backend_instance = None
     _configured_quantum_backend = None
+
+
+# =============================================================================
+# Data Backend Management
+# =============================================================================
+
+_configured_data_backend: str | None = None
+_data_backend_instance: DataBackend | None = None
+
+
+def is_mp_available() -> bool:
+    """Check if Materials Project API is available."""
+    try:
+        from mp_api.client import MPRester
+        return True
+    except ImportError:
+        return False
+
+
+def configure_data_backend(
+    backend: Literal["surrogate", "mp", "auto"] = "auto",
+    **kwargs,
+) -> str:
+    """Configure which data backend to use."""
+    global _configured_data_backend, _data_backend_instance
+
+    if backend == "auto":
+        backend = "mp" if is_mp_available() else "surrogate"
+
+    _configured_data_backend = backend
+    _data_backend_instance = None
+    return backend
+
+
+def get_data_backend(backend: str | None = None) -> DataBackend:
+    """Get or create the configured data backend instance.
+
+    Backend selection priority:
+    1. Explicit `backend` argument
+    2. Value set by configure_data_backend()
+    3. SPLASH_DATA_BACKEND environment variable
+    4. Default: "surrogate"
+    """
+    global _data_backend_instance
+
+    backend_name = (
+        backend
+        or _configured_data_backend
+        or os.environ.get("SPLASH_DATA_BACKEND", "surrogate").lower()
+    )
+
+    if _data_backend_instance is not None and _data_backend_instance.name == backend_name:
+        return _data_backend_instance
+
+    if backend_name == "mp":
+        try:
+            from .data_mp import MaterialsProjectBackend
+            _data_backend_instance = MaterialsProjectBackend()
+            if not _data_backend_instance.is_available():
+                print("[Backend] WARNING: Materials Project not available, falling back to surrogate")
+                _data_backend_instance = SurrogateDataBackend()
+        except ImportError:
+            print("[Backend] WARNING: mp-api not found, falling back to surrogate")
+            _data_backend_instance = SurrogateDataBackend()
+    else:
+        _data_backend_instance = SurrogateDataBackend()
+
+    print(f"[Backend] Using {_data_backend_instance.name} data backend")
+    return _data_backend_instance
+
+
+def reset_data_backend() -> None:
+    """Reset data backend instance."""
+    global _data_backend_instance, _configured_data_backend
+    _data_backend_instance = None
+    _configured_data_backend = None

@@ -1,64 +1,39 @@
-"""Data Working Group agent for material catalogs and experimental data."""
+"""Data Working Group agent for material catalogs and experimental data.
+
+This agent provides data services using a configurable backend:
+- Surrogate: In-memory catalog for fast development/testing (default)
+- Materials Project: Real material database via mp-api (for production)
+
+Backend selection via environment variable:
+    SPLASH_DATA_BACKEND=surrogate|mp
+
+For Materials Project backend:
+    MP_API_KEY=your_api_key_here
+"""
 
 import asyncio
 
 from academy.agent import Agent, action
 
-
-# Dummy material catalog (in reality, would query ORNL databases)
-MATERIAL_CATALOG = {
-    "Li4SiO4": {
-        "name": "Lithium Orthosilicate",
-        "formula": "Li4SiO4",
-        "lithium_density": 0.51,  # g/cm³
-        "melting_point_k": 1528,
-        "thermal_conductivity": 2.5,  # W/m·K
-        "li6_natural_abundance": 0.075,
-        "data_source": "Bessmann-ORNL-2019",
-    },
-    "Li2TiO3": {
-        "name": "Lithium Metatitanate",
-        "formula": "Li2TiO3",
-        "lithium_density": 0.43,
-        "melting_point_k": 1808,
-        "thermal_conductivity": 3.0,
-        "li6_natural_abundance": 0.075,
-        "data_source": "Bessmann-ORNL-2019",
-    },
-    "Li2O": {
-        "name": "Lithium Oxide",
-        "formula": "Li2O",
-        "lithium_density": 0.94,
-        "melting_point_k": 1711,
-        "thermal_conductivity": 4.0,
-        "li6_natural_abundance": 0.075,
-        "data_source": "Bessmann-ORNL-2019",
-    },
-    "FLiBe": {
-        "name": "Lithium Fluoride - Beryllium Fluoride",
-        "formula": "Li2BeF4",
-        "lithium_density": 0.28,
-        "melting_point_k": 732,
-        "thermal_conductivity": 1.0,
-        "li6_natural_abundance": 0.075,
-        "phase": "molten salt",
-        "data_source": "Bessmann-ORNL-2019",
-    },
-}
+from ..backends import get_data_backend
 
 
 class DataAgent(Agent):
     """Data service agent providing material catalogs and experimental data.
 
-    This agent simulates the Data WG's services for querying historical
-    experimental data and material property catalogs compiled from 70 years
-    of molten salt and breeder material research.
+    Uses a configurable backend (surrogate or Materials Project) for queries.
+    The backend is selected via SPLASH_DATA_BACKEND environment variable.
+
+    Provides access to:
+    - Material property catalogs (density, thermal conductivity, etc.)
+    - Phase diagram data for material systems
+    - Historical experimental data from 70 years of breeder research
     """
 
     def __init__(self):
         super().__init__()
-        self._version = "1.0.0"
-        self._catalog = MATERIAL_CATALOG
+        self._version = "2.0.0"
+        self._backend = get_data_backend()
 
     @action
     async def health(self) -> dict:
@@ -67,7 +42,7 @@ class DataAgent(Agent):
             "status": "healthy",
             "version": self._version,
             "service": "data",
-            "catalog_size": len(self._catalog),
+            "backend": self._backend.name,
         }
 
     @action
@@ -82,31 +57,35 @@ class DataAgent(Agent):
                 - min_lithium_density: Minimum lithium density (g/cm³)
                 - max_melting_point_k: Maximum melting point (K)
                 - phase: "solid" or "molten salt"
+                - elements: Required elements (e.g., ["Li", "O"])
 
         Returns:
             List of matching materials with their properties
         """
         print(f"[Data] Querying materials with constraints: {constraints}")
+        print(f"[Data] Backend: {self._backend.name}")
 
-        await asyncio.sleep(0.2)
+        # Simulate query time for surrogate
+        if self._backend.name == "surrogate":
+            await asyncio.sleep(0.2)
 
-        constraints = constraints or {}
+        # Use backend for query
+        records = self._backend.query_materials(constraints)
+
+        # Convert records to dict format
         matches = []
-
-        for material_id, props in self._catalog.items():
-            # Apply filters
-            if "min_lithium_density" in constraints:
-                if props["lithium_density"] < constraints["min_lithium_density"]:
-                    continue
-            if "max_melting_point_k" in constraints:
-                if props["melting_point_k"] > constraints["max_melting_point_k"]:
-                    continue
-            if "phase" in constraints:
-                mat_phase = props.get("phase", "solid")
-                if mat_phase != constraints["phase"]:
-                    continue
-
-            matches.append({"id": material_id, **props})
+        for record in records:
+            matches.append({
+                "id": record.material_id,
+                "name": record.name,
+                "formula": record.formula,
+                "lithium_density": record.lithium_density,
+                "melting_point_k": record.melting_point_k,
+                "thermal_conductivity": record.thermal_conductivity,
+                "li6_natural_abundance": record.li6_natural_abundance,
+                "phase": record.phase,
+                "data_source": record.data_source,
+            })
 
         print(f"[Data] Found {len(matches)} matching materials")
 
@@ -116,6 +95,9 @@ class DataAgent(Agent):
             "outputs": {
                 "materials": matches,
                 "count": len(matches),
+            },
+            "metrics": {
+                "backend": self._backend.name,
             },
         }
 
@@ -127,30 +109,44 @@ class DataAgent(Agent):
         """Get detailed properties for a specific material.
 
         Args:
-            material_id: Material identifier (e.g., "Li4SiO4")
+            material_id: Material identifier (e.g., "Li4SiO4" or "mp-1234")
 
         Returns:
             Full property record from the catalog
         """
         print(f"[Data] Looking up properties for {material_id}")
+        print(f"[Data] Backend: {self._backend.name}")
 
-        await asyncio.sleep(0.1)
+        if self._backend.name == "surrogate":
+            await asyncio.sleep(0.1)
 
-        if material_id not in self._catalog:
+        # Use backend for lookup
+        record = self._backend.get_material(material_id)
+
+        if record is None:
             return {
                 "status": "error",
                 "error": f"Material '{material_id}' not found in catalog",
             }
 
-        props = self._catalog[material_id]
-
         return {
             "status": "completed",
-            "material_id": material_id,
-            "outputs": props,
+            "material_id": record.material_id,
+            "outputs": {
+                "name": record.name,
+                "formula": record.formula,
+                "lithium_density": record.lithium_density,
+                "melting_point_k": record.melting_point_k,
+                "thermal_conductivity": record.thermal_conductivity,
+                "density": record.density,
+                "li6_natural_abundance": record.li6_natural_abundance,
+                "phase": record.phase,
+                "additional_properties": record.additional_properties,
+            },
             "provenance": {
-                "source": props.get("data_source", "unknown"),
+                "source": record.data_source,
                 "catalog_version": self._version,
+                "backend": self._backend.name,
             },
         }
 
@@ -162,43 +158,21 @@ class DataAgent(Agent):
         """Get phase diagram data for a material system.
 
         Args:
-            system: Material system (e.g., "Li2O-SiO2" or "LiF-BeF2")
+            system: Material system (e.g., "Li2O-SiO2" or "LiF-BeF2" or "Li-F-Be")
 
         Returns:
             Phase diagram data including phase boundaries and invariant points
         """
         print(f"[Data] Retrieving phase diagram for {system}")
+        print(f"[Data] Backend: {self._backend.name}")
 
-        await asyncio.sleep(0.3)
+        if self._backend.name == "surrogate":
+            await asyncio.sleep(0.3)
 
-        # Dummy phase diagram data
-        if "Li2O" in system and "SiO2" in system:
-            return {
-                "status": "completed",
-                "system": system,
-                "outputs": {
-                    "phases": ["Li2O", "Li4SiO4", "Li2SiO3", "SiO2"],
-                    "eutectic_points": [
-                        {"composition": "Li4SiO4", "temperature_k": 1528},
-                    ],
-                    "liquidus_data": "available",
-                },
-                "provenance": {"source": "Bessmann-ORNL-2019"},
-            }
-        elif "LiF" in system or "BeF2" in system:
-            return {
-                "status": "completed",
-                "system": system,
-                "outputs": {
-                    "phases": ["LiF", "BeF2", "Li2BeF4"],
-                    "eutectic_points": [
-                        {"composition": "Li2BeF4", "temperature_k": 732},
-                    ],
-                    "liquidus_data": "available",
-                },
-                "provenance": {"source": "Bessmann-ORNL-2019"},
-            }
-        else:
+        # Use backend for phase diagram
+        diagram = self._backend.get_phase_diagram(system)
+
+        if diagram is None:
             return {
                 "status": "completed",
                 "system": system,
@@ -207,6 +181,21 @@ class DataAgent(Agent):
                     "message": "Phase diagram not available for this system",
                 },
             }
+
+        return {
+            "status": "completed",
+            "system": diagram.system,
+            "outputs": {
+                "components": diagram.components,
+                "phases": diagram.phases,
+                "eutectic_points": diagram.eutectic_points,
+                "liquidus_data": "available" if diagram.liquidus_available else "not available",
+            },
+            "provenance": {
+                "source": diagram.data_source,
+                "backend": self._backend.name,
+            },
+        }
 
     @action
     async def search_experiments(
@@ -220,50 +209,33 @@ class DataAgent(Agent):
                 - material: Material formula
                 - property: Property measured (e.g., "tritium_retention")
                 - year_min: Minimum publication year
+                - year_max: Maximum publication year
 
         Returns:
             List of matching experimental records
         """
         print(f"[Data] Searching experiments with criteria: {criteria}")
+        print(f"[Data] Backend: {self._backend.name}")
 
-        await asyncio.sleep(0.2)
+        if self._backend.name == "surrogate":
+            await asyncio.sleep(0.2)
 
-        # Dummy experimental data
-        experiments = [
-            {
-                "id": "EXP-1987-001",
-                "material": "Li4SiO4",
-                "property": "tritium_retention",
-                "value": 0.12,
-                "temperature_k": 773,
-                "reference": "Tanaka et al., J. Nucl. Mater. 1987",
-            },
-            {
-                "id": "EXP-1995-042",
-                "material": "Li2TiO3",
-                "property": "tritium_retention",
-                "value": 0.18,
-                "temperature_k": 773,
-                "reference": "Penzhorn et al., Fusion Eng. Des. 1995",
-            },
-            {
-                "id": "EXP-2001-015",
-                "material": "Li4SiO4",
-                "property": "thermal_conductivity",
-                "value": 2.5,
-                "temperature_k": 800,
-                "reference": "Zhu et al., J. Nucl. Mater. 2001",
-            },
-        ]
+        # Use backend for search
+        records = self._backend.search_experiments(criteria)
 
-        # Filter by criteria
+        # Convert records to dict format
         matches = []
-        for exp in experiments:
-            if "material" in criteria and exp["material"] != criteria["material"]:
-                continue
-            if "property" in criteria and exp["property"] != criteria["property"]:
-                continue
-            matches.append(exp)
+        for record in records:
+            matches.append({
+                "id": record.experiment_id,
+                "material": record.material,
+                "property": record.property_measured,
+                "value": record.value,
+                "unit": record.unit,
+                "temperature_k": record.temperature_k,
+                "reference": record.reference,
+                "year": record.year,
+            })
 
         print(f"[Data] Found {len(matches)} matching experiments")
 
@@ -273,5 +245,8 @@ class DataAgent(Agent):
             "outputs": {
                 "experiments": matches,
                 "count": len(matches),
+            },
+            "metrics": {
+                "backend": self._backend.name,
             },
         }
