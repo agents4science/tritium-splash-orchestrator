@@ -1,14 +1,17 @@
 """Quantum Computing Working Group agent for high-accuracy energy corrections.
 
-This agent provides quantum computing services using the BeckPhysicsModel
-for consistent, physically-motivated results that enable meaningful
-optimization in the Beck cyclic workflow.
+This agent provides quantum computing services using a configurable backend:
+- Surrogate: BeckPhysicsModel for fast development/testing (default)
+- PySCF: CCSD(T) for accurate quantum chemistry (for HPC/production)
 
-The dummy physics includes:
-- Systematic DFT errors in T-F bond energies
-- Quantum corrections that reduce these errors
-- Proper conditioning on DFT accuracy thresholds
-- Energy corrections that affect downstream chemistry
+Backend selection via environment variable:
+    SPLASH_QUANTUM_BACKEND=surrogate|pyscf
+
+The quantum corrections:
+- Are conditional on DFT accuracy being below threshold
+- Systematically correct T-F bond energies (DFT underestimates correlation)
+- Make TF less stable, shifting equilibrium toward T2 production
+- Flow into downstream additive calculations
 """
 
 import asyncio
@@ -17,14 +20,14 @@ import math
 
 from academy.agent import Agent, action
 
-from ..physics_model import get_physics_model
+from ..backends import get_quantum_backend
 
 
 class QuantumAgent(Agent):
     """Quantum computing service agent for high-accuracy energy calculations.
 
-    Uses BeckPhysicsModel for consistent dummy physics that allows
-    the optimization workflow to demonstrate real convergence behavior.
+    Uses a configurable backend (surrogate or PySCF) for calculations.
+    The backend is selected via SPLASH_QUANTUM_BACKEND environment variable.
 
     The quantum corrections:
     - Are conditional on DFT accuracy being below threshold
@@ -35,10 +38,9 @@ class QuantumAgent(Agent):
 
     def __init__(self):
         super().__init__()
-        self._version = "1.0.0"
+        self._version = "2.0.0"
         self._active_jobs: dict[str, dict] = {}
-        self._backend = "simulator"  # or "ibm_quantum", "ionq"
-        self._physics = get_physics_model()
+        self._backend = get_quantum_backend()
 
     @action
     async def health(self) -> dict:
@@ -47,7 +49,7 @@ class QuantumAgent(Agent):
             "status": "healthy",
             "version": self._version,
             "service": "quantum",
-            "backend": self._backend,
+            "backend": self._backend.name,
             "active_jobs": len(self._active_jobs),
         }
 
@@ -76,37 +78,18 @@ class QuantumAgent(Agent):
         """
         print(f"[Quantum] Selecting {max_clusters} clusters from {material}")
         print(f"[Quantum] Selection criteria: {selection_criteria}")
+        print(f"[Quantum] Backend: {self._backend.name}")
 
-        await asyncio.sleep(0.3)
+        # Simulate selection time for surrogate
+        if self._backend.name == "surrogate":
+            await asyncio.sleep(0.3)
 
-        # Use physics model for consistent cluster generation
-        clusters = []
-        for i in range(min(max_clusters, 5)):
-            cluster_id = str(uuid.uuid4())[:8]
-
-            # Consistent cluster properties based on physics model
-            base_atoms = 12
-            atoms = base_atoms + int(self._physics._random() * 8)
-            electrons = atoms * 6  # ~6 electrons per atom on average
-
-            # DFT energy with systematic error
-            dft_energy = -150.0 + (self._physics._random() - 0.5) * 10
-
-            # Selection score based on energy variance
-            if selection_criteria == "energy_variance":
-                # Higher variance = higher score
-                selection_score = 0.7 + self._physics._random() * 0.3
-            else:
-                selection_score = 0.5 + self._physics._random() * 0.5
-
-            clusters.append({
-                "cluster_id": cluster_id,
-                "atoms": atoms,
-                "electrons": electrons,
-                "dft_energy_hartree": round(dft_energy, 4),
-                "selection_score": round(selection_score, 4),
-                "contains_tf_bond": True,  # Relevant for quantum corrections
-            })
+        # Use backend for cluster selection
+        clusters = self._backend.select_clusters(
+            material=material,
+            max_clusters=max_clusters,
+            selection_criteria=selection_criteria,
+        )
 
         return {
             "status": "completed",
@@ -115,11 +98,12 @@ class QuantumAgent(Agent):
                 "clusters": clusters,
                 "cluster_count": len(clusters),
                 "skipped": False,
-                "total_qubits_estimate": sum(c["electrons"] * 2 for c in clusters),
+                "total_qubits_estimate": sum(c.get("electrons", 50) * 2 for c in clusters),
             },
             "metrics": {
                 "selection_time_ms": 300,
                 "criteria": selection_criteria,
+                "backend": self._backend.name,
             },
         }
 
@@ -138,6 +122,10 @@ class QuantumAgent(Agent):
         ground state energies by optimizing a parameterized
         quantum circuit (ansatz).
 
+        For PySCF backend, this runs CCSD(T) which provides
+        equivalent correlation energy at higher accuracy than
+        current NISQ quantum computers.
+
         Args:
             cluster: Cluster specification from select_clusters
             ansatz: VQE ansatz type (UCCSD, ADAPT-VQE, hardware-efficient)
@@ -150,46 +138,41 @@ class QuantumAgent(Agent):
         """
         cluster_id = cluster.get("cluster_id", "unknown")
         print(f"[Quantum] Running VQE for cluster {cluster_id}")
-        print(f"[Quantum] Ansatz: {ansatz}, Optimizer: {optimizer}")
+        print(f"[Quantum] Backend: {self._backend.name}")
 
-        # Simulate VQE execution time (scaled by cluster size)
-        electrons = cluster.get("electrons", 50)
-        sim_time = 0.5 + (electrons / 100) * 1.5
-        await asyncio.sleep(sim_time)
+        # Map VQE ansatz to classical method for PySCF
+        method = "CCSD(T)" if ansatz in ["UCCSD", "ADAPT-VQE"] else "CCSD"
 
-        dft_energy = cluster.get("dft_energy_hartree", -150.0)
+        # Simulate execution time for surrogate
+        if self._backend.name == "surrogate":
+            electrons = cluster.get("electrons", 50)
+            sim_time = 0.5 + (electrons / 100) * 1.5
+            await asyncio.sleep(sim_time)
 
-        # Use physics model for consistent corrections
-        # Quantum gives lower (better) energy due to correlation
-        c = self._physics.constants
-        correction_hartree = -c.quantum_correlation_factor * (1 + 0.2 * self._physics._random())
-
-        vqe_energy = dft_energy + correction_hartree
-
-        # Convergence quality - mostly converges
-        converged = self._physics._random() > 0.15
-        final_iteration = int(50 + self._physics._random() * (max_iterations - 50))
+        # Run calculation using backend
+        result = self._backend.run_single_cluster(cluster, method=method)
 
         return {
             "status": "completed",
-            "cluster_id": cluster_id,
+            "cluster_id": result.cluster_id,
             "outputs": {
-                "vqe_energy_hartree": round(vqe_energy, 6),
-                "energy_correction_hartree": round(correction_hartree, 6),
-                "energy_correction_kcal_mol": round(correction_hartree * 627.5, 4),
-                "converged": converged,
-                "final_iteration": final_iteration if converged else max_iterations,
+                "vqe_energy_hartree": result.energy_hartree,
+                "energy_correction_hartree": result.energy_correction_hartree,
+                "energy_correction_kcal_mol": round(result.energy_correction_hartree * 627.5, 4),
+                "converged": result.converged,
+                "final_iteration": result.iterations,
             },
             "metrics": {
                 "ansatz": ansatz,
+                "method": result.method,
                 "optimizer": optimizer,
                 "shots": shots,
-                "circuit_depth": int(100 + self._physics._random() * 400),
-                "compute_time_s": sim_time,
+                "compute_time_s": result.compute_time_s,
+                "backend": self._backend.name,
             },
             "uncertainty": {
-                "energy_std_hartree": round(0.001 + self._physics._random() * 0.004, 6),
-                "sampling_error": 1.0 / (shots ** 0.5),
+                "energy_std_hartree": 0.001 if result.converged else 0.005,
+                "sampling_error": 1.0 / (shots ** 0.5) if self._backend.name == "surrogate" else 0.0,
             },
         }
 
@@ -207,6 +190,9 @@ class QuantumAgent(Agent):
         that maximize the energy gradient. This provides better accuracy
         for strongly correlated systems common in molten salts.
 
+        For PySCF backend, this runs CCSD(T) which provides
+        equivalent or better accuracy than ADAPT-VQE for these systems.
+
         Args:
             cluster: Cluster specification
             operator_pool: Pool type (fermionic, qubit, spin-complement)
@@ -218,41 +204,39 @@ class QuantumAgent(Agent):
         """
         cluster_id = cluster.get("cluster_id", "unknown")
         print(f"[Quantum] Running ADAPT-VQE for cluster {cluster_id}")
+        print(f"[Quantum] Backend: {self._backend.name}")
 
-        electrons = cluster.get("electrons", 50)
-        sim_time = 1.0 + (electrons / 50) * 2.0
-        await asyncio.sleep(sim_time)
+        # Simulate execution time for surrogate
+        if self._backend.name == "surrogate":
+            electrons = cluster.get("electrons", 50)
+            sim_time = 1.0 + (electrons / 50) * 2.0
+            await asyncio.sleep(sim_time)
 
-        dft_energy = cluster.get("dft_energy_hartree", -150.0)
-
-        # ADAPT-VQE typically gets better results than standard VQE
-        # Larger correction due to better correlation treatment
-        c = self._physics.constants
-        correction_hartree = -c.quantum_correlation_factor * (1.2 + 0.3 * self._physics._random())
-
-        adapt_energy = dft_energy + correction_hartree
-        operators_used = int(20 + self._physics._random() * (max_operators - 20))
+        # Run calculation using backend (CCSD(T) for PySCF)
+        result = self._backend.run_single_cluster(cluster, method="CCSD(T)")
 
         return {
             "status": "completed",
-            "cluster_id": cluster_id,
+            "cluster_id": result.cluster_id,
             "outputs": {
-                "adapt_energy_hartree": round(adapt_energy, 6),
-                "energy_correction_hartree": round(correction_hartree, 6),
-                "energy_correction_kcal_mol": round(correction_hartree * 627.5, 4),
-                "energy_correction_ev": round(correction_hartree * 27.2, 4),
-                "operators_in_ansatz": operators_used,
-                "converged": True,  # ADAPT-VQE almost always converges
+                "adapt_energy_hartree": result.energy_hartree,
+                "energy_correction_hartree": result.energy_correction_hartree,
+                "energy_correction_kcal_mol": round(result.energy_correction_hartree * 627.5, 4),
+                "energy_correction_ev": result.energy_correction_ev,
+                "operators_in_ansatz": result.iterations,
+                "converged": result.converged,
             },
             "metrics": {
                 "operator_pool": operator_pool,
+                "method": result.method,
                 "gradient_threshold": gradient_threshold,
-                "iterations": operators_used,
-                "compute_time_s": sim_time,
+                "iterations": result.iterations,
+                "compute_time_s": result.compute_time_s,
+                "backend": self._backend.name,
             },
             "uncertainty": {
-                "energy_std_hartree": round(0.0005 + self._physics._random() * 0.0015, 6),
-                "systematic_error_estimate": round(0.001 + self._physics._random() * 0.009, 6),
+                "energy_std_hartree": 0.0005 if result.converged else 0.002,
+                "systematic_error_estimate": 0.001 if self._backend.name == "pyscf" else 0.005,
             },
         }
 

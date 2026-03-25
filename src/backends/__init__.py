@@ -1,4 +1,4 @@
-"""Configurable backends for neutronics and chemistry calculations.
+"""Configurable backends for neutronics, chemistry, and quantum calculations.
 
 This module provides pluggable backend systems for physics calculations,
 allowing the same workflow code to run with either surrogate physics (fast,
@@ -12,8 +12,12 @@ Chemistry Backends:
     - surrogate: BeckPhysicsModel (default, instant)
     - mace: MACE neural network potential with Arrhenius kinetics
 
+Quantum Backends:
+    - surrogate: BeckPhysicsModel (default, instant)
+    - pyscf: PySCF CCSD(T) for accurate energy corrections
+
 Usage:
-    from src.backends import get_backend, get_chemistry_backend
+    from src.backends import get_backend, get_chemistry_backend, get_quantum_backend
 
     # Neutronics (uses SPLASH_NEUTRONICS_BACKEND env var)
     neutronics = get_backend()
@@ -21,9 +25,13 @@ Usage:
     # Chemistry (uses SPLASH_CHEMISTRY_BACKEND env var)
     chemistry = get_chemistry_backend()
 
+    # Quantum (uses SPLASH_QUANTUM_BACKEND env var)
+    quantum = get_quantum_backend()
+
 Environment Variables:
     SPLASH_NEUTRONICS_BACKEND: "surrogate" (default) or "openmc"
     SPLASH_CHEMISTRY_BACKEND: "surrogate" (default) or "mace"
+    SPLASH_QUANTUM_BACKEND: "surrogate" (default) or "pyscf"
     OPENMC_CROSS_SECTIONS: Path to OpenMC nuclear data
     MACE_MODEL_PATH: Path to MACE model checkpoint
 
@@ -33,6 +41,7 @@ Example (local development):
 Example (Polaris HPC):
     export SPLASH_NEUTRONICS_BACKEND=openmc
     export SPLASH_CHEMISTRY_BACKEND=mace
+    export SPLASH_QUANTUM_BACKEND=pyscf
     python -m src.main --beck --max-cycles 5
 """
 
@@ -46,6 +55,10 @@ from .surrogate_backend import SurrogateBackend
 # Chemistry backends
 from .chemistry_base import ChemistryBackend, ChemistryResult, AdditiveResult
 from .chemistry_surrogate import SurrogateChemistryBackend
+
+# Quantum backends
+from .quantum_base import QuantumBackend, QuantumResult, ClusterResult
+from .quantum_surrogate import SurrogateQuantumBackend
 
 __all__ = [
     # Neutronics
@@ -65,6 +78,15 @@ __all__ = [
     "configure_chemistry_backend",
     "is_mace_available",
     "reset_chemistry_backend",
+    # Quantum
+    "QuantumBackend",
+    "QuantumResult",
+    "ClusterResult",
+    "SurrogateQuantumBackend",
+    "get_quantum_backend",
+    "configure_quantum_backend",
+    "is_pyscf_available",
+    "reset_quantum_backend",
 ]
 
 # =============================================================================
@@ -217,3 +239,79 @@ def reset_chemistry_backend() -> None:
     global _chemistry_backend_instance, _configured_chemistry_backend
     _chemistry_backend_instance = None
     _configured_chemistry_backend = None
+
+
+# =============================================================================
+# Quantum Backend Management
+# =============================================================================
+
+_configured_quantum_backend: str | None = None
+_quantum_backend_instance: QuantumBackend | None = None
+
+
+def is_pyscf_available() -> bool:
+    """Check if PySCF is installed."""
+    try:
+        import pyscf
+        return True
+    except ImportError:
+        return False
+
+
+def configure_quantum_backend(
+    backend: Literal["surrogate", "pyscf", "auto"] = "auto",
+    **kwargs,
+) -> str:
+    """Configure which quantum backend to use."""
+    global _configured_quantum_backend, _quantum_backend_instance
+
+    if backend == "auto":
+        backend = "pyscf" if is_pyscf_available() else "surrogate"
+
+    _configured_quantum_backend = backend
+    _quantum_backend_instance = None
+    return backend
+
+
+def get_quantum_backend(backend: str | None = None) -> QuantumBackend:
+    """Get or create the configured quantum backend instance.
+
+    Backend selection priority:
+    1. Explicit `backend` argument
+    2. Value set by configure_quantum_backend()
+    3. SPLASH_QUANTUM_BACKEND environment variable
+    4. Default: "surrogate"
+    """
+    global _quantum_backend_instance
+
+    backend_name = (
+        backend
+        or _configured_quantum_backend
+        or os.environ.get("SPLASH_QUANTUM_BACKEND", "surrogate").lower()
+    )
+
+    if _quantum_backend_instance is not None and _quantum_backend_instance.name == backend_name:
+        return _quantum_backend_instance
+
+    if backend_name == "pyscf":
+        try:
+            from .quantum_pyscf import PySCFQuantumBackend
+            _quantum_backend_instance = PySCFQuantumBackend()
+            if not _quantum_backend_instance.is_available():
+                print("[Backend] WARNING: PySCF not available, falling back to surrogate")
+                _quantum_backend_instance = SurrogateQuantumBackend()
+        except ImportError:
+            print("[Backend] WARNING: PySCF not found, falling back to surrogate")
+            _quantum_backend_instance = SurrogateQuantumBackend()
+    else:
+        _quantum_backend_instance = SurrogateQuantumBackend()
+
+    print(f"[Backend] Using {_quantum_backend_instance.name} quantum backend")
+    return _quantum_backend_instance
+
+
+def reset_quantum_backend() -> None:
+    """Reset quantum backend instance."""
+    global _quantum_backend_instance, _configured_quantum_backend
+    _quantum_backend_instance = None
+    _configured_quantum_backend = None

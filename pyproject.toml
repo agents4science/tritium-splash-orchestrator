@@ -52,6 +52,13 @@ chemistry = [
     "mace-torch>=0.3.0",
     "ase>=3.22",
 ]
+pyscf = [
+    "pyscf>=2.4.0",
+]
+quantum = [
+    "pyscf>=2.4.0",
+    "numpy>=1.24",
+]
 
 [project.scripts]
 splash = "src.main:cli"
