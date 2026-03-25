@@ -40,7 +40,7 @@ The system has **four independent backends**, each configurable separately:
 
 *OpenMC not available on ARM Mac; requires Linux/HPC with nuclear data (~5GB)
 
-**The Materials Project backend was tested and works (queries real formation energies, band gaps, etc.) but currently only provides context to the LLM - the Beck workflow physics stages use hardcoded FLiBe properties. Full integration would require feeding MP data into the physics calculations.
+**The Materials Project backend is now fully integrated - MP data flows directly into physics calculations (see Section 6.3).
 
 **In this comparison, we varied only the chemistry backend** (Surrogate vs MACE). A full production run on HPC would use:
 ```bash
@@ -301,35 +301,91 @@ OPENAI_MODEL=gpt-4                 # or 'gpt-4o-mini'
 | **Neutronics** | Empirical TBR formula based on Li-6, thickness, temperature | OpenMC Monte Carlo with real neutron cross-sections |
 | **Chemistry** | Fixed species ratios with temperature scaling | MACE neural network + Boltzmann statistics |
 | **Quantum** | Empirical energy corrections (~1 eV shift) | PySCF CCSD(T) on molecular clusters |
-| **Data** | Hardcoded FLiBe, Li4SiO4, Li2TiO3 properties | Materials Project API (150k+ materials) |
+| **Data** | Curated ORNL-MSR literature values | Materials Project API (150k+ materials) |
+
+**Data Backend Integration:**
+
+The data backend now provides `MoltenSaltProperties` that flow into physics calculations:
+
+```
+Director → fetches material_properties at cycle start
+         ↓
+Chemistry Backend → receives material_properties
+         ↓
+         ├─ MACE: uses formation_energy for binding correction
+         ├─ MACE: uses density for retention model
+         └─ Surrogate: uses lithium_density for chemistry
+```
 
 ### 6.3 Materials Project Data Backend
 
-The Materials Project backend is functional and can query real computed properties:
+The Materials Project backend queries real DFT-computed properties and feeds them directly into physics calculations:
 
 ```python
-# Example: Query Li4SiO4 from Materials Project
+# Example: Get molten salt properties from Materials Project
 from src.backends import get_data_backend
 backend = get_data_backend()  # With SPLASH_DATA_BACKEND=mp
 
-mat = backend.get_material('Li4SiO4')
-# Returns: mp-5012
-#   Density: 2.57 g/cm³
-#   Formation energy: -2.88 eV/atom
-#   Band gap: 5.08 eV
-
-# Query all Li-F compounds
-results = backend.query_materials({'elements': ['Li', 'F']})
-# Returns 100+ materials with computed properties
+props = backend.get_molten_salt_properties('FLiBe')
+# Queries LiF (mp-1138) and BeF2 (mp-1778) from MP
+# Returns MoltenSaltProperties:
+#   density_g_cm3: 1.485  (computed from LiF + BeF2 mixture)
+#   lithium_density_g_cm3: 0.140
+#   formation_energy_ev_atom: -3.07 (weighted average)
+#   melting_point_k: 732.0
+#   thermal_conductivity: 1.0 W/(m·K)
 ```
 
-**Current limitation**: The Beck workflow uses hardcoded material properties in BeckPhysicsModel. The MP data is available to the LLM for reasoning but doesn't directly affect physics calculations. Full integration would require:
+**How MP Data Flows Into Physics:**
 
-1. Using MP formation energies for thermodynamic calculations
-2. Using MP densities for neutronics screening
-3. Using MP band gaps for electronic property considerations
+| Property | Source | Used By |
+|----------|--------|---------|
+| Formation energy | MP (LiF, BeF2) | MACE binding energy correction |
+| Bulk density | MP computed | MACE retention model |
+| Lithium density | MP computed | Surrogate chemistry, neutronics |
+| Melting point | MP/literature | Temperature validation |
 
-This is a straightforward enhancement for future work.
+**MACE Backend Integration:**
+
+The MACE chemistry backend applies MP-derived corrections:
+
+```python
+# Formation energy correction to T-F binding
+# More stable salt (more negative E_form) → stronger T-F binding
+e_form_shift = (formation_energy + 3.18) * 0.1  # 10% coupling
+binding_energies["T-F"] += e_form_shift
+
+# Density-dependent retention model
+density_factor = density / 1.94  # Normalize to reference FLiBe
+tf_retention *= (0.9 + 0.1 * density_factor)
+```
+
+**Example Output with MP Backend:**
+
+```
+[Director] Material properties from Materials Project (LiF: mp-1138, BeF2: mp-1778):
+           density=1.485 g/cm³, Li_density=0.140 g/cm³, E_form=-3.073 eV/atom
+[MACE] Using material properties from Materials Project
+[MACE] Formation energy correction: 0.011 eV
+```
+
+**Setup:**
+
+```bash
+# Get API key from materialsproject.org
+export MP_API_KEY=your_api_key_here
+export SPLASH_DATA_BACKEND=mp
+
+python -m src.main --beck --max-cycles 5
+```
+
+**Fallback Behavior:**
+
+Without an API key, the system falls back to curated literature values from ORNL-MSR-Program with a warning:
+```
+[MP Backend] REST query returned with error status code 401...
+[MACE] Using material properties from hardcoded
+```
 
 ### 6.2 Running Comparisons
 
