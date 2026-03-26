@@ -1,0 +1,95 @@
+#!/bin/bash
+#PBS -N splash-tritium
+#PBS -l select=1:system=polaris
+#PBS -l walltime=02:00:00
+#PBS -l filesystems=home:eagle
+#PBS -l place=scatter
+#PBS -q preemptable
+#PBS -A ${ALCF_PROJECT}
+#PBS -o splash_job.out
+#PBS -e splash_job.err
+#PBS -V
+
+# =============================================================================
+# Splash Orchestrator - Polaris PBS Job Script
+# =============================================================================
+# Submit with:
+#   ALCF_PROJECT=<your_project> qsub splash_job.pbs
+#
+# Or with parameters:
+#   qsub -v ALCF_PROJECT=datascience,MAX_CYCLES=10,LI6_ENRICHMENT=0.30 splash_job.pbs
+# =============================================================================
+
+# Default parameters (can be overridden via -v)
+MAX_CYCLES=${MAX_CYCLES:-5}
+LI6_ENRICHMENT=${LI6_ENRICHMENT:-0.30}
+TEMPERATURE_K=${TEMPERATURE_K:-850}
+BE_CONCENTRATION=${BE_CONCENTRATION:-0.005}
+
+# Environment setup
+module load conda
+conda activate /lus/eagle/projects/${ALCF_PROJECT}/envs/splash
+
+# Nuclear data
+export OPENMC_CROSS_SECTIONS=/lus/eagle/projects/${ALCF_PROJECT}/nuclear_data/endfb-viii.0-hdf5/cross_sections.xml
+
+# Set backends to use real physics codes
+export SPLASH_NEUTRONICS_BACKEND=openmc
+export SPLASH_CHEMISTRY_BACKEND=mace
+export SPLASH_QUANTUM_BACKEND=pyscf
+export SPLASH_DATA_BACKEND=surrogate  # Or "mp" if you have MP_API_KEY
+
+# GPU setup for MACE
+export CUDA_VISIBLE_DEVICES=0,1,2,3
+
+# Job info
+echo "=============================================="
+echo "Splash Tritium Optimization Job"
+echo "=============================================="
+echo "Job ID: ${PBS_JOBID}"
+echo "Node: $(hostname)"
+echo "Date: $(date)"
+echo "Working directory: ${PBS_O_WORKDIR}"
+echo ""
+echo "Configuration:"
+echo "  MAX_CYCLES: ${MAX_CYCLES}"
+echo "  LI6_ENRICHMENT: ${LI6_ENRICHMENT}"
+echo "  TEMPERATURE_K: ${TEMPERATURE_K}"
+echo "  BE_CONCENTRATION: ${BE_CONCENTRATION}"
+echo ""
+echo "Backends:"
+echo "  Neutronics: ${SPLASH_NEUTRONICS_BACKEND}"
+echo "  Chemistry: ${SPLASH_CHEMISTRY_BACKEND}"
+echo "  Quantum: ${SPLASH_QUANTUM_BACKEND}"
+echo "  Data: ${SPLASH_DATA_BACKEND}"
+echo "=============================================="
+
+cd ${PBS_O_WORKDIR}
+
+# Run the optimization
+python -c "
+import asyncio
+from src.workflows.beck_workflow import run_beck_workflow
+
+async def main():
+    result = await run_beck_workflow(
+        constraints={
+            'max_cycles': ${MAX_CYCLES},
+            'li6_enrichment_range': (0.20, 0.50),
+            'temperature_range': (800.0, 950.0),
+            'be_concentration_range': (0.001, 0.02),
+        },
+        initial_params={
+            'li6_enrichment': ${LI6_ENRICHMENT},
+            'temperature_k': ${TEMPERATURE_K},
+            'be_concentration': ${BE_CONCENTRATION},
+        }
+    )
+    print('Campaign completed:', result.get('campaign_id', 'N/A'))
+    print('Converged:', result.get('final_recommendation', {}).get('converged', False))
+
+asyncio.run(main())
+"
+
+echo ""
+echo "Job completed at $(date)"
