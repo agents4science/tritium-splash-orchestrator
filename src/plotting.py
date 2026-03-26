@@ -229,14 +229,18 @@ def plot_backend_comparison(campaigns: list[dict], labels: list[str], save_path:
 
     # Panel 2: T2 yield over cycles
     ax2 = axes[0, 1]
-    for camp, label, color in zip(campaigns, labels, colors):
+    linestyles = ['-', '--', ':']
+    markers = ['o', 's', '^']
+    for idx, (camp, label, color) in enumerate(zip(campaigns, labels, colors)):
         history = camp.get("history", [])
         cycles = [h.get("iteration", i+1) for i, h in enumerate(history)]
         t2 = []
         for h in history:
             add_out = h.get("result", {}).get("stage_results", {}).get("additives", {}).get("outputs", {})
             t2.append(add_out.get("improved_t2_yield", add_out.get("t2_yield", 0.5)))
-        ax2.plot(cycles, t2, 'o-', label=label, color=color, linewidth=2, markersize=8)
+        ls = linestyles[idx % len(linestyles)]
+        mk = markers[idx % len(markers)]
+        ax2.plot(cycles, t2, f'{mk}{ls}', label=label, color=color, linewidth=2, markersize=8)
 
     ax2.axhline(y=0.85, color='g', linestyle='--', alpha=0.5, label="Threshold")
     ax2.set_xlabel("Cycle")
@@ -270,14 +274,18 @@ def plot_backend_comparison(campaigns: list[dict], labels: list[str], save_path:
 
     # Panel 4: Accuracy comparison
     ax4 = axes[1, 1]
-    for i, (camp, label, color) in enumerate(zip(campaigns, labels, colors)):
+    linestyles = ['-', '--', ':']
+    markers = ['s', 'o', '^']
+    for idx, (camp, label, color) in enumerate(zip(campaigns, labels, colors)):
         history = camp.get("history", [])
-        cycles = [h.get("iteration", i+1) for i, h in enumerate(history)]
+        cycles = [h.get("iteration", j+1) for j, h in enumerate(history)]
         accuracy = []
         for h in history:
             chem_out = h.get("result", {}).get("stage_results", {}).get("chemistry", {}).get("outputs", {})
             accuracy.append(chem_out.get("accuracy", 0.85))
-        ax4.plot(cycles, accuracy, 's-', label=label, color=color, linewidth=2, markersize=8)
+        ls = linestyles[idx % len(linestyles)]
+        mk = markers[idx % len(markers)]
+        ax4.plot(cycles, accuracy, f'{mk}{ls}', label=label, color=color, linewidth=2, markersize=8)
 
     ax4.axhline(y=0.95, color='r', linestyle='--', alpha=0.5, label="DFT threshold")
     ax4.set_xlabel("Cycle")
