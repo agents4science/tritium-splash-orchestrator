@@ -59,10 +59,36 @@ def plot_pareto_front(campaign: dict, ax: plt.Axes | None = None, label: str = "
         leakage.append(scores.get("neutron_shielding", scores.get("neutron_leakage", 0.07)))
         cycles.append(point.get("cycle", point.get("iteration", len(cycles)+1)))
 
+    # Identify Pareto-optimal points (not dominated by any other point)
+    # For maximizing both TBR and heat transport
+    pareto_mask = []
+    for i, (t, h) in enumerate(zip(tbr, heat)):
+        dominated = False
+        for j, (t2, h2) in enumerate(zip(tbr, heat)):
+            if i != j and t2 >= t and h2 >= h and (t2 > t or h2 > h):
+                dominated = True
+                break
+        pareto_mask.append(not dominated)
+
     # Marker size inversely proportional to leakage (less leakage = bigger marker)
     sizes = [200 * (0.1 - l) / 0.1 + 50 for l in leakage]
 
-    scatter = ax.scatter(tbr, heat, s=sizes, alpha=0.7, label=label or campaign.get("id", "Campaign"))
+    # Plot non-Pareto points in light blue
+    non_pareto_tbr = [t for t, p in zip(tbr, pareto_mask) if not p]
+    non_pareto_heat = [h for h, p in zip(heat, pareto_mask) if not p]
+    non_pareto_sizes = [s for s, p in zip(sizes, pareto_mask) if not p]
+    if non_pareto_tbr:
+        ax.scatter(non_pareto_tbr, non_pareto_heat, s=non_pareto_sizes, alpha=0.5,
+                   color='lightsteelblue', edgecolor='steelblue', linewidth=1)
+
+    # Plot Pareto-optimal points in orange with star marker
+    pareto_tbr = [t for t, p in zip(tbr, pareto_mask) if p]
+    pareto_heat = [h for h, p in zip(heat, pareto_mask) if p]
+    pareto_sizes = [s * 1.5 for s, p in zip(sizes, pareto_mask) if p]
+    if pareto_tbr:
+        ax.scatter(pareto_tbr, pareto_heat, s=pareto_sizes, alpha=0.9,
+                   color='darkorange', edgecolor='red', linewidth=2, marker='*',
+                   label='Pareto optimal')
 
     # Add cycle annotations with alternating offsets to avoid overlap
     offsets = [(5, 5), (-15, -10), (5, -10), (-15, 5), (5, 5)]
