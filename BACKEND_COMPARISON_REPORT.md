@@ -2,6 +2,12 @@
 
 > Systematic comparison of physics backends and LLM directors for Beck's cyclic tritium breeding optimization.
 
+**See also:**
+- [README](README.md) - Project overview and quickstart
+- [Beck Workflow Narrative](Docs/beck-workflow-narrative.md) - Detailed workflow explanation
+- [Beck Physics Model](Docs/beck-physics-model.md) - Surrogate model documentation
+- [Sample Campaign Report](examples/sample-output/beck-campaign-report.md) - Example optimization run
+
 ---
 
 ## Executive Summary
@@ -29,12 +35,14 @@
 
 ### The Beck Workflow
 
-Beck's cyclic optimization iterates through four physics stages:
+Beck's cyclic optimization iterates through four physics stages (see [Beck Workflow Narrative](Docs/beck-workflow-narrative.md) for details):
 
 1. **Neutronics** - Monte Carlo neutron transport → TBR calculation
 2. **Chemistry** - Tritium species distribution in molten FLiBe salt
 3. **Quantum** - High-accuracy binding energy corrections (CCSD(T))
 4. **Additive** - Beryllium addition to convert TF → extractable T2 gas
+
+Each stage can use either a fast surrogate (see [Beck Physics Model](Docs/beck-physics-model.md)) or production-quality backend.
 
 ### Configuration Options
 
