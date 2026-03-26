@@ -35,7 +35,7 @@ The system has **four independent backends**, each configurable separately:
 |---------|-----------|------------|-------------|
 | **Neutronics** | BeckPhysicsModel | OpenMC (Monte Carlo) | Surrogate only* |
 | **Chemistry** | BeckPhysicsModel | MACE (neural network) | **Both tested** |
-| **Quantum** | BeckPhysicsModel | PySCF (CCSD(T)) | Surrogate only |
+| **Quantum** | BeckPhysicsModel | PySCF (CCSD(T)) | **Both tested** |
 | **Data** | In-memory catalog | Materials Project API | **Both tested** |
 
 *OpenMC not available on ARM Mac; requires Linux/HPC with nuclear data (~5GB)
@@ -620,7 +620,94 @@ LLM: GPT-4
 
 ---
 
+## 11. PySCF Quantum Backend Results
+
+This section documents results using the **PySCF CCSD(T) quantum backend** for computing accurate binding energy corrections.
+
+### 11.1 What PySCF Does
+
+The PySCF backend computes coupled-cluster corrections to DFT binding energies:
+
+1. **Cluster Selection**: Identifies representative molecular clusters (HF for T-F bonds, LiH for T-Li bonds, BeH2 for T-Be bonds)
+2. **HF Reference**: Runs Hartree-Fock as the reference wavefunction
+3. **CCSD**: Computes coupled-cluster singles and doubles
+4. **CCSD(T)**: Adds perturbative triples correction ("gold standard" of quantum chemistry)
+5. **Energy Correction**: Extracts correlation energy as correction to DFT
+
+### 11.2 When PySCF is Triggered
+
+PySCF runs when chemistry accuracy is below threshold:
+```
+accuracy < 0.95 OR uncertainty > 0.02
+```
+
+With MACE at 95% accuracy, PySCF is **skipped** (not needed).
+With surrogate at ~86% accuracy, PySCF **runs** to improve binding energies.
+
+### 11.3 PySCF Results (Campaign e4a28b29)
+
+| Metric | Value |
+|--------|-------|
+| Clusters computed | 5 |
+| Converged clusters | 5 (100%) |
+| Basis set | cc-pVDZ |
+| Method | CCSD(T) |
+| Primary correction (T-F) | 0.0574 eV |
+| Uncertainty reduction | 40% |
+
+**Corrected Binding Energies:**
+
+| Bond | DFT (uncorrected) | CCSD(T) corrected | Correction |
+|------|-------------------|-------------------|------------|
+| T-F | -4.50 eV | -4.44 eV | +0.06 eV (weaker) |
+| T-Li | -1.19 eV | -1.19 eV | +0.00 eV |
+| T-Be | -2.08 eV | -2.08 eV | +0.00 eV |
+
+**Physical Interpretation:**
+- The T-F bond is corrected to be **slightly weaker** (-4.44 vs -4.50 eV)
+- This makes TF → T2 conversion thermodynamically more favorable
+- Consistent with known DFT overbinding of halogen bonds
+
+### 11.4 Comparison: Surrogate vs PySCF Quantum
+
+| Metric | Surrogate Quantum | PySCF Quantum |
+|--------|-------------------|---------------|
+| Method | Empirical (~1 eV shift) | CCSD(T) |
+| Compute time | ~0.1 ms | ~0.5-2.0 s per cluster |
+| Basis | N/A | cc-pVDZ |
+| Accuracy | Calibrated to literature | Chemical accuracy (~1 kcal/mol) |
+| T-F correction | Fixed 0.15 eV | 0.06 eV (computed) |
+| Uncertainty reduction | 30% | 40% |
+
+### 11.5 Running with PySCF Backend
+
+```bash
+# Local run with PySCF
+SPLASH_QUANTUM_BACKEND=pyscf python -m src.main --beck --max-cycles 5
+
+# Check PySCF installation
+python -c "from pyscf import cc; print('PySCF CCSD available')"
+```
+
+**Note:** PySCF requires ~500MB memory per cluster calculation. For HPC deployment on Sophia/Polaris:
+```bash
+pip install pyscf
+# Optional GPU acceleration:
+pip install gpu4pyscf  # For A100 GPUs
+```
+
+### 11.6 Conclusions
+
+1. **PySCF provides computed corrections** rather than empirical estimates
+2. **T-F bond correction of 0.06 eV** is physically reasonable (DFT overbinding)
+3. **40% uncertainty reduction** improves confidence in binding energies
+4. **MACE at 95% accuracy skips PySCF** - the neural network is already accurate enough
+5. **Surrogate chemistry triggers PySCF** when accuracy is below threshold
+
+---
+
 *Report updated: March 2026*
 *Campaign IDs: 62e4cfc9 (Mock), 1f30945f (GPT-4o-mini), 7c3cfc61 (GPT-4)*
 *GPT-4 + MP Campaign: 26525128 (converged, 4 cycles)*
+*PySCF Quantum Campaign: e4a28b29 (3 cycles, 5 CCSD(T) clusters)*
 *MP Data: LiF (mp-1138), BeF2 (mp-1778)*
