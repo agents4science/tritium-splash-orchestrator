@@ -4,61 +4,51 @@
 
 ---
 
-## Introduction: The Optimization Problem
+## Executive Summary
 
-### What We're Optimizing
+**Problem**: Fusion reactors must breed their own tritium fuel from lithium blankets. This requires optimizing multiple competing objectives: tritium breeding ratio (TBR > 1.0 for self-sufficiency), heat transport efficiency, neutron shielding, and extractable T2 yield.
 
-A fusion reactor needs tritium fuel, but tritium is extremely scarce (global supply ~25 kg). The reactor must **breed its own tritium** from lithium in the blanket surrounding the plasma. This is a multi-objective optimization problem:
+**Approach**: We evaluated two axes of configuration:
+- **Physics Backends**: Surrogate (fast empirical model) vs MACE (neural network potential)
+- **LLM Directors**: Mock (no optimization) vs GPT-4o-mini vs GPT-4
 
-1. **Tritium Breeding Ratio (TBR)** - Must exceed 1.0 for fuel self-sufficiency
-2. **Heat Transport Efficiency** - Higher is better for power extraction
-3. **Neutron Shielding** - Lower leakage protects external components
-4. **T2 Yield** - Tritium must be in extractable T2 gas form, not trapped as TF
-
-### The Beck Workflow
-
-Beck's cyclic optimization workflow iterates through:
-1. **Neutronics screening** - Monte Carlo neutron transport (TBR calculation)
-2. **Chemistry analysis** - Tritium species distribution in molten salt
-3. **Quantum corrections** - High-accuracy binding energy corrections
-4. **Additive optimization** - Be addition to convert TF → T2 gas
-
-### Two Axes of Configuration
-
-We can configure the system along two independent axes:
-
-**Physics Backends** (How accurately we model the physics):
-
-The system has **four independent backends**, each configurable separately:
-
-| Backend | Surrogate | Production | Tested Here |
-|---------|-----------|------------|-------------|
-| **Neutronics** | BeckPhysicsModel | OpenMC (Monte Carlo) | Surrogate only* |
-| **Chemistry** | BeckPhysicsModel | MACE (neural network) | **Both tested** |
-| **Quantum** | BeckPhysicsModel | PySCF (CCSD(T)) | **Both tested** |
-| **Data** | In-memory catalog | Materials Project API | **Both tested** |
-
-*OpenMC not available on ARM Mac; requires Linux/HPC with nuclear data (~5GB)
-
-**The Materials Project backend is fully integrated - MP data flows directly into physics calculations (see Section 6.3 and Section 10 for real comparison results).
-
-**In this comparison, we varied only the chemistry backend** (Surrogate vs MACE). A full production run on HPC would use:
-```bash
-SPLASH_NEUTRONICS_BACKEND=openmc \
-SPLASH_CHEMISTRY_BACKEND=mace \
-SPLASH_QUANTUM_BACKEND=pyscf \
-SPLASH_DATA_BACKEND=mp \
-python -m src.main --beck --max-cycles 10
-```
-
-**LLM Directors** (How intelligently we adjust parameters between cycles):
-- **Mock**: No intelligence - keeps parameters fixed (baseline)
-- **GPT-4o-mini**: Lightweight model - attempts optimization at low cost
-- **GPT-4**: Full model - sophisticated multi-objective reasoning
+**Key Finding**: **MACE + GPT-4** achieves the best results:
+- 20% higher T2 yield (93% vs 74%) from MACE's accurate chemistry
+- 3% better heat transport from GPT-4's intelligent parameter tuning
+- TBR maintained above self-sufficiency threshold (1.16 > 1.0)
 
 ---
 
-## Figures
+## Introduction
+
+### The Beck Workflow
+
+Beck's cyclic optimization iterates through four physics stages:
+
+1. **Neutronics** - Monte Carlo neutron transport → TBR calculation
+2. **Chemistry** - Tritium species distribution in molten FLiBe salt
+3. **Quantum** - High-accuracy binding energy corrections (CCSD(T))
+4. **Additive** - Beryllium addition to convert TF → extractable T2 gas
+
+### Configuration Options
+
+| Backend | Surrogate (Fast) | Production (Accurate) | Tested Here |
+|---------|------------------|----------------------|-------------|
+| **Neutronics** | BeckPhysicsModel | OpenMC Monte Carlo | Surrogate only* |
+| **Chemistry** | BeckPhysicsModel | MACE neural network | **Both** |
+| **Quantum** | Empirical | PySCF CCSD(T) | **Both** |
+| **Data** | ORNL literature | Materials Project API | **Both** |
+
+*OpenMC requires Linux/HPC with nuclear data (~5GB)
+
+**LLM Directors** adjust parameters between cycles:
+- **Mock**: Fixed parameters (baseline)
+- **GPT-4o-mini**: Lightweight optimization
+- **GPT-4**: Sophisticated multi-objective reasoning
+
+---
+
+## Results
 
 ### Figure 1: Backend Comparison (Surrogate vs MACE)
 ![Backend Comparison](reports/backend_comparison.png)
@@ -69,7 +59,7 @@ python -m src.main --beck --max-cycles 10
 
 - **Top-right (T2 Yield Progress)**: Shows T2 yield after Be additive across cycles. The green dashed line at 85% is the extraction threshold. MACE (cyan) achieves higher and more variable yields than Surrogate (blue).
 
-- **Bottom-left (Species Distribution)**: Final tritium species after Be additive. T2 is the extractable form we want. Both backends achieve high T2 conversion, but through different mechanisms (see Section 8).
+- **Bottom-left (Species Distribution)**: Final tritium species after Be additive. T2 is the extractable form we want. Both backends achieve high T2 conversion, but through different mechanisms (see Section 7).
 
 - **Bottom-right (Chemistry Accuracy)**: DFT/ML accuracy reported by each backend. MACE reports ~95% (neural network loaded), Surrogate reports ~85% (empirical model).
 
@@ -82,7 +72,7 @@ python -m src.main --beck --max-cycles 10
 
 - **Top-right (T2 Yield Progress)**: Mock shows high variability (MACE stochasticity), while GPT-4o-mini and GPT-4 show more stable high yields because they optimized Be concentration.
 
-- **Bottom-left (Species Distribution)**: All three appear similar because they all use MACE backend and achieve efficient TF→T2 conversion. The differences are in *how* they got there (see Section 8).
+- **Bottom-left (Species Distribution)**: All three appear similar because they all use MACE backend and achieve efficient TF→T2 conversion. The differences are in *how* they got there (see Section 7).
 
 - **Bottom-right (Accuracy)**: All hover around 95% because all use MACE backend.
 
@@ -96,28 +86,6 @@ python -m src.main --beck --max-cycles 10
 - **Top-right (Optimization Progress)**: Shows all three objectives over cycles. TBR stays above 1.0 (red line), T2 yield stays above 85% (green line). Heat transport (orange) improves from cycle 1 to cycle 4.
 
 - **Bottom panels (Species Distribution)**: Cycle 1 vs Cycle 5 - nearly identical because the Be additive reaction is highly efficient at all parameter settings GPT-4 explored.
-
----
-
-### Backend Comparison (Surrogate vs MACE)
-![Backend Comparison](reports/backend_comparison.png)
-
-### LLM Comparison (Mock vs GPT-4o-mini vs GPT-4)
-![LLM Comparison](reports/all_llms_comparison.png)
-
-### GPT-4 Optimization Results
-![GPT-4 Results](reports/gpt4_fixed.png)
-
----
-
-## Executive Summary
-
-This report compares the performance of different physics backends and LLM configurations for Beck's cyclic tritium breeding optimization workflow. We evaluated:
-
-- **Physics Backends**: Surrogate (BeckPhysicsModel) vs MACE (neural network potential)
-- **LLM Directors**: Mock (no optimization) vs GPT-4o-mini vs GPT-4
-
-**Key Finding**: The combination of MACE chemistry backend with GPT-4 achieves the best results, with the LLM intelligently adjusting parameters to improve heat transport by 3% while maintaining tritium breeding ratio above self-sufficiency threshold.
 
 ---
 
@@ -387,7 +355,7 @@ Without an API key, the system falls back to curated literature values from ORNL
 [MACE] Using material properties from hardcoded
 ```
 
-### 6.2 Running Comparisons
+### 6.4 Running Comparisons
 
 ```bash
 # Surrogate + Mock
@@ -403,7 +371,7 @@ python -m src.main --beck --max-cycles 5
 python -m src.plotting campaigns/*.json --compare
 ```
 
-### 6.3 MACE Foundation Model
+### 6.5 MACE Foundation Model
 
 The MACE backend automatically downloads the `mace-mp-0` foundation model (~50MB) on first use:
 - Cached at `~/.cache/mace/`
@@ -412,7 +380,36 @@ The MACE backend automatically downloads the `mace-mp-0` foundation model (~50MB
 
 ---
 
-## 7. Conclusion
+## 7. Discussion: Why Species Distributions Look Similar
+
+A natural question: if the backends and LLMs are so different, why do the final species distribution bar charts look nearly identical?
+
+### The Chemistry is Dominated by One Reaction
+
+The Be + TF → T2 reaction is highly efficient under all tested conditions (850-900K, 0.5-1.0% Be):
+
+```
+2 TF + Be → T2 + BeF2
+```
+
+All configurations find the "sweet spot" where Be efficiently converts TF to T2, leading to similar final distributions despite different paths.
+
+### Quantitative vs Qualitative Differences
+
+| Configuration | Initial T2 | Initial TF | Final T2 | Final TF |
+|---------------|------------|------------|----------|----------|
+| Surrogate | 12.5% | 64.8% | 73.6% | 3.7% |
+| MACE | 2.0% | 93.9% | 93.1% | 2.8% |
+
+The **real** differences appear in:
+- **DFT Accuracy**: MACE 95% vs Surrogate 86%
+- **Binding Energies**: MACE includes thermal fluctuations
+- **Cycle Variability**: MACE is stochastic, Surrogate is deterministic
+- **Parameter Trajectories**: LLMs adjust parameters differently
+
+---
+
+## 8. Conclusion
 
 The configurable backend architecture enables seamless switching between fast surrogates for development and accurate physics codes for production. Combined with LLM-driven optimization, the system demonstrates:
 
@@ -424,58 +421,9 @@ This validates the hybrid approach of combining neural network potentials with L
 
 ---
 
-## 8. Why Species Distributions Look Identical
+# Appendices
 
-A natural question arises: if the backends and LLMs are so different, why do the final species distribution bar charts look nearly identical?
-
-### 8.1 The Chemistry is Dominated by One Reaction
-
-The Be + TF → T2 reaction is extremely efficient under all tested conditions:
-
-```
-2 TF + Be → T2 + BeF2
-```
-
-At 850-900K with 0.5-1.0% Be concentration:
-- Reaction extent: 85-97%
-- Final T2 yield: 75-93%
-
-The differences between configurations show up in the **reaction extent**, not the final distribution pattern. All runs convert most TF to T2.
-
-### 8.2 The Differences Are Quantitative, Not Qualitative
-
-| Configuration | Initial T2 | Initial TF | Final T2 | Final TF |
-|---------------|------------|------------|----------|----------|
-| Surrogate | 12.5% | 64.8% | 73.6% | 3.7% |
-| MACE | 2.0% | 93.9% | 93.1% | 2.8% |
-
-Both achieve ~95%+ T2 in the final state, but:
-- MACE starts with more TF (Boltzmann statistics favor the stable species)
-- MACE achieves higher final T2 because there's more TF to convert
-- The bar chart visual difference between 73.6% and 93.1% is subtle at this scale
-
-### 8.3 The Interesting Differences Are Elsewhere
-
-The **real** differences between configurations appear in:
-
-1. **DFT Accuracy**: MACE reports 95% vs Surrogate's 86%
-2. **Binding Energies**: MACE includes thermal fluctuations and MACE-specific offsets
-3. **Cycle-to-Cycle Variability**: MACE shows stochastic variation, Surrogate is deterministic
-4. **Parameter Trajectories**: LLMs adjust Li-6, temperature, Be concentration differently
-
-### 8.4 When Would Species Distributions Differ More?
-
-The distributions would show larger differences if:
-- Be concentration was very low (<0.1%) - reaction would be incomplete
-- Temperature was very low (<700K) - kinetics would be slow
-- Different additives were used (Pb instead of Be)
-- Different materials were used (Li4SiO4 instead of FLiBe)
-
-In our optimization, all configurations found the "sweet spot" where Be efficiently converts TF to T2, leading to similar final distributions despite different paths to get there.
-
----
-
-## 9. Reproducing These Results
+## Appendix A: Reproducing These Results
 
 ### Full Comparison Script
 
@@ -507,11 +455,11 @@ python -m src.plotting $SURROGATE_MOCK $MACE_MOCK $MACE_GPT4 \
 
 ---
 
-## 10. Real Materials Project Data Comparison
+## Appendix B: Materials Project Data Comparison
 
 This section shows results using **real DFT-computed data from Materials Project** versus the curated surrogate values from ORNL literature.
 
-### 10.1 Material Property Comparison
+### B.1 Material Property Comparison
 
 | Property | Surrogate (ORNL-MSR) | Materials Project |
 |----------|---------------------|-------------------|
@@ -529,7 +477,7 @@ This section shows results using **real DFT-computed data from Materials Project
 - FLiBe mixture density from MP: 2.022 g/cm³ vs surrogate 1.94 g/cm³
 - Formation energy slightly different (-3.158 vs -3.18 eV/atom)
 
-### 10.2 Impact on Physics Calculations
+### B.2 Impact on Physics Calculations
 
 The MACE chemistry backend applies these corrections based on MP data:
 
@@ -546,7 +494,7 @@ Surrogate: 1.94 / 1.94 = 1.000
 MP:        2.022 / 1.94 = 1.042  (4.2% higher retention)
 ```
 
-### 10.3 T2 Yield Comparison (3 cycles, MACE backend)
+### B.3 T2 Yield Comparison (3 cycles, MACE backend)
 
 | Cycle | Surrogate Data | Materials Project |
 |-------|---------------|-------------------|
@@ -557,7 +505,7 @@ MP:        2.022 / 1.94 = 1.042  (4.2% higher retention)
 
 Note: Both show stochastic variation due to MACE's thermal fluctuations. The slightly higher MP density leads to marginally higher retention in some cycles.
 
-### 10.4 Running with Real MP Data
+### B.4 Running with Real MP Data
 
 ```bash
 export MP_API_KEY=your_key_from_materialsproject.org
@@ -575,7 +523,7 @@ python -m src.main --beck --max-cycles 5
 [MACE] Formation energy correction: 0.002 eV
 ```
 
-### 10.5 GPT-4 + Materials Project Full Run
+### B.5 GPT-4 + Materials Project Full Run
 
 A complete 4-cycle optimization with **GPT-4** LLM and **real Materials Project data**:
 
@@ -610,7 +558,7 @@ LLM: GPT-4
 3. GPT-4 correctly identifies trade-offs and respects constraints
 4. Convergence achieved in 4 cycles (below max 5)
 
-### 10.6 Conclusions
+### B.6 Conclusions
 
 1. **MP data validates literature values** - The surrogate ORNL data is close to MP computed values
 2. **Small but measurable differences** - 4% density difference, 0.002 eV formation energy correction
@@ -620,11 +568,11 @@ LLM: GPT-4
 
 ---
 
-## 11. PySCF Quantum Backend Results
+## Appendix C: PySCF Quantum Backend Results
 
 This section documents results using the **PySCF CCSD(T) quantum backend** for computing accurate binding energy corrections.
 
-### 11.1 What PySCF Does
+### C.1 What PySCF Does
 
 The PySCF backend computes coupled-cluster corrections to DFT binding energies:
 
@@ -634,7 +582,7 @@ The PySCF backend computes coupled-cluster corrections to DFT binding energies:
 4. **CCSD(T)**: Adds perturbative triples correction ("gold standard" of quantum chemistry)
 5. **Energy Correction**: Extracts correlation energy as correction to DFT
 
-### 11.2 When PySCF is Triggered
+### C.2 When PySCF is Triggered
 
 PySCF runs when chemistry accuracy is below threshold:
 ```
@@ -644,7 +592,7 @@ accuracy < 0.95 OR uncertainty > 0.02
 With MACE at 95% accuracy, PySCF is **skipped** (not needed).
 With surrogate at ~86% accuracy, PySCF **runs** to improve binding energies.
 
-### 11.3 PySCF Results (Campaign e4a28b29)
+### C.3 PySCF Results (Campaign e4a28b29)
 
 | Metric | Value |
 |--------|-------|
@@ -668,7 +616,7 @@ With surrogate at ~86% accuracy, PySCF **runs** to improve binding energies.
 - This makes TF → T2 conversion thermodynamically more favorable
 - Consistent with known DFT overbinding of halogen bonds
 
-### 11.4 Comparison: Surrogate vs PySCF Quantum
+### C.4 Comparison: Surrogate vs PySCF Quantum
 
 | Metric | Surrogate Quantum | PySCF Quantum |
 |--------|-------------------|---------------|
@@ -679,7 +627,7 @@ With surrogate at ~86% accuracy, PySCF **runs** to improve binding energies.
 | T-F correction | Fixed 0.15 eV | 0.06 eV (computed) |
 | Uncertainty reduction | 30% | 40% |
 
-### 11.5 Running with PySCF Backend
+### C.5 Running with PySCF Backend
 
 ```bash
 # Local run with PySCF
@@ -696,7 +644,7 @@ pip install pyscf
 pip install gpu4pyscf  # For A100 GPUs
 ```
 
-### 11.6 Conclusions
+### C.6 Conclusions
 
 1. **PySCF provides computed corrections** rather than empirical estimates
 2. **T-F bond correction of 0.06 eV** is physically reasonable (DFT overbinding)
