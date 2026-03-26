@@ -130,15 +130,45 @@ The primary demonstration of Splash is **Beck's cyclic workflow**—a sophistica
 ```bash
 # Run with default settings (surrogate physics, mock LLM)
 python -m src.main --beck --max-cycles 5
-
-# With real backends (requires API keys / HPC)
-SPLASH_CHEMISTRY_BACKEND=mace \
-SPLASH_DATA_BACKEND=mp \
-OPENAI_MODEL=gpt-4 \
-python -m src.main --beck --max-cycles 5
 ```
 
 **What happens**: Each cycle runs neutronics (TBR calculation), chemistry (tritium species distribution), quantum corrections (binding energies), and additive optimization (Be addition to convert TF→T2). The LLM director then decides whether to continue, converge, or fail—and recommends parameter changes for the next cycle.
+
+### Using a Real LLM
+
+By default, Splash uses a mock LLM that returns "continue" decisions. To enable intelligent optimization, set an API key:
+
+```bash
+# OpenAI (GPT-4 recommended for best results)
+export OPENAI_API_KEY=sk-...
+export OPENAI_MODEL=gpt-4          # or gpt-4o-mini for lower cost
+python -m src.main --beck --max-cycles 5
+
+# Anthropic
+export ANTHROPIC_API_KEY=sk-ant-...
+python -m src.main --beck --max-cycles 5
+```
+
+### Using Real Physics Backends
+
+For production-quality results, enable real simulation backends:
+
+```bash
+# MACE neural network chemistry (95% DFT accuracy)
+export SPLASH_CHEMISTRY_BACKEND=mace
+
+# Materials Project data (real computed properties)
+export SPLASH_DATA_BACKEND=mp
+export MP_API_KEY=...  # from materialsproject.org
+
+# PySCF quantum corrections (CCSD(T))
+export SPLASH_QUANTUM_BACKEND=pyscf
+
+# Full production run
+python -m src.main --beck --max-cycles 5
+```
+
+See [Configurable Physics Backends](#configurable-physics-backends) for details on each backend.
 
 **Documentation**:
 - **[Beck Workflow Narrative](Docs/beck-workflow-narrative.md)**: Detailed explanation of each stage
