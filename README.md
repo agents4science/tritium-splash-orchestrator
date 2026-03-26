@@ -109,83 +109,83 @@ The patterns explored here—schema-driven composition, explicit provenance, LLM
 
 ## Quick Start
 
-1. Clone this repository
-2. Install dependencies: `pip install academy-py`
-3. Run the golden example: `python -m src.main`
-
-## Running Splash
-
-Splash supports multiple execution modes, from simple workflow execution to fully autonomous optimization campaigns.
-
-### Mode 1: Simple Workflow Example
-
-The easiest way to see Splash in action is to run the included example workflow. This workflow analyzes a lithium orthosilicate (Li4SiO4) tritium breeding blanket: it sets up the geometry, runs a neutron transport simulation, analyzes tritium retention in the material, and computes the overall Tritium Breeding Ratio (TBR). You can override parameters like temperature or material to explore different configurations.
-
 ```bash
-# Run the golden example
-python -m src.main
+# Clone and install
+git clone https://github.com/agents4science/tritium-splash-orchestrator.git
+cd tritium-splash-orchestrator
+pip install -e .
 
-# Run with parameter overrides
-python -m src.main --param temperature_kelvin=850 --param blanket_material=Li2TiO3
-
-# Output as JSON
-python -m src.main --json
+# Run Beck's cyclic tritium optimization (the main demonstration)
+python -m src.main --beck --max-cycles 5
 ```
 
-See [examples/sample-output/standard-execution.md](examples/sample-output/standard-execution.md) for sample output.
+<a id="beck"></a>
 
-### Mode 2: Planning (LLM generates workflow)
+## Beck's Cyclic Tritium Optimization
 
-Instead of writing a workflow composition by hand, describe your scientific objective in natural language and let an LLM design the workflow for you. The Director agent analyzes your objective, selects appropriate simulation steps from available services, determines the correct execution order, and generates a valid composition JSON. This is useful when you know *what* you want to achieve (e.g., "find optimal blanket thickness") but not the exact sequence of simulations needed to get there.
+The primary demonstration of Splash is **Beck's cyclic workflow**—a sophisticated multi-stage optimization loop for tritium breeding. It coordinates four scientific domains (Neutronics, Chemistry, Quantum, Additive optimization) with an LLM director that analyzes results and adjusts parameters each cycle.
+
+![Beck Workflow Diagram](Docs/beck-workflow-diagram.png)
+
+```bash
+# Run with default settings (surrogate physics, mock LLM)
+python -m src.main --beck --max-cycles 5
+
+# With real backends (requires API keys / HPC)
+SPLASH_CHEMISTRY_BACKEND=mace \
+SPLASH_DATA_BACKEND=mp \
+OPENAI_MODEL=gpt-4 \
+python -m src.main --beck --max-cycles 5
+```
+
+**What happens**: Each cycle runs neutronics (TBR calculation), chemistry (tritium species distribution), quantum corrections (binding energies), and additive optimization (Be addition to convert TF→T2). The LLM director then decides whether to continue, converge, or fail—and recommends parameter changes for the next cycle.
+
+**Documentation**:
+- **[Beck Workflow Narrative](Docs/beck-workflow-narrative.md)**: Detailed explanation of each stage
+- **[Beck Physics Model](Docs/beck-physics-model.md)**: Surrogate model documentation
+- **[Example Campaign Report](examples/sample-output/beck-campaign-report.md)**: Full run with LLM reasoning
+- **[Backend Comparison Report](BACKEND_COMPARISON_REPORT.md)**: Comparison of MACE, PySCF, Materials Project backends and GPT-4 vs GPT-4o-mini
+
+---
+
+## Other Execution Modes
+
+Splash also supports simpler execution modes for development and exploration.
+
+### Simple Workflow
+
+Run a single workflow without optimization:
+
+```bash
+python -m src.main
+python -m src.main --param temperature_kelvin=850
+```
+
+### LLM Planning
+
+Let an LLM design a workflow from a natural language objective:
 
 ```bash
 python -m src.main --plan "maximize TBR for Li4SiO4 blanket"
 ```
 
-See [examples/sample-output/planning-mode.md](examples/sample-output/planning-mode.md) for sample output.
+### Execution with Analysis
 
-### Mode 3: Execution with Analysis
-
-Run a workflow and then have an LLM interpret the results in scientific context. After the simulation completes, the Director agent examines all outputs—tritium production rates, retention fractions, breeding ratios—and provides a plain-language explanation of what the numbers mean physically. It assesses whether objectives were met, identifies potential issues (e.g., high retention limiting TBR), and suggests concrete parameter changes for improvement. This bridges the gap between raw simulation output and actionable scientific insight.
+Run a workflow and have an LLM interpret results:
 
 ```bash
 python -m src.main --analyze
 ```
 
-See [examples/sample-output/analysis-mode.md](examples/sample-output/analysis-mode.md) for sample output.
+### Generic Campaign
 
-### Mode 4: Autonomous Campaign
-
-Run a fully autonomous optimization loop where the LLM iteratively refines parameters to achieve a target objective. The Director agent starts with an initial configuration, runs the simulation, analyzes results, and decides what to try next—adjusting temperature, enrichment levels, or material choices based on observed trends. This continues until the objective is met (e.g., TBR exceeds 1.1) or the iteration limit is reached. Campaign state is saved to JSON files, allowing interrupted campaigns to be resumed later.
+Run an autonomous optimization loop for any objective:
 
 ```bash
 python -m src.main --campaign "achieve TBR > 1.1" --max-iterations 5
 ```
 
-See [examples/sample-output/campaign-mode.md](examples/sample-output/campaign-mode.md) for sample output.
-
-<a id="beck"></a>
-
-### Mode 5: Beck's Cyclic Tritium Optimization
-
-Run Tom Beck's multi-stage cyclic workflow for tritium breeding optimization. This workflow implements a sophisticated optimization loop across three scientific domains—Phase Diagrams/Neutronics, Chemistry, and Quantum Computing—with conditional stage execution and multi-objective optimization.
-
-![Beck Workflow Diagram](Docs/beck-workflow-diagram.png)
-
-For a detailed explanation of each stage, see the **[Beck Workflow Narrative](Docs/beck-workflow-narrative.md)**.
-
-See also:
-- **[Beck Physics Model](Docs/beck-physics-model.md)**: Detailed documentation of the surrogate physics model
-- **[Example Campaign Report](examples/sample-output/beck-campaign-report.md)**: Generated via `python -m src.report -a` (includes execution timeline, LLM reasoning, and full prompts/responses)
-- **[Backend Comparison Report](BACKEND_COMPARISON_REPORT.md)**: Systematic comparison of physics backends (MACE, PySCF, Materials Project) and LLM directors (GPT-4, GPT-4o-mini)
-
-```bash
-# Run Beck's cyclic optimization
-python -m src.main --beck --max-cycles 5
-
-# With custom parameters
-python -m src.main --beck --max-cycles 10 --param temperature_k=950
-```
+See [examples/sample-output/](examples/sample-output/) for sample outputs from each mode.
 
 ## Configurable Physics Backends
 
