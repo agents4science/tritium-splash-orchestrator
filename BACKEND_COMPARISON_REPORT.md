@@ -91,7 +91,7 @@ python -m src.main --beck --max-cycles 10
 
 **How to interpret this figure:**
 
-- **Top-left (Pareto Front)**: Labels C1-C5 show cycle progression. Notice C4 achieved the best heat transport (72.7%) while C3 achieved the best TBR (1.16). This is the Pareto trade-off.
+- **Top-left (Pareto Front)**: Labels C1-C5 show cycle progression. C4 achieved both the best TBR (1.164) and best heat transport (72.7%), representing the optimal configuration found by GPT-4.
 
 - **Top-right (Optimization Progress)**: Shows all three objectives over cycles. TBR stays above 1.0 (red line), T2 yield stays above 85% (green line). Heat transport (orange) improves from cycle 1 to cycle 4.
 
