@@ -35,16 +35,17 @@ def plot_pareto_front(campaign: dict, ax: plt.Axes | None = None, label: str = "
     if ax is None:
         fig, ax = plt.subplots(figsize=(8, 6))
 
-    pareto = campaign.get("pareto_front", [])
+    # Always use history to show all cycles, not just Pareto-optimal
+    history = campaign.get("history", [])
+    pareto = [
+        {
+            "scores": h.get("result", {}).get("outputs", {}),
+            "cycle": h.get("iteration", i+1)
+        }
+        for i, h in enumerate(history)
+    ]
     if not pareto:
-        # Fall back to history
-        pareto = [
-            {
-                "scores": h.get("result", {}).get("outputs", {}),
-                "cycle": h.get("iteration", i+1)
-            }
-            for i, h in enumerate(campaign.get("history", []))
-        ]
+        pareto = campaign.get("pareto_front", [])
 
     tbr = []
     heat = []
@@ -63,15 +64,22 @@ def plot_pareto_front(campaign: dict, ax: plt.Axes | None = None, label: str = "
 
     scatter = ax.scatter(tbr, heat, s=sizes, alpha=0.7, label=label or campaign.get("id", "Campaign"))
 
-    # Add cycle annotations
+    # Add cycle annotations with alternating offsets to avoid overlap
+    offsets = [(5, 5), (-15, -10), (5, -10), (-15, 5), (5, 5)]
     for i, (x, y, c) in enumerate(zip(tbr, heat, cycles)):
-        ax.annotate(f"C{c}", (x, y), textcoords="offset points", xytext=(5, 5), fontsize=8)
+        offset = offsets[i % len(offsets)]
+        ax.annotate(f"C{c}", (x, y), textcoords="offset points", xytext=offset, fontsize=9, fontweight='bold')
 
     ax.set_xlabel("Tritium Breeding Ratio (TBR)")
     ax.set_ylabel("Heat Transport Efficiency")
     ax.set_title("Pareto Front: TBR vs Heat Transport\n(marker size ∝ neutron shielding)")
     ax.axvline(x=1.0, color='r', linestyle='--', alpha=0.5, label="TBR = 1.0 (self-sufficient)")
     ax.grid(True, alpha=0.3)
+
+    # Add margin to show all points
+    if heat:
+        y_margin = (max(heat) - min(heat)) * 0.15 or 0.01
+        ax.set_ylim(min(heat) - y_margin, max(heat) + y_margin)
 
     return ax
 
