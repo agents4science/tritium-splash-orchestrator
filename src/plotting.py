@@ -18,6 +18,7 @@ from typing import Any
 
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
+from matplotlib.ticker import MaxNLocator
 import numpy as np
 
 
@@ -138,6 +139,7 @@ def plot_optimization_progress(campaign: dict, ax: plt.Axes | None = None) -> pl
 
     ax.set_xlabel("Cycle")
     ax.set_ylabel("Metric Value")
+    ax.xaxis.set_major_locator(MaxNLocator(integer=True))
     ax.set_title(f"Optimization Progress - Campaign {campaign.get('id', 'Unknown')[:8]}")
     ax.legend(loc="best")
     ax.grid(True, alpha=0.3)
@@ -239,6 +241,7 @@ def plot_backend_comparison(campaigns: list[dict], labels: list[str], save_path:
     ax2.axhline(y=0.85, color='g', linestyle='--', alpha=0.5, label="Threshold")
     ax2.set_xlabel("Cycle")
     ax2.set_ylabel("T2 Yield (after additives)")
+    ax2.xaxis.set_major_locator(MaxNLocator(integer=True))
     ax2.set_title("T2 Yield Progress")
     ax2.legend()
     ax2.grid(True, alpha=0.3)
@@ -279,6 +282,7 @@ def plot_backend_comparison(campaigns: list[dict], labels: list[str], save_path:
     ax4.axhline(y=0.95, color='r', linestyle='--', alpha=0.5, label="DFT threshold")
     ax4.set_xlabel("Cycle")
     ax4.set_ylabel("DFT/ML Accuracy")
+    ax4.xaxis.set_major_locator(MaxNLocator(integer=True))
     ax4.set_title("Chemistry Accuracy Over Cycles")
     ax4.legend()
     ax4.grid(True, alpha=0.3)
