@@ -176,6 +176,30 @@ See [Configurable Physics Backends](#configurable-physics-backends) for details 
 - **[Example Campaign Report](examples/sample-output/beck-campaign-report.md)**: Full run with LLM reasoning
 - **[Backend Comparison Report](BACKEND_COMPARISON_REPORT.md)**: Comparison of MACE, PySCF, Materials Project backends and GPT-4 vs GPT-4o-mini
 
+### Potential Next Steps
+
+The current implementation is a working prototype. Key areas for development:
+
+**Scientific Validation**
+- Get domain expert review (Beck, others) of the physics model and optimization logic
+- Validate that surrogate model behavior aligns with real physics
+- Review LLM prompts for scientific accuracy and appropriate domain context
+
+**HPC Integration**
+- Deploy OpenMC for real Monte Carlo neutronics (currently surrogate only)
+- Run on ALCF systems (Polaris, Sophia) via Globus Compute—infrastructure is in place, pending access
+- Enable LBNL and OLCF to run components as part of multi-site demo
+- Switch from OpenAI to Argonne inference service for LLM calls
+
+**Architecture**
+- Introduce parallelism (concurrent stage execution where dependencies allow)
+- Align data sources and codes with broader Splash project components
+- Add provenance tracking for full reproducibility
+
+**Testing**
+- Validate physics outputs against known benchmarks
+- Add unit tests for scientific correctness (not just integration tests)
+
 ---
 
 ## Other Execution Modes
