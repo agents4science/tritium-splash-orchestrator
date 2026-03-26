@@ -1,6 +1,6 @@
 # Backend and LLM Comparison Report
 
-> Comparison of physics backends (Surrogate vs MACE) and LLM directors (Mock vs GPT-4o-mini vs GPT-4) for Beck's cyclic tritium breeding optimization.
+> Systematic comparison of physics backends and LLM directors for Beck's cyclic tritium breeding optimization.
 
 ---
 
@@ -8,14 +8,20 @@
 
 **Problem**: Fusion reactors must breed their own tritium fuel from lithium blankets. This requires optimizing multiple competing objectives: tritium breeding ratio (TBR > 1.0 for self-sufficiency), heat transport efficiency, neutron shielding, and extractable T2 yield.
 
-**Approach**: We evaluated two axes of configuration:
-- **Physics Backends**: Surrogate (fast empirical model) vs MACE (neural network potential)
-- **LLM Directors**: Mock (no optimization) vs GPT-4o-mini vs GPT-4
+**What We Compared**:
 
-**Key Finding**: **MACE + GPT-4** achieves the best results:
-- 20% higher T2 yield (93% vs 74%) from MACE's accurate chemistry
-- 3% better heat transport from GPT-4's intelligent parameter tuning
-- TBR maintained above self-sufficiency threshold (1.16 > 1.0)
+| Component | Options Tested |
+|-----------|---------------|
+| **Chemistry** | Surrogate vs MACE neural network |
+| **Quantum** | Surrogate vs PySCF CCSD(T) |
+| **Data** | ORNL literature vs Materials Project API |
+| **LLM Director** | Mock vs GPT-4o-mini vs GPT-4 |
+
+**Key Findings**:
+- **MACE chemistry**: 20% higher T2 yield (93% vs 74%) with 95% DFT accuracy
+- **GPT-4 director**: 3% better heat transport through intelligent parameter tuning
+- **Materials Project data**: Validates literature values; enables querying 150k+ materials
+- **PySCF quantum**: Provides computed T-F bond corrections (0.06 eV) vs empirical estimates
 
 ---
 
