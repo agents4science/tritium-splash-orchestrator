@@ -111,6 +111,10 @@ class MACEChemistryBackend(ChemistryBackend):
     def name(self) -> str:
         return "mace"
 
+    @property
+    def location(self) -> str:
+        return "local"
+
     def is_available(self) -> bool:
         """Check if MACE is installed."""
         if self._mace_available is not None:

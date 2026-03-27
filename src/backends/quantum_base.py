@@ -99,6 +99,12 @@ class QuantumBackend(ABC):
         """Backend identifier for logging and status reporting."""
         pass
 
+    @property
+    @abstractmethod
+    def location(self) -> str:
+        """Where this backend runs (e.g., 'local', 'Sophia @ ALCF')."""
+        pass
+
     @abstractmethod
     def compute_corrections(
         self,

@@ -1,0 +1,47 @@
+# SPLASH Configuration File
+# Copy to splash.yaml and customize for your setup
+#
+# Environment variables override these settings:
+#   SPLASH_NEUTRONICS_TYPE, SPLASH_NEUTRONICS_SITE, etc.
+
+backends:
+  neutronics:
+    type: surrogate    # surrogate | real | openmc
+    site: local        # local | sophia | polaris
+
+  chemistry:
+    type: surrogate    # surrogate | real | mace
+    site: local        # local | sophia
+
+  quantum:
+    type: surrogate    # surrogate | real | pyscf
+    site: local        # local | sophia
+
+  data:
+    type: surrogate    # surrogate | real | mp
+    site: local        # always local (API calls)
+
+# Remote execution sites (Globus Compute endpoints)
+sites:
+  sophia:
+    endpoint: "fad4d968-8c9a-45ce-9fb4-60a9ab90be60"  # Sophia MEP
+    account: "APSDataAnalysis"
+    queue: "by-gpu"
+    # config_key: "module load conda; conda activate gc_test"  # optional
+
+  polaris:
+    endpoint: "your-polaris-endpoint-uuid"
+    account: "your-allocation"
+    queue: "debug"
+
+# Example configurations:
+#
+# Development (fast, no HPC):
+#   All backends: type=surrogate, site=local
+#
+# Production with MACE on Sophia:
+#   chemistry: type=real, site=sophia
+#   others: type=surrogate, site=local
+#
+# Full HPC workflow:
+#   All backends: type=real, site=sophia

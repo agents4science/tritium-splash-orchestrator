@@ -171,6 +171,12 @@ class DataBackend(ABC):
         """Backend identifier for logging and status reporting."""
         pass
 
+    @property
+    @abstractmethod
+    def location(self) -> str:
+        """Where this backend runs (e.g., 'local', 'Materials Project API')."""
+        pass
+
     @abstractmethod
     def query_materials(
         self,

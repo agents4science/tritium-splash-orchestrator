@@ -4,69 +4,46 @@ This module provides pluggable backend systems for physics calculations,
 allowing the same workflow code to run with either surrogate physics (fast,
 for development) or real simulation codes (accurate, for production/HPC).
 
-Neutronics Backends:
-    - surrogate: BeckPhysicsModel (default, instant)
-    - openmc: Real Monte Carlo neutron transport
-    - globus: OpenMC on Polaris via Globus Compute
+Configuration:
+    Backends are configured via splash.yaml or environment variables.
+    Each backend has two settings:
+    - type: What code to run (surrogate, real, or specific: openmc, mace, pyscf, mp)
+    - site: Where to run it (local, sophia, polaris)
 
-Chemistry Backends:
-    - surrogate: BeckPhysicsModel (default, instant)
-    - mace: MACE neural network potential with Arrhenius kinetics
-    - globus: MACE on Polaris GPUs via Globus Compute
+    See src/config.py for full configuration documentation.
 
-Quantum Backends:
-    - surrogate: BeckPhysicsModel (default, instant)
-    - pyscf: PySCF CCSD(T) for accurate energy corrections
-    - globus: PySCF on Polaris via Globus Compute
+Example splash.yaml:
+    backends:
+      neutronics:
+        type: real
+        site: sophia
+      chemistry:
+        type: real
+        site: sophia
 
-Data Backends:
-    - surrogate: In-memory catalog (default, instant)
-    - mp: Materials Project API for real material data
+Example environment variables:
+    SPLASH_NEUTRONICS_TYPE=real
+    SPLASH_NEUTRONICS_SITE=sophia
+    SPLASH_CHEMISTRY_TYPE=real
+    SPLASH_CHEMISTRY_SITE=sophia
 
-Usage:
-    from src.backends import (
-        get_backend, get_chemistry_backend,
-        get_quantum_backend, get_data_backend
-    )
-
-    # Neutronics (uses SPLASH_NEUTRONICS_BACKEND env var)
-    neutronics = get_backend()
-
-    # Chemistry (uses SPLASH_CHEMISTRY_BACKEND env var)
-    chemistry = get_chemistry_backend()
-
-    # Quantum (uses SPLASH_QUANTUM_BACKEND env var)
-    quantum = get_quantum_backend()
-
-    # Data (uses SPLASH_DATA_BACKEND env var)
-    data = get_data_backend()
-
-Environment Variables:
-    SPLASH_NEUTRONICS_BACKEND: "surrogate" (default), "openmc", or "globus"
-    SPLASH_CHEMISTRY_BACKEND: "surrogate" (default), "mace", or "globus"
-    SPLASH_QUANTUM_BACKEND: "surrogate" (default), "pyscf", or "globus"
-    SPLASH_DATA_BACKEND: "surrogate" (default) or "mp"
-    GLOBUS_COMPUTE_ENDPOINT: UUID of Globus Compute endpoint (for "globus" backends)
-    OPENMC_CROSS_SECTIONS: Path to OpenMC nuclear data
-    MACE_MODEL_PATH: Path to MACE model checkpoint
-    MP_API_KEY: Materials Project API key
-
-Example (local development):
-    python -m src.main --beck --max-cycles 5
-
-Example (local with MACE):
-    SPLASH_CHEMISTRY_BACKEND=mace python -m src.main --beck --max-cycles 5
-
-Example (Polaris via Globus Compute):
-    export GLOBUS_COMPUTE_ENDPOINT=<your-endpoint-uuid>
-    export SPLASH_NEUTRONICS_BACKEND=globus
-    export SPLASH_CHEMISTRY_BACKEND=globus
-    export SPLASH_QUANTUM_BACKEND=globus
-    python -m src.main --beck --max-cycles 5
+Legacy environment variables (still supported):
+    SPLASH_NEUTRONICS_BACKEND=globus  # Maps to type=real, site=sophia
+    GLOBUS_COMPUTE_ENDPOINT=<uuid>
 """
 
 import os
 from typing import Literal
+
+# Configuration
+from ..config import (
+    get_config,
+    get_backend_config,
+    get_site_config,
+    is_remote,
+    reset_config,
+    load_config,
+)
 
 # Neutronics backends
 from .base import NeutronicsBackend, TransportResult
@@ -126,23 +103,17 @@ __all__ = [
 
 
 # =============================================================================
-# Globus Compute Availability
+# Availability Checks
 # =============================================================================
 
 def is_globus_available() -> bool:
     """Check if Globus Compute is available and endpoint is configured."""
     try:
-        from src.compute import is_available
-        return is_available()
+        from globus_compute_sdk import Executor
+        config = get_config()
+        return len(config.sites) > 0
     except ImportError:
         return False
-
-# =============================================================================
-# Neutronics Backend Management
-# =============================================================================
-
-_configured_neutronics_backend: str | None = None
-_neutronics_backend_instance: NeutronicsBackend | None = None
 
 
 def is_openmc_available() -> bool:
@@ -154,88 +125,6 @@ def is_openmc_available() -> bool:
         return False
 
 
-def configure_backend(
-    backend: Literal["surrogate", "openmc", "globus", "auto"] = "auto",
-    **kwargs,
-) -> str:
-    """Configure which neutronics backend to use."""
-    global _configured_neutronics_backend, _neutronics_backend_instance
-
-    if backend == "auto":
-        if is_globus_available():
-            backend = "globus"
-        elif is_openmc_available():
-            backend = "openmc"
-        else:
-            backend = "surrogate"
-
-    _configured_neutronics_backend = backend
-    _neutronics_backend_instance = None
-    return backend
-
-
-def get_backend(backend: str | None = None) -> NeutronicsBackend:
-    """Get or create the configured neutronics backend instance.
-
-    Backend selection priority:
-    1. Explicit `backend` argument
-    2. Value set by configure_backend()
-    3. SPLASH_NEUTRONICS_BACKEND environment variable
-    4. Default: "surrogate"
-    """
-    global _neutronics_backend_instance
-
-    backend_name = (
-        backend
-        or _configured_neutronics_backend
-        or os.environ.get("SPLASH_NEUTRONICS_BACKEND", "surrogate").lower()
-    )
-
-    if _neutronics_backend_instance is not None and _neutronics_backend_instance.name == backend_name:
-        return _neutronics_backend_instance
-
-    if backend_name == "globus":
-        try:
-            from .globus_neutronics import GlobusNeutronicsBackend
-            _neutronics_backend_instance = GlobusNeutronicsBackend()
-            if not _neutronics_backend_instance.is_available():
-                print("[Backend] WARNING: Globus Compute not available, falling back to surrogate")
-                _neutronics_backend_instance = SurrogateBackend()
-        except ImportError:
-            print("[Backend] WARNING: Globus Compute SDK not found, falling back to surrogate")
-            _neutronics_backend_instance = SurrogateBackend()
-    elif backend_name == "openmc":
-        try:
-            from .openmc_backend import OpenMCBackend
-            _neutronics_backend_instance = OpenMCBackend()
-            if not _neutronics_backend_instance.is_available():
-                print("[Backend] WARNING: OpenMC not available, falling back to surrogate")
-                _neutronics_backend_instance = SurrogateBackend()
-        except ImportError:
-            print("[Backend] WARNING: OpenMC not found, falling back to surrogate")
-            _neutronics_backend_instance = SurrogateBackend()
-    else:
-        _neutronics_backend_instance = SurrogateBackend()
-
-    print(f"[Backend] Using {_neutronics_backend_instance.name} neutronics backend")
-    return _neutronics_backend_instance
-
-
-def reset_backend() -> None:
-    """Reset neutronics backend instance."""
-    global _neutronics_backend_instance, _configured_neutronics_backend
-    _neutronics_backend_instance = None
-    _configured_neutronics_backend = None
-
-
-# =============================================================================
-# Chemistry Backend Management
-# =============================================================================
-
-_configured_chemistry_backend: str | None = None
-_chemistry_backend_instance: ChemistryBackend | None = None
-
-
 def is_mace_available() -> bool:
     """Check if MACE is installed."""
     try:
@@ -243,88 +132,6 @@ def is_mace_available() -> bool:
         return True
     except ImportError:
         return False
-
-
-def configure_chemistry_backend(
-    backend: Literal["surrogate", "mace", "globus", "auto"] = "auto",
-    **kwargs,
-) -> str:
-    """Configure which chemistry backend to use."""
-    global _configured_chemistry_backend, _chemistry_backend_instance
-
-    if backend == "auto":
-        if is_globus_available():
-            backend = "globus"
-        elif is_mace_available():
-            backend = "mace"
-        else:
-            backend = "surrogate"
-
-    _configured_chemistry_backend = backend
-    _chemistry_backend_instance = None
-    return backend
-
-
-def get_chemistry_backend(backend: str | None = None) -> ChemistryBackend:
-    """Get or create the configured chemistry backend instance.
-
-    Backend selection priority:
-    1. Explicit `backend` argument
-    2. Value set by configure_chemistry_backend()
-    3. SPLASH_CHEMISTRY_BACKEND environment variable
-    4. Default: "surrogate"
-    """
-    global _chemistry_backend_instance
-
-    backend_name = (
-        backend
-        or _configured_chemistry_backend
-        or os.environ.get("SPLASH_CHEMISTRY_BACKEND", "surrogate").lower()
-    )
-
-    if _chemistry_backend_instance is not None and _chemistry_backend_instance.name == backend_name:
-        return _chemistry_backend_instance
-
-    if backend_name == "globus":
-        try:
-            from .globus_chemistry import GlobusChemistryBackend
-            _chemistry_backend_instance = GlobusChemistryBackend()
-            if not _chemistry_backend_instance.is_available():
-                print("[Backend] WARNING: Globus Compute not available, falling back to surrogate")
-                _chemistry_backend_instance = SurrogateChemistryBackend()
-        except ImportError:
-            print("[Backend] WARNING: Globus Compute SDK not found, falling back to surrogate")
-            _chemistry_backend_instance = SurrogateChemistryBackend()
-    elif backend_name == "mace":
-        try:
-            from .chemistry_mace import MACEChemistryBackend
-            _chemistry_backend_instance = MACEChemistryBackend()
-            if not _chemistry_backend_instance.is_available():
-                print("[Backend] WARNING: MACE not available, falling back to surrogate")
-                _chemistry_backend_instance = SurrogateChemistryBackend()
-        except ImportError:
-            print("[Backend] WARNING: MACE not found, falling back to surrogate")
-            _chemistry_backend_instance = SurrogateChemistryBackend()
-    else:
-        _chemistry_backend_instance = SurrogateChemistryBackend()
-
-    print(f"[Backend] Using {_chemistry_backend_instance.name} chemistry backend")
-    return _chemistry_backend_instance
-
-
-def reset_chemistry_backend() -> None:
-    """Reset chemistry backend instance."""
-    global _chemistry_backend_instance, _configured_chemistry_backend
-    _chemistry_backend_instance = None
-    _configured_chemistry_backend = None
-
-
-# =============================================================================
-# Quantum Backend Management
-# =============================================================================
-
-_configured_quantum_backend: str | None = None
-_quantum_backend_instance: QuantumBackend | None = None
 
 
 def is_pyscf_available() -> bool:
@@ -336,88 +143,6 @@ def is_pyscf_available() -> bool:
         return False
 
 
-def configure_quantum_backend(
-    backend: Literal["surrogate", "pyscf", "globus", "auto"] = "auto",
-    **kwargs,
-) -> str:
-    """Configure which quantum backend to use."""
-    global _configured_quantum_backend, _quantum_backend_instance
-
-    if backend == "auto":
-        if is_globus_available():
-            backend = "globus"
-        elif is_pyscf_available():
-            backend = "pyscf"
-        else:
-            backend = "surrogate"
-
-    _configured_quantum_backend = backend
-    _quantum_backend_instance = None
-    return backend
-
-
-def get_quantum_backend(backend: str | None = None) -> QuantumBackend:
-    """Get or create the configured quantum backend instance.
-
-    Backend selection priority:
-    1. Explicit `backend` argument
-    2. Value set by configure_quantum_backend()
-    3. SPLASH_QUANTUM_BACKEND environment variable
-    4. Default: "surrogate"
-    """
-    global _quantum_backend_instance
-
-    backend_name = (
-        backend
-        or _configured_quantum_backend
-        or os.environ.get("SPLASH_QUANTUM_BACKEND", "surrogate").lower()
-    )
-
-    if _quantum_backend_instance is not None and _quantum_backend_instance.name == backend_name:
-        return _quantum_backend_instance
-
-    if backend_name == "globus":
-        try:
-            from .globus_quantum import GlobusQuantumBackend
-            _quantum_backend_instance = GlobusQuantumBackend()
-            if not _quantum_backend_instance.is_available():
-                print("[Backend] WARNING: Globus Compute not available, falling back to surrogate")
-                _quantum_backend_instance = SurrogateQuantumBackend()
-        except ImportError:
-            print("[Backend] WARNING: Globus Compute SDK not found, falling back to surrogate")
-            _quantum_backend_instance = SurrogateQuantumBackend()
-    elif backend_name == "pyscf":
-        try:
-            from .quantum_pyscf import PySCFQuantumBackend
-            _quantum_backend_instance = PySCFQuantumBackend()
-            if not _quantum_backend_instance.is_available():
-                print("[Backend] WARNING: PySCF not available, falling back to surrogate")
-                _quantum_backend_instance = SurrogateQuantumBackend()
-        except ImportError:
-            print("[Backend] WARNING: PySCF not found, falling back to surrogate")
-            _quantum_backend_instance = SurrogateQuantumBackend()
-    else:
-        _quantum_backend_instance = SurrogateQuantumBackend()
-
-    print(f"[Backend] Using {_quantum_backend_instance.name} quantum backend")
-    return _quantum_backend_instance
-
-
-def reset_quantum_backend() -> None:
-    """Reset quantum backend instance."""
-    global _quantum_backend_instance, _configured_quantum_backend
-    _quantum_backend_instance = None
-    _configured_quantum_backend = None
-
-
-# =============================================================================
-# Data Backend Management
-# =============================================================================
-
-_configured_data_backend: str | None = None
-_data_backend_instance: DataBackend | None = None
-
-
 def is_mp_available() -> bool:
     """Check if Materials Project API is available."""
     try:
@@ -427,60 +152,353 @@ def is_mp_available() -> bool:
         return False
 
 
-def configure_data_backend(
-    backend: Literal["surrogate", "mp", "auto"] = "auto",
-    **kwargs,
-) -> str:
-    """Configure which data backend to use."""
-    global _configured_data_backend, _data_backend_instance
+# =============================================================================
+# Neutronics Backend Management
+# =============================================================================
 
-    if backend == "auto":
-        backend = "mp" if is_mp_available() else "surrogate"
-
-    _configured_data_backend = backend
-    _data_backend_instance = None
-    return backend
+_neutronics_backend_instance: NeutronicsBackend | None = None
 
 
-def get_data_backend(backend: str | None = None) -> DataBackend:
-    """Get or create the configured data backend instance.
+def configure_backend(
+    backend_type: Literal["surrogate", "real", "openmc", "auto"] = "auto",
+    site: Literal["local", "sophia", "polaris"] = "local",
+) -> tuple[str, str]:
+    """Configure which neutronics backend to use.
 
-    Backend selection priority:
-    1. Explicit `backend` argument
-    2. Value set by configure_data_backend()
-    3. SPLASH_DATA_BACKEND environment variable
-    4. Default: "surrogate"
+    Args:
+        backend_type: What code to run
+        site: Where to run it
+
+    Returns:
+        Tuple of (resolved_type, resolved_site)
     """
+    global _neutronics_backend_instance
+    _neutronics_backend_instance = None
+
+    if backend_type == "auto":
+        if site != "local" and is_globus_available():
+            backend_type = "real"
+        elif is_openmc_available():
+            backend_type = "openmc"
+        else:
+            backend_type = "surrogate"
+
+    # Store in environment for consistency
+    os.environ["SPLASH_NEUTRONICS_TYPE"] = backend_type
+    os.environ["SPLASH_NEUTRONICS_SITE"] = site
+    reset_config()
+
+    return backend_type, site
+
+
+def get_backend() -> NeutronicsBackend:
+    """Get or create the configured neutronics backend instance.
+
+    Configuration priority:
+    1. Environment variables (SPLASH_NEUTRONICS_TYPE, SPLASH_NEUTRONICS_SITE)
+    2. Config file (splash.yaml)
+    3. Defaults (surrogate, local)
+    """
+    global _neutronics_backend_instance
+
+    if _neutronics_backend_instance is not None:
+        return _neutronics_backend_instance
+
+    config = get_backend_config("neutronics")
+    backend_type = config.type
+    site = config.site
+
+    # Normalize "real" to specific backend
+    if backend_type == "real":
+        backend_type = "openmc"
+
+    # Remote execution
+    if site != "local":
+        site_config = get_site_config(site)
+        if site_config and site_config.endpoint:
+            try:
+                from .globus_neutronics import GlobusNeutronicsBackend
+                _neutronics_backend_instance = GlobusNeutronicsBackend(
+                    endpoint_id=site_config.endpoint
+                )
+                if _neutronics_backend_instance.is_available():
+                    print(f"[Backend] Neutronics: openmc @ {site}")
+                    return _neutronics_backend_instance
+                else:
+                    print(f"[Backend] WARNING: Globus Compute not available for {site}, falling back to surrogate")
+            except ImportError:
+                print("[Backend] WARNING: Globus Compute SDK not found, falling back to surrogate")
+        else:
+            print(f"[Backend] WARNING: Site '{site}' not configured, falling back to surrogate")
+
+    # Local execution
+    if backend_type == "openmc":
+        try:
+            from .openmc_backend import OpenMCBackend
+            _neutronics_backend_instance = OpenMCBackend()
+            if _neutronics_backend_instance.is_available():
+                print("[Backend] Neutronics: openmc @ local")
+                return _neutronics_backend_instance
+            else:
+                print("[Backend] WARNING: OpenMC not available, falling back to surrogate")
+        except ImportError:
+            print("[Backend] WARNING: OpenMC not found, falling back to surrogate")
+
+    # Fallback to surrogate
+    _neutronics_backend_instance = SurrogateBackend()
+    print("[Backend] Neutronics: surrogate @ local")
+    return _neutronics_backend_instance
+
+
+def reset_backend() -> None:
+    """Reset neutronics backend instance."""
+    global _neutronics_backend_instance
+    _neutronics_backend_instance = None
+
+
+# =============================================================================
+# Chemistry Backend Management
+# =============================================================================
+
+_chemistry_backend_instance: ChemistryBackend | None = None
+
+
+def configure_chemistry_backend(
+    backend_type: Literal["surrogate", "real", "mace", "auto"] = "auto",
+    site: Literal["local", "sophia", "polaris"] = "local",
+) -> tuple[str, str]:
+    """Configure which chemistry backend to use."""
+    global _chemistry_backend_instance
+    _chemistry_backend_instance = None
+
+    if backend_type == "auto":
+        if site != "local" and is_globus_available():
+            backend_type = "real"
+        elif is_mace_available():
+            backend_type = "mace"
+        else:
+            backend_type = "surrogate"
+
+    os.environ["SPLASH_CHEMISTRY_TYPE"] = backend_type
+    os.environ["SPLASH_CHEMISTRY_SITE"] = site
+    reset_config()
+
+    return backend_type, site
+
+
+def get_chemistry_backend() -> ChemistryBackend:
+    """Get or create the configured chemistry backend instance."""
+    global _chemistry_backend_instance
+
+    if _chemistry_backend_instance is not None:
+        return _chemistry_backend_instance
+
+    config = get_backend_config("chemistry")
+    backend_type = config.type
+    site = config.site
+
+    if backend_type == "real":
+        backend_type = "mace"
+
+    # Remote execution
+    if site != "local":
+        site_config = get_site_config(site)
+        if site_config and site_config.endpoint:
+            try:
+                from .globus_chemistry import GlobusChemistryBackend
+                _chemistry_backend_instance = GlobusChemistryBackend(
+                    endpoint_id=site_config.endpoint
+                )
+                if _chemistry_backend_instance.is_available():
+                    print(f"[Backend] Chemistry: mace @ {site}")
+                    return _chemistry_backend_instance
+                else:
+                    print(f"[Backend] WARNING: Globus Compute not available for {site}, falling back to surrogate")
+            except ImportError:
+                print("[Backend] WARNING: Globus Compute SDK not found, falling back to surrogate")
+        else:
+            print(f"[Backend] WARNING: Site '{site}' not configured, falling back to surrogate")
+
+    # Local execution
+    if backend_type == "mace":
+        try:
+            from .chemistry_mace import MACEChemistryBackend
+            _chemistry_backend_instance = MACEChemistryBackend()
+            if _chemistry_backend_instance.is_available():
+                print("[Backend] Chemistry: mace @ local")
+                return _chemistry_backend_instance
+            else:
+                print("[Backend] WARNING: MACE not available, falling back to surrogate")
+        except ImportError:
+            print("[Backend] WARNING: MACE not found, falling back to surrogate")
+
+    # Fallback
+    _chemistry_backend_instance = SurrogateChemistryBackend()
+    print("[Backend] Chemistry: surrogate @ local")
+    return _chemistry_backend_instance
+
+
+def reset_chemistry_backend() -> None:
+    """Reset chemistry backend instance."""
+    global _chemistry_backend_instance
+    _chemistry_backend_instance = None
+
+
+# =============================================================================
+# Quantum Backend Management
+# =============================================================================
+
+_quantum_backend_instance: QuantumBackend | None = None
+
+
+def configure_quantum_backend(
+    backend_type: Literal["surrogate", "real", "pyscf", "auto"] = "auto",
+    site: Literal["local", "sophia", "polaris"] = "local",
+) -> tuple[str, str]:
+    """Configure which quantum backend to use."""
+    global _quantum_backend_instance
+    _quantum_backend_instance = None
+
+    if backend_type == "auto":
+        if site != "local" and is_globus_available():
+            backend_type = "real"
+        elif is_pyscf_available():
+            backend_type = "pyscf"
+        else:
+            backend_type = "surrogate"
+
+    os.environ["SPLASH_QUANTUM_TYPE"] = backend_type
+    os.environ["SPLASH_QUANTUM_SITE"] = site
+    reset_config()
+
+    return backend_type, site
+
+
+def get_quantum_backend() -> QuantumBackend:
+    """Get or create the configured quantum backend instance."""
+    global _quantum_backend_instance
+
+    if _quantum_backend_instance is not None:
+        return _quantum_backend_instance
+
+    config = get_backend_config("quantum")
+    backend_type = config.type
+    site = config.site
+
+    if backend_type == "real":
+        backend_type = "pyscf"
+
+    # Remote execution
+    if site != "local":
+        site_config = get_site_config(site)
+        if site_config and site_config.endpoint:
+            try:
+                from .globus_quantum import GlobusQuantumBackend
+                _quantum_backend_instance = GlobusQuantumBackend(
+                    endpoint_id=site_config.endpoint
+                )
+                if _quantum_backend_instance.is_available():
+                    print(f"[Backend] Quantum: pyscf @ {site}")
+                    return _quantum_backend_instance
+                else:
+                    print(f"[Backend] WARNING: Globus Compute not available for {site}, falling back to surrogate")
+            except ImportError:
+                print("[Backend] WARNING: Globus Compute SDK not found, falling back to surrogate")
+        else:
+            print(f"[Backend] WARNING: Site '{site}' not configured, falling back to surrogate")
+
+    # Local execution
+    if backend_type == "pyscf":
+        try:
+            from .quantum_pyscf import PySCFQuantumBackend
+            _quantum_backend_instance = PySCFQuantumBackend()
+            if _quantum_backend_instance.is_available():
+                print("[Backend] Quantum: pyscf @ local")
+                return _quantum_backend_instance
+            else:
+                print("[Backend] WARNING: PySCF not available, falling back to surrogate")
+        except ImportError:
+            print("[Backend] WARNING: PySCF not found, falling back to surrogate")
+
+    # Fallback
+    _quantum_backend_instance = SurrogateQuantumBackend()
+    print("[Backend] Quantum: surrogate @ local")
+    return _quantum_backend_instance
+
+
+def reset_quantum_backend() -> None:
+    """Reset quantum backend instance."""
+    global _quantum_backend_instance
+    _quantum_backend_instance = None
+
+
+# =============================================================================
+# Data Backend Management
+# =============================================================================
+
+_data_backend_instance: DataBackend | None = None
+
+
+def configure_data_backend(
+    backend_type: Literal["surrogate", "real", "mp", "auto"] = "auto",
+    site: Literal["local"] = "local",  # Data is always local (API calls)
+) -> tuple[str, str]:
+    """Configure which data backend to use."""
+    global _data_backend_instance
+    _data_backend_instance = None
+
+    if backend_type == "auto":
+        backend_type = "mp" if is_mp_available() else "surrogate"
+
+    os.environ["SPLASH_DATA_TYPE"] = backend_type
+    os.environ["SPLASH_DATA_SITE"] = site
+    reset_config()
+
+    return backend_type, site
+
+
+def get_data_backend() -> DataBackend:
+    """Get or create the configured data backend instance."""
     global _data_backend_instance
 
-    backend_name = (
-        backend
-        or _configured_data_backend
-        or os.environ.get("SPLASH_DATA_BACKEND", "surrogate").lower()
-    )
-
-    if _data_backend_instance is not None and _data_backend_instance.name == backend_name:
+    if _data_backend_instance is not None:
         return _data_backend_instance
 
-    if backend_name == "mp":
+    config = get_backend_config("data")
+    backend_type = config.type
+
+    if backend_type in ("real", "mp"):
         try:
             from .data_mp import MaterialsProjectBackend
             _data_backend_instance = MaterialsProjectBackend()
-            if not _data_backend_instance.is_available():
+            if _data_backend_instance.is_available():
+                print("[Backend] Data: materials_project @ local")
+                return _data_backend_instance
+            else:
                 print("[Backend] WARNING: Materials Project not available, falling back to surrogate")
-                _data_backend_instance = SurrogateDataBackend()
         except ImportError:
             print("[Backend] WARNING: mp-api not found, falling back to surrogate")
-            _data_backend_instance = SurrogateDataBackend()
-    else:
-        _data_backend_instance = SurrogateDataBackend()
 
-    print(f"[Backend] Using {_data_backend_instance.name} data backend")
+    # Fallback
+    _data_backend_instance = SurrogateDataBackend()
+    print("[Backend] Data: surrogate @ local")
     return _data_backend_instance
 
 
 def reset_data_backend() -> None:
     """Reset data backend instance."""
-    global _data_backend_instance, _configured_data_backend
+    global _data_backend_instance
     _data_backend_instance = None
-    _configured_data_backend = None
+
+
+# =============================================================================
+# Convenience Functions
+# =============================================================================
+
+def reset_all_backends() -> None:
+    """Reset all backend instances and configuration."""
+    reset_backend()
+    reset_chemistry_backend()
+    reset_quantum_backend()
+    reset_data_backend()
+    reset_config()

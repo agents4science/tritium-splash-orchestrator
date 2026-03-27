@@ -34,6 +34,10 @@ class SurrogateQuantumBackend(QuantumBackend):
     def name(self) -> str:
         return "surrogate"
 
+    @property
+    def location(self) -> str:
+        return "local"
+
     def is_available(self) -> bool:
         """Surrogate is always available - no external dependencies."""
         return True

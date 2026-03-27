@@ -1,0 +1,284 @@
+"""Configuration management for SPLASH.
+
+Supports configuration via:
+1. Config file (splash.yaml or ~/.splash/config.yaml)
+2. Environment variables (override config file)
+
+Config File Structure:
+    backends:
+      neutronics:
+        type: real      # surrogate | real | openmc
+        site: sophia    # local | sophia | polaris
+      chemistry:
+        type: real      # surrogate | real | mace
+        site: sophia
+      quantum:
+        type: real      # surrogate | real | pyscf
+        site: sophia
+      data:
+        type: real      # surrogate | real | mp
+        site: local
+
+    sites:
+      sophia:
+        endpoint: <uuid>
+        account: APSDataAnalysis
+        queue: by-gpu
+        config_key: null  # optional
+      polaris:
+        endpoint: <uuid>
+        account: <account>
+
+Environment Variables (override config file):
+    SPLASH_NEUTRONICS_TYPE: surrogate | real
+    SPLASH_NEUTRONICS_SITE: local | sophia
+    SPLASH_CHEMISTRY_TYPE: surrogate | real
+    SPLASH_CHEMISTRY_SITE: local | sophia
+    SPLASH_QUANTUM_TYPE: surrogate | real
+    SPLASH_QUANTUM_SITE: local | sophia
+    SPLASH_DATA_TYPE: surrogate | real
+    SPLASH_CONFIG: path to config file
+
+    # Legacy (still supported, maps to type=real, site=globus endpoint)
+    SPLASH_NEUTRONICS_BACKEND: surrogate | globus
+    GLOBUS_COMPUTE_ENDPOINT: endpoint UUID
+    GLOBUS_COMPUTE_ACCOUNT: PBS account
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal
+
+# Optional YAML support
+try:
+    import yaml
+    YAML_AVAILABLE = True
+except ImportError:
+    YAML_AVAILABLE = False
+
+
+BackendType = Literal["surrogate", "real", "openmc", "mace", "pyscf", "mp"]
+SiteName = Literal["local", "sophia", "polaris"]
+
+
+@dataclass
+class SiteConfig:
+    """Configuration for a remote execution site."""
+    name: str
+    endpoint: str
+    account: str | None = None
+    queue: str = "by-gpu"
+    config_key: str | None = None
+
+
+@dataclass
+class BackendConfig:
+    """Configuration for a single backend."""
+    type: BackendType = "surrogate"
+    site: SiteName = "local"
+
+
+@dataclass
+class SplashConfig:
+    """Complete SPLASH configuration."""
+
+    # Backend configurations
+    neutronics: BackendConfig = field(default_factory=BackendConfig)
+    chemistry: BackendConfig = field(default_factory=BackendConfig)
+    quantum: BackendConfig = field(default_factory=BackendConfig)
+    data: BackendConfig = field(default_factory=BackendConfig)
+
+    # Site configurations
+    sites: dict[str, SiteConfig] = field(default_factory=dict)
+
+    def get_site(self, name: str) -> SiteConfig | None:
+        """Get site configuration by name."""
+        return self.sites.get(name)
+
+
+# Global config instance
+_config: SplashConfig | None = None
+
+
+def _find_config_file() -> Path | None:
+    """Find config file in standard locations."""
+    # Check environment variable first
+    env_path = os.environ.get("SPLASH_CONFIG")
+    if env_path:
+        path = Path(env_path)
+        if path.exists():
+            return path
+
+    # Check current directory
+    local_path = Path("splash.yaml")
+    if local_path.exists():
+        return local_path
+
+    # Check home directory
+    home_path = Path.home() / ".splash" / "config.yaml"
+    if home_path.exists():
+        return home_path
+
+    return None
+
+
+def _load_yaml_config(path: Path) -> dict:
+    """Load configuration from YAML file."""
+    if not YAML_AVAILABLE:
+        print(f"[Config] Warning: PyYAML not installed, cannot load {path}")
+        return {}
+
+    with open(path) as f:
+        return yaml.safe_load(f) or {}
+
+
+def _parse_backend_config(data: dict, name: str) -> BackendConfig:
+    """Parse backend configuration from dict."""
+    backend_data = data.get("backends", {}).get(name, {})
+    return BackendConfig(
+        type=backend_data.get("type", "surrogate"),
+        site=backend_data.get("site", "local"),
+    )
+
+
+def _parse_sites(data: dict) -> dict[str, SiteConfig]:
+    """Parse site configurations from dict."""
+    sites = {}
+    sites_data = data.get("sites", {})
+
+    for name, site_data in sites_data.items():
+        if isinstance(site_data, dict):
+            sites[name] = SiteConfig(
+                name=name,
+                endpoint=site_data.get("endpoint", ""),
+                account=site_data.get("account"),
+                queue=site_data.get("queue", "by-gpu"),
+                config_key=site_data.get("config_key"),
+            )
+
+    return sites
+
+
+def _apply_env_overrides(config: SplashConfig) -> None:
+    """Apply environment variable overrides to config."""
+
+    # Backend type overrides
+    for backend_name in ["neutronics", "chemistry", "quantum", "data"]:
+        backend = getattr(config, backend_name)
+
+        # New-style env vars: SPLASH_NEUTRONICS_TYPE, SPLASH_NEUTRONICS_SITE
+        type_env = os.environ.get(f"SPLASH_{backend_name.upper()}_TYPE")
+        site_env = os.environ.get(f"SPLASH_{backend_name.upper()}_SITE")
+
+        if type_env:
+            backend.type = type_env.lower()
+        if site_env:
+            backend.site = site_env.lower()
+
+        # Legacy env vars: SPLASH_NEUTRONICS_BACKEND=globus
+        legacy_env = os.environ.get(f"SPLASH_{backend_name.upper()}_BACKEND")
+        if legacy_env:
+            if legacy_env.lower() == "globus":
+                backend.type = "real"
+                backend.site = "sophia"  # Default remote site
+            elif legacy_env.lower() == "surrogate":
+                backend.type = "surrogate"
+                backend.site = "local"
+            else:
+                # Specific backend name (openmc, mace, pyscf, mp)
+                backend.type = legacy_env.lower()
+
+    # Site overrides from legacy env vars
+    endpoint = os.environ.get("GLOBUS_COMPUTE_ENDPOINT")
+    account = os.environ.get("GLOBUS_COMPUTE_ACCOUNT")
+    queue = os.environ.get("GLOBUS_COMPUTE_QUEUE", "by-gpu")
+    config_key = os.environ.get("GLOBUS_COMPUTE_CONFIG_KEY")
+
+    if endpoint:
+        # Create/update sophia site from env vars
+        config.sites["sophia"] = SiteConfig(
+            name="sophia",
+            endpoint=endpoint,
+            account=account,
+            queue=queue,
+            config_key=config_key,
+        )
+
+
+def load_config(reload: bool = False) -> SplashConfig:
+    """Load and return the SPLASH configuration.
+
+    Configuration is loaded once and cached. Use reload=True to force reload.
+
+    Priority (highest to lowest):
+    1. Environment variables
+    2. Config file (splash.yaml or ~/.splash/config.yaml)
+    3. Defaults (surrogate, local)
+    """
+    global _config
+
+    if _config is not None and not reload:
+        return _config
+
+    # Start with defaults
+    config = SplashConfig()
+
+    # Load from config file if available
+    config_path = _find_config_file()
+    if config_path:
+        print(f"[Config] Loading from {config_path}")
+        data = _load_yaml_config(config_path)
+
+        config.neutronics = _parse_backend_config(data, "neutronics")
+        config.chemistry = _parse_backend_config(data, "chemistry")
+        config.quantum = _parse_backend_config(data, "quantum")
+        config.data = _parse_backend_config(data, "data")
+        config.sites = _parse_sites(data)
+
+    # Apply environment variable overrides
+    _apply_env_overrides(config)
+
+    _config = config
+    return config
+
+
+def get_config() -> SplashConfig:
+    """Get the current configuration (loads if not already loaded)."""
+    return load_config()
+
+
+def reset_config() -> None:
+    """Reset configuration to force reload on next access."""
+    global _config
+    _config = None
+
+
+def get_backend_config(backend_name: str) -> BackendConfig:
+    """Get configuration for a specific backend."""
+    config = get_config()
+    return getattr(config, backend_name, BackendConfig())
+
+
+def get_site_config(site_name: str) -> SiteConfig | None:
+    """Get configuration for a specific site."""
+    config = get_config()
+    return config.get_site(site_name)
+
+
+def is_remote(backend_name: str) -> bool:
+    """Check if a backend is configured to run remotely."""
+    backend = get_backend_config(backend_name)
+    return backend.site != "local"
+
+
+def get_endpoint_for_backend(backend_name: str) -> str | None:
+    """Get the Globus Compute endpoint for a backend."""
+    backend = get_backend_config(backend_name)
+    if backend.site == "local":
+        return None
+
+    site = get_site_config(backend.site)
+    return site.endpoint if site else None

@@ -35,6 +35,9 @@ if TYPE_CHECKING:
 # Environment variable for endpoint UUID
 ENDPOINT_ENV_VAR = "GLOBUS_COMPUTE_ENDPOINT"
 
+# Environment variable for PBS/scheduler account (e.g., for Sophia MEP)
+ACCOUNT_ENV_VAR = "GLOBUS_COMPUTE_ACCOUNT"
+
 # Default endpoint (set after configuring on Polaris)
 DEFAULT_ENDPOINT = None
 
@@ -42,6 +45,14 @@ DEFAULT_ENDPOINT = None
 def get_endpoint_id() -> str | None:
     """Get the Globus Compute endpoint UUID from environment."""
     return os.environ.get(ENDPOINT_ENV_VAR, DEFAULT_ENDPOINT)
+
+
+def get_user_endpoint_config() -> dict | None:
+    """Get user endpoint config (e.g., PBS account) from environment."""
+    account = os.environ.get(ACCOUNT_ENV_VAR)
+    if account:
+        return {"account": account}
+    return None
 
 
 def is_available() -> bool:
@@ -65,6 +76,7 @@ def get_executor() -> "Executor":
         ImportError: If globus-compute-sdk is not installed
     """
     from globus_compute_sdk import Executor
+    from globus_compute_sdk.serialize import ComputeSerializer, CombinedCode
 
     endpoint_id = get_endpoint_id()
     if not endpoint_id:
@@ -73,7 +85,12 @@ def get_executor() -> "Executor":
             f"Set {ENDPOINT_ENV_VAR} environment variable."
         )
 
-    return Executor(endpoint_id=endpoint_id)
+    user_config = get_user_endpoint_config()
+    executor = Executor(endpoint_id=endpoint_id, user_endpoint_config=user_config)
+    # Use CombinedCode serializer for cross-Python-version compatibility
+    # (sends source code instead of bytecode)
+    executor.serializer = ComputeSerializer(strategy_code=CombinedCode())
+    return executor
 
 
 # Import remote functions for convenient access
@@ -86,6 +103,7 @@ from .functions import (
 __all__ = [
     "get_executor",
     "get_endpoint_id",
+    "get_user_endpoint_config",
     "is_available",
     "run_openmc_neutronics",
     "run_mace_chemistry",

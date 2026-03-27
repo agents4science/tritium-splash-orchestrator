@@ -72,6 +72,10 @@ class OpenMCBackend(NeutronicsBackend):
     def name(self) -> str:
         return "openmc"
 
+    @property
+    def location(self) -> str:
+        return "local"
+
     def is_available(self) -> bool:
         """Check if OpenMC is installed and nuclear data is accessible."""
         try:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING
 
-from .quantum_base import QuantumBackend, QuantumResult
+from .quantum_base import QuantumBackend, QuantumResult, ClusterResult
 
 if TYPE_CHECKING:
     from globus_compute_sdk import Executor
@@ -126,7 +126,11 @@ class GlobusQuantumBackend(QuantumBackend):
 
     @property
     def name(self) -> str:
-        return "globus_pyscf"
+        return "splash_quantum"
+
+    @property
+    def location(self) -> str:
+        return "Sophia @ ALCF"
 
     def is_available(self) -> bool:
         if not self._endpoint_id:
@@ -143,7 +147,40 @@ class GlobusQuantumBackend(QuantumBackend):
         from globus_compute_sdk import Executor
         from globus_compute_sdk.serialize import ComputeSerializer, CombinedCode
 
-        self._executor = Executor(endpoint_id=self._endpoint_id)
+        # Try to get config from site configuration first
+        user_config = {}
+        try:
+            from ..config import get_config
+            config = get_config()
+            for site in config.sites.values():
+                if site.endpoint == self._endpoint_id:
+                    if site.account:
+                        user_config["account"] = site.account
+                    if site.queue:
+                        user_config["queue"] = site.queue
+                    if site.config_key:
+                        user_config["config_key"] = site.config_key
+                    break
+        except ImportError:
+            pass
+
+        # Fall back to environment variables
+        if not user_config:
+            account = os.environ.get("GLOBUS_COMPUTE_ACCOUNT")
+            queue = os.environ.get("GLOBUS_COMPUTE_QUEUE", "by-gpu")
+            config_key = os.environ.get("GLOBUS_COMPUTE_CONFIG_KEY")
+
+            if account:
+                user_config["account"] = account
+            if queue:
+                user_config["queue"] = queue
+            if config_key:
+                user_config["config_key"] = config_key
+
+        self._executor = Executor(
+            endpoint_id=self._endpoint_id,
+            user_endpoint_config=user_config if user_config else None,
+        )
         self._executor.serializer = ComputeSerializer(strategy_code=CombinedCode())
         return self._executor
 
@@ -165,7 +202,7 @@ class GlobusQuantumBackend(QuantumBackend):
         executor = self._get_executor()
         binding_energies = chemistry_results.get("binding_energies_ev", {})
 
-        print(f"[Globus] Submitting PySCF to endpoint {self._endpoint_id[:8]}...")
+        print(f"[Sophia @ ALCF] Submitting PySCF quantum (endpoint {self._endpoint_id[:8]}...)")
 
         future = executor.submit(
             _remote_pyscf_quantum,
@@ -179,7 +216,7 @@ class GlobusQuantumBackend(QuantumBackend):
         result = future.result()
 
         if result.get("status") == "error":
-            print(f"[Globus] PySCF error: {result.get('error')}")
+            print(f"[Sophia @ ALCF] PySCF error: {result.get('error')}")
             return QuantumResult(
                 applied=False,
                 skip_reason=f"Remote error: {result.get('error')}",
@@ -201,8 +238,11 @@ class GlobusQuantumBackend(QuantumBackend):
                 converged_clusters=0,
             )
 
-        method_used = result.get("method", "pyscf")
-        print(f"[Globus] PySCF completed ({method_used}): correction={result['energy_correction_ev']:.3f} eV")
+        method_used = result.get("method", "unknown")
+        if "pyscf" in method_used.lower():
+            print(f"[Sophia @ ALCF] PySCF CCSD(T) completed: correction={result['energy_correction_ev']:.3f} eV")
+        else:
+            print(f"[Sophia @ ALCF] Empirical quantum corrections (PySCF unavailable): correction={result['energy_correction_ev']:.3f} eV")
 
         return QuantumResult(
             applied=True,
@@ -214,3 +254,23 @@ class GlobusQuantumBackend(QuantumBackend):
             converged_clusters=result.get("converged_clusters", 0),
             compute_time_s=result.get("compute_time_s", 0.0),
         )
+
+    def select_clusters(
+        self,
+        material: str,
+        max_clusters: int = 5,
+        selection_criteria: str = "energy_variance",
+    ) -> list[dict]:
+        """Select clusters - delegates to surrogate for now."""
+        from .quantum_surrogate import SurrogateQuantumBackend
+        return SurrogateQuantumBackend().select_clusters(material, max_clusters, selection_criteria)
+
+    def run_single_cluster(
+        self,
+        cluster: dict,
+        method: str = "CCSD(T)",
+    ) -> ClusterResult:
+        """Run single cluster calculation remotely via Globus Compute."""
+        # For now, use surrogate - full remote cluster computation could be added
+        from .quantum_surrogate import SurrogateQuantumBackend
+        return SurrogateQuantumBackend().run_single_cluster(cluster, method)

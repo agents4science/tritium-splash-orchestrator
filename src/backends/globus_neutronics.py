@@ -20,7 +20,7 @@ import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from .base import NeutronicsBackend, NeutronicsResult
+from .base import NeutronicsBackend, TransportResult
 
 if TYPE_CHECKING:
     from concurrent.futures import Future
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 
 @dataclass
-class GlobusNeutronicsResult(NeutronicsResult):
+class GlobusNeutronicsResult(TransportResult):
     """Extended result with Globus Compute metadata."""
 
     endpoint_id: str = ""
@@ -70,7 +70,11 @@ class GlobusNeutronicsBackend(NeutronicsBackend):
 
     @property
     def name(self) -> str:
-        return "globus_openmc"
+        return "splash_neutronics"
+
+    @property
+    def location(self) -> str:
+        return "Sophia @ ALCF"
 
     def is_available(self) -> bool:
         """Check if Globus Compute is available."""
@@ -89,8 +93,44 @@ class GlobusNeutronicsBackend(NeutronicsBackend):
             return self._executor
 
         from globus_compute_sdk import Executor
+        from globus_compute_sdk.serialize import ComputeSerializer, CombinedCode
 
-        self._executor = Executor(endpoint_id=self._endpoint_id)
+        # Try to get config from site configuration first
+        user_config = {}
+        try:
+            from ..config import get_config
+            config = get_config()
+            # Find matching site by endpoint
+            for site in config.sites.values():
+                if site.endpoint == self._endpoint_id:
+                    if site.account:
+                        user_config["account"] = site.account
+                    if site.queue:
+                        user_config["queue"] = site.queue
+                    if site.config_key:
+                        user_config["config_key"] = site.config_key
+                    break
+        except ImportError:
+            pass
+
+        # Fall back to environment variables
+        if not user_config:
+            account = os.environ.get("GLOBUS_COMPUTE_ACCOUNT")
+            queue = os.environ.get("GLOBUS_COMPUTE_QUEUE", "by-gpu")
+            config_key = os.environ.get("GLOBUS_COMPUTE_CONFIG_KEY")
+
+            if account:
+                user_config["account"] = account
+            if queue:
+                user_config["queue"] = queue
+            if config_key:
+                user_config["config_key"] = config_key
+
+        self._executor = Executor(
+            endpoint_id=self._endpoint_id,
+            user_endpoint_config=user_config if user_config else None,
+        )
+        self._executor.serializer = ComputeSerializer(strategy_code=CombinedCode())
         return self._executor
 
     def run_transport(
@@ -100,7 +140,7 @@ class GlobusNeutronicsBackend(NeutronicsBackend):
         temperature_k: float,
         has_neutron_multiplier: bool = False,
         multiplier_material: str = "Be",
-    ) -> NeutronicsResult:
+    ) -> TransportResult:
         """Run neutronics calculation on Polaris via Globus Compute.
 
         Submits the OpenMC simulation to the remote endpoint and
@@ -111,7 +151,7 @@ class GlobusNeutronicsBackend(NeutronicsBackend):
         executor = self._get_executor()
 
         # Submit to Globus Compute
-        print(f"[Globus] Submitting OpenMC to endpoint {self._endpoint_id[:8]}...")
+        print(f"[Sophia @ ALCF] Submitting OpenMC neutronics (endpoint {self._endpoint_id[:8]}...)")
 
         future = executor.submit(
             run_openmc_neutronics,
@@ -126,27 +166,32 @@ class GlobusNeutronicsBackend(NeutronicsBackend):
         result = future.result()
 
         if result.get("status") == "error":
-            print(f"[Globus] OpenMC error: {result.get('error')}")
-            # Return fallback result
-            return NeutronicsResult(
-                tbr=1.0,
-                tbr_uncertainty=0.1,
-                heat_deposition_mev=0.0,
-                heat_transport_efficiency=0.7,
-                neutron_shielding=0.9,
-                neutron_leakage=0.1,
-                li_density_g_cm3=li6_enrichment * 0.28,
-                needs_multiplier=True,
+            error_msg = result.get('error', 'Unknown error')
+            print(f"[Sophia @ ALCF] ERROR: {error_msg}")
+            print(f"[Sophia @ ALCF] Falling back to surrogate physics model (NOT real neutronics)")
+            # Use surrogate for fallback
+            from .surrogate_backend import SurrogateBackend
+            surrogate = SurrogateBackend()
+            geometry = surrogate.create_geometry("spherical", 100, blanket_thickness_cm, "FLiBe")
+            return surrogate.run_transport(
+                geometry=geometry,
+                source_energy_mev=14.1,
+                particles=self._particles,
+                li6_enrichment=li6_enrichment,
+                temperature_k=temperature_k,
+                neutron_multiplier=None,
             )
 
-        print(f"[Globus] OpenMC completed: TBR={result['tbr']:.3f}")
+        status = result.get("status", "unknown")
+        if status == "completed":
+            print(f"[Sophia @ ALCF] OpenMC completed: TBR={result['tbr']:.3f} ({result.get('particles', 0)} particles)")
+        else:
+            print(f"[Sophia @ ALCF] Neutronics completed (fallback): TBR={result['tbr']:.3f}")
 
         return GlobusNeutronicsResult(
             tbr=result["tbr"],
             tbr_uncertainty=result.get("tbr_uncertainty", 0.01),
-            heat_deposition_mev=result.get("heat_deposition_ev", 0.0) / 1e6,
             heat_transport_efficiency=result.get("heat_transport_efficiency", 0.7),
-            neutron_shielding=1.0 - result.get("neutron_leakage", 0.1),
             neutron_leakage=result.get("neutron_leakage", 0.1),
             li_density_g_cm3=result.get("li_density_g_cm3", 0.28),
             needs_multiplier=(result["tbr"] < 1.05),

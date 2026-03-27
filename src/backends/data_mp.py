@@ -77,6 +77,10 @@ class MaterialsProjectBackend(DataBackend):
     def name(self) -> str:
         return "materials_project"
 
+    @property
+    def location(self) -> str:
+        return "Materials Project API"
+
     def is_available(self) -> bool:
         """Check if mp-api is installed and API key is configured."""
         if self._mp_available is not None:

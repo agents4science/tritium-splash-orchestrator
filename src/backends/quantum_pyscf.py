@@ -85,6 +85,10 @@ class PySCFQuantumBackend(QuantumBackend):
     def name(self) -> str:
         return "pyscf"
 
+    @property
+    def location(self) -> str:
+        return "local"
+
     def is_available(self) -> bool:
         """Check if PySCF is installed."""
         if self._pyscf_available is not None:
