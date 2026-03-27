@@ -1,0 +1,20 @@
+# Local development config - fast surrogate models
+# Usage: python -m src.main -c configs/local.yaml --beck
+
+workflow:
+  always_run_quantum: false
+  dft_accuracy_threshold: 0.95
+
+backends:
+  neutronics:
+    type: surrogate
+    site: local
+  chemistry:
+    type: surrogate
+    site: local
+  quantum:
+    type: surrogate
+    site: local
+  data:
+    type: surrogate
+    site: local

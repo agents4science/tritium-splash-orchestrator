@@ -1,0 +1,33 @@
+# Polaris @ ALCF config - real physics on HPC
+# Usage: python -m src.main -c configs/polaris.yaml --beck
+#
+# Requires:
+#   - Globus Compute SDK: pip install globus-compute-sdk
+#   - Globus auth: globus-compute-endpoint login
+#   - OpenMC, MACE, PySCF installed on Polaris
+
+workflow:
+  always_run_quantum: true
+  dft_accuracy_threshold: 0.95
+
+backends:
+  neutronics:
+    type: real
+    site: polaris
+  chemistry:
+    type: real
+    site: polaris
+  quantum:
+    type: real
+    site: polaris
+  data:
+    type: real      # Materials Project API
+    site: local
+
+sites:
+  polaris:
+    endpoint: "9a947ba5-f537-4681-acf3-cc66485aadec"
+    account: "APSDataAnalysis"    # Update with your allocation
+    queue: "debug"                 # or "prod", "preemptable"
+    # Load conda environment with MACE, PySCF, compatible Python
+    config_key: "module load conda; conda activate gc_test"

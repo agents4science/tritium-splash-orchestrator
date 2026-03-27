@@ -76,6 +76,13 @@ Examples:
         help="Path to composition JSON file (default: golden example)",
     )
 
+    # Configuration
+    parser.add_argument(
+        "--config", "-c",
+        metavar="FILE",
+        help="Path to config file (default: splash.yaml or ~/.splash/config.yaml)",
+    )
+
     # Basic options
     parser.add_argument(
         "--param",
@@ -205,6 +212,11 @@ def parse_parameters(param_args: list[str] | None) -> dict:
 async def main() -> int:
     """Main entry point."""
     args = parse_args()
+
+    # Set config file if specified
+    if args.config:
+        import os
+        os.environ["SPLASH_CONFIG"] = args.config
 
     # Configure telemetry if requested
     from . import telemetry

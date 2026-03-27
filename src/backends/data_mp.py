@@ -103,11 +103,12 @@ class MaterialsProjectBackend(DataBackend):
 
         from mp_api.client import MPRester
 
+        # Disable progress bars from mp-api
         if self._api_key:
-            self._mpr = MPRester(self._api_key)
+            self._mpr = MPRester(self._api_key, mute_progress_bars=True)
         else:
             # Will use default key from config
-            self._mpr = MPRester()
+            self._mpr = MPRester(mute_progress_bars=True)
 
         return self._mpr
 
@@ -181,6 +182,7 @@ class MaterialsProjectBackend(DataBackend):
 
         try:
             mpr = self._get_client()
+            print(f"[Data @ Materials Project] Querying Li-containing materials...")
 
             # Build MP query
             # Always filter for lithium-containing materials
@@ -228,7 +230,7 @@ class MaterialsProjectBackend(DataBackend):
                     continue
 
         except Exception as e:
-            print(f"[MP Backend] Query error: {e}")
+            print(f"[Data @ Materials Project] Query error: {e}")
             return []
 
         return matches
@@ -289,7 +291,7 @@ class MaterialsProjectBackend(DataBackend):
                         return self._mp_doc_to_record(docs[0])
 
         except Exception as e:
-            print(f"[MP Backend] Lookup error: {e}")
+            print(f"[Data @ Materials Project] Lookup error: {e}")
 
         return None
 
@@ -339,7 +341,7 @@ class MaterialsProjectBackend(DataBackend):
                 )
 
         except Exception as e:
-            print(f"[MP Backend] Phase diagram error: {e}")
+            print(f"[Data @ Materials Project] Phase diagram error: {e}")
             return None
 
     def search_experiments(
@@ -378,6 +380,7 @@ class MaterialsProjectBackend(DataBackend):
 
         try:
             mpr = self._get_client()
+            print(f"[Data @ Materials Project] Fetching {salt_name} component properties...")
 
             with mpr:
                 # Get LiF properties
@@ -395,7 +398,7 @@ class MaterialsProjectBackend(DataBackend):
                 bef2_data = bef2_docs[0] if bef2_docs else None
 
             if not lif_data or not bef2_data:
-                print("[MP Backend] Could not fetch LiF or BeF2 data")
+                print("[Data @ Materials Project] Could not fetch LiF or BeF2 data")
                 return None
 
             # Extract values
@@ -404,8 +407,8 @@ class MaterialsProjectBackend(DataBackend):
             bef2_density = bef2_data.density if hasattr(bef2_data, 'density') else 1.99
             bef2_e_form = bef2_data.formation_energy_per_atom if hasattr(bef2_data, 'formation_energy_per_atom') else -2.85
 
-            print(f"[MP Backend] LiF: density={lif_density:.2f} g/cm³, E_form={lif_e_form:.3f} eV/atom")
-            print(f"[MP Backend] BeF2: density={bef2_density:.2f} g/cm³, E_form={bef2_e_form:.3f} eV/atom")
+            print(f"[Data @ Materials Project] LiF: density={lif_density:.2f} g/cm³, E_form={lif_e_form:.3f} eV/atom")
+            print(f"[Data @ Materials Project] BeF2: density={bef2_density:.2f} g/cm³, E_form={bef2_e_form:.3f} eV/atom")
 
             if is_flibe:
                 # FLiBe is 2LiF:BeF2 (67% LiF, 33% BeF2 by mole)
@@ -464,5 +467,5 @@ class MaterialsProjectBackend(DataBackend):
                 )
 
         except Exception as e:
-            print(f"[MP Backend] Molten salt query error: {e}")
+            print(f"[Data @ Materials Project] Molten salt query error: {e}")
             return None

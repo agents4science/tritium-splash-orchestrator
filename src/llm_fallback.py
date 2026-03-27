@@ -133,6 +133,13 @@ def _load_globus_token(token_path: str) -> str | None:
             tokens = json.load(f)
         # Token is nested under the gateway client ID
         gateway_id = "681c10cc-f684-4540-bcd7-0b4df3bc26ef"
+
+        # Handle new Globus SDK format (v2.0): data.DEFAULT.<resource_server>
+        if "data" in tokens:
+            data = tokens.get("data", {}).get("DEFAULT", {})
+            return data.get(gateway_id, {}).get("access_token")
+
+        # Handle old format: <resource_server>.access_token
         return tokens.get(gateway_id, {}).get("access_token")
     except (FileNotFoundError, json.JSONDecodeError, KeyError):
         return None
@@ -143,10 +150,18 @@ def _get_argonne_api_key() -> str | None:
     api_key = os.getenv("ARGONNE_API_KEY") or os.getenv("LLM_API_KEY")
 
     if api_key:
-        if api_key.endswith("tokens.json") and os.path.isfile(api_key):
-            return _load_globus_token(api_key)
-        return api_key
+        # Clean up any newlines or whitespace
+        api_key = api_key.strip().split('\n')[0].strip()
 
+        # Check if it's a path to tokens.json
+        if "tokens.json" in api_key and os.path.isfile(api_key):
+            return _load_globus_token(api_key)
+
+        # If it looks like a valid token (no path separators), use it directly
+        if "/" not in api_key and len(api_key) > 20:
+            return api_key
+
+    # Fall back to default tokens path
     if os.path.isfile(ARGONNE_TOKENS_PATH):
         return _load_globus_token(ARGONNE_TOKENS_PATH)
 
@@ -170,30 +185,32 @@ def create_llm(model: str = None, verbose: bool = True) -> LLMProvider:
     if openai_key:
         openai_model = model or os.getenv("OPENAI_MODEL", "gpt-4o-mini")
         if verbose:
-            print(f"Using OpenAI provider with model {openai_model}")
+            print(f"[LLM] Using OpenAI ({openai_model})")
         return OpenAICompatibleLLM(
             model=openai_model,
             base_url="https://api.openai.com/v1",
             api_key=openai_key,
         )
     elif anthropic_key:
+        anthropic_model = model or "claude-3-haiku-20240307"
         if verbose:
-            print("Using Anthropic provider")
+            print(f"[LLM] Using Anthropic ({anthropic_model})")
         return AnthropicLLM(
-            model=model or "claude-3-haiku-20240307",
+            model=anthropic_model,
             api_key=anthropic_key,
         )
     elif argonne_key:
+        argonne_model = model or "meta-llama/Meta-Llama-3.1-70B-Instruct"
         if verbose:
-            print("Using Argonne ALCF provider")
+            print(f"[LLM] Using Argonne ALCF ({argonne_model})")
         return OpenAICompatibleLLM(
-            model=model or "meta-llama/Meta-Llama-3.1-70B-Instruct",
+            model=argonne_model,
             base_url=ARGONNE_BASE_URL,
             api_key=argonne_key,
         )
     else:
         if verbose:
-            print("Using Mock provider (no API keys found)")
+            print("[LLM] Using Mock (no API keys found)")
         return MockLLM(seed=42)
 
 

@@ -1,0 +1,31 @@
+# Sophia @ ALCF config - real physics on HPC
+# Usage: python -m src.main -c configs/sophia.yaml --beck
+#
+# Requires:
+#   - Globus Compute SDK: pip install globus-compute-sdk
+#   - Globus auth: globus-compute-endpoint login
+#   - gc_test conda env on Sophia with MACE and PySCF installed
+
+workflow:
+  always_run_quantum: true
+  dft_accuracy_threshold: 0.95
+
+backends:
+  neutronics:
+    type: real
+    site: sophia
+  chemistry:
+    type: real
+    site: sophia
+  quantum:
+    type: real
+    site: sophia
+  data:
+    type: real      # Materials Project API
+    site: local
+
+sites:
+  sophia:
+    endpoint: "fad4d968-8c9a-45ce-9fb4-60a9ab90be60"
+    account: "APSDataAnalysis"
+    queue: "by-gpu"

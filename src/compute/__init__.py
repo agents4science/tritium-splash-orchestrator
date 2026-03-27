@@ -27,6 +27,16 @@ Usage:
 """
 
 import os
+import warnings
+
+# Suppress Globus Compute SDK warning about Python/Dill version differences
+# We handle this via CombinedCode serializer and subprocess execution
+warnings.filterwarnings(
+    "ignore",
+    message="Environment differences detected",
+    category=UserWarning,
+    module="globus_compute_sdk"
+)
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:

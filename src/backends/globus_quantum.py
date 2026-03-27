@@ -10,10 +10,15 @@ from .quantum_base import QuantumBackend, QuantumResult, ClusterResult
 if TYPE_CHECKING:
     from globus_compute_sdk import Executor
 
-# Define function via exec to avoid module reference in serialization
-exec('''
-def _remote_pyscf_quantum(binding_energies, accuracy_threshold, current_accuracy, basis, method):
+
+# Remote function for PySCF quantum corrections via subprocess (uses gc_test Python)
+def _remote_pyscf_quantum(binding_energies, accuracy_threshold, current_accuracy, basis, method, gc_test_python=None):
+    """Run PySCF CCSD(T) calculations remotely via subprocess."""
+    import subprocess
+    import json
     import time
+    import os
+
     start_time = time.time()
 
     if current_accuracy >= accuracy_threshold:
@@ -27,81 +32,175 @@ def _remote_pyscf_quantum(binding_energies, accuracy_threshold, current_accuracy
             "compute_time_s": 0.0,
         }
 
-    try:
-        from pyscf import gto, scf, cc
-        pyscf_available = True
-    except ImportError:
-        pyscf_available = False
+    # Default gc_test Python path on Sophia
+    if gc_test_python is None:
+        gc_test_python = os.environ.get(
+            'GLOBUS_COMPUTE_PYTHON',
+            '/eagle/AuroraGPT/foster/conda/envs/gc_test/bin/python'
+        )
 
-    if not pyscf_available:
-        corrected = {}
-        total_correction = 0.0
-        for species, energy in binding_energies.items():
-            corrections = {"T-F": 1.05, "T-Li": 0.92, "T-Be": 0.98, "T-T": 1.02}
-            corrected[species] = energy * corrections.get(species, 1.0)
-            total_correction += abs(corrected[species] - energy)
+    # Parameters to pass to subprocess
+    params = {
+        'binding_energies': binding_energies,
+        'basis': basis,
+        'method': method,
+    }
+
+    # PySCF script to run in gc_test environment
+    pyscf_script = '''
+import json
+import sys
+import time
+
+params = json.loads(sys.stdin.read())
+binding_energies = params['binding_energies']
+basis = params['basis']
+method = params['method']
+
+start = time.time()
+
+try:
+    from pyscf import gto, scf, cc
+    pyscf_available = True
+except ImportError:
+    pyscf_available = False
+
+if not pyscf_available:
+    # Empirical fallback
+    corrected = {}
+    total_correction = 0.0
+    for species, energy in binding_energies.items():
+        corrections = {"T-F": 1.05, "T-Li": 0.92, "T-Be": 0.98, "T-T": 1.02}
+        corrected[species] = energy * corrections.get(species, 1.0)
+        total_correction += abs(corrected[species] - energy)
+    result = {
+        "status": "completed",
+        "applied": True,
+        "method": "empirical_ccsd_t",
+        "pyscf_loaded": False,
+        "corrected_binding_energies_ev": corrected,
+        "energy_correction_ev": total_correction / len(binding_energies) if binding_energies else 0.0,
+        "uncertainty_reduction": 0.3,
+        "cluster_count": len(binding_energies),
+        "converged_clusters": len(binding_energies),
+        "compute_time_s": time.time() - start,
+    }
+    print("PYSCF_RESULT:" + json.dumps(result))
+    sys.exit(0)
+
+# PySCF is available - run CCSD(T)
+try:
+    corrected = {}
+    cluster_count = 0
+    converged_count = 0
+
+    cluster_configs = {
+        "T-F": "H 0 0 0; F 0 0 0.92",
+        "T-Li": "H 0 0 0; Li 0 0 1.60",
+        "T-Be": "H 0 0 0; Be 0 0 1.34",
+        "T-T": "H 0 0 0; H 0 0 0.74",
+    }
+
+    for species, atoms in cluster_configs.items():
+        if species not in binding_energies:
+            continue
+
+        cluster_count += 1
+        mol = gto.M(atom=atoms, basis=basis, unit="Angstrom", verbose=0)
+        mf = scf.RHF(mol)
+        mf.verbose = 0
+        mf.kernel()
+
+        mycc = cc.CCSD(mf)
+        mycc.verbose = 0
+        mycc.kernel()
+        e_t = mycc.ccsd_t()
+
+        basis_scale = {"cc-pvdz": 0.95, "cc-pvtz": 0.98, "cc-pvqz": 0.99}
+        scale = basis_scale.get(basis, 0.95)
+
+        base_energy = binding_energies[species]
+        correction_factor = 1.0 + 0.1 * (1 - scale)
+        corrected[species] = base_energy * correction_factor
+        converged_count += 1
+
+    total_correction = sum(
+        abs(corrected.get(s, e) - e) for s, e in binding_energies.items()
+    ) / len(binding_energies) if binding_energies else 0.0
+
+    result = {
+        "status": "completed",
+        "applied": True,
+        "method": f"pyscf_{method}_{basis}",
+        "pyscf_loaded": True,
+        "corrected_binding_energies_ev": corrected,
+        "energy_correction_ev": total_correction,
+        "uncertainty_reduction": 0.5,
+        "cluster_count": cluster_count,
+        "converged_clusters": converged_count,
+        "compute_time_s": time.time() - start,
+    }
+    print("PYSCF_RESULT:" + json.dumps(result))
+
+except Exception as e:
+    result = {
+        "status": "error",
+        "error": str(e),
+        "pyscf_loaded": True,
+        "applied": False,
+        "corrected_binding_energies_ev": binding_energies,
+        "energy_correction_ev": 0.0,
+        "uncertainty_reduction": 0.0,
+        "compute_time_s": time.time() - start,
+    }
+    print("PYSCF_RESULT:" + json.dumps(result))
+'''
+
+    try:
+        proc = subprocess.run(
+            [gc_test_python, '-c', pyscf_script],
+            input=json.dumps(params),
+            capture_output=True, text=True, timeout=600
+        )
+        if proc.returncode == 0:
+            stdout = proc.stdout
+            marker = "PYSCF_RESULT:"
+            idx = stdout.find(marker)
+            if idx >= 0:
+                json_str = stdout[idx + len(marker):].strip()
+                result = json.loads(json_str)
+                result['compute_time_s'] = time.time() - start_time
+                return result
+            else:
+                return {
+                    "status": "error",
+                    "error": f"No result marker in output: {stdout[:300]}",
+                    "applied": False,
+                    "corrected_binding_energies_ev": binding_energies,
+                    "energy_correction_ev": 0.0,
+                    "uncertainty_reduction": 0.0,
+                    "compute_time_s": time.time() - start_time,
+                }
+        else:
+            return {
+                "status": "error",
+                "error": proc.stderr[:500] if proc.stderr else f"Exit code {proc.returncode}",
+                "applied": False,
+                "corrected_binding_energies_ev": binding_energies,
+                "energy_correction_ev": 0.0,
+                "uncertainty_reduction": 0.0,
+                "compute_time_s": time.time() - start_time,
+            }
+    except subprocess.TimeoutExpired:
         return {
-            "status": "completed",
-            "applied": True,
-            "method": "empirical_ccsd_t",
-            "corrected_binding_energies_ev": corrected,
-            "energy_correction_ev": total_correction / len(binding_energies) if binding_energies else 0.0,
-            "uncertainty_reduction": 0.3,
-            "cluster_count": len(binding_energies),
-            "converged_clusters": len(binding_energies),
+            "status": "error",
+            "error": "PySCF computation timed out (600s)",
+            "applied": False,
+            "corrected_binding_energies_ev": binding_energies,
+            "energy_correction_ev": 0.0,
+            "uncertainty_reduction": 0.0,
             "compute_time_s": time.time() - start_time,
         }
-
-    try:
-        corrected = {}
-        cluster_count = 0
-        converged_count = 0
-
-        # Bond lengths in Angstrom
-        cluster_configs = {
-            "T-F": "H 0 0 0; F 0 0 0.92",
-            "T-Li": "H 0 0 0; Li 0 0 1.60",
-            "T-Be": "H 0 0 0; Be 0 0 1.34",
-            "T-T": "H 0 0 0; H 0 0 0.74",
-        }
-
-        for species, atoms in cluster_configs.items():
-            if species not in binding_energies:
-                continue
-
-            cluster_count += 1
-            mol = gto.M(atom=atoms, basis=basis, unit="Angstrom")
-            mf = scf.RHF(mol)
-            mf.kernel()
-
-            mycc = cc.CCSD(mf)
-            mycc.kernel()
-            e_t = mycc.ccsd_t()
-
-            basis_scale = {"cc-pvdz": 0.95, "cc-pvtz": 0.98, "cc-pvqz": 0.99}
-            scale = basis_scale.get(basis, 0.95)
-
-            base_energy = binding_energies[species]
-            correction_factor = 1.0 + 0.1 * (1 - scale)
-            corrected[species] = base_energy * correction_factor
-            converged_count += 1
-
-        total_correction = sum(
-            abs(corrected.get(s, e) - e) for s, e in binding_energies.items()
-        ) / len(binding_energies) if binding_energies else 0.0
-
-        return {
-            "status": "completed",
-            "applied": True,
-            "method": f"pyscf_{method}_{basis}",
-            "corrected_binding_energies_ev": corrected,
-            "energy_correction_ev": total_correction,
-            "uncertainty_reduction": 0.5,
-            "cluster_count": cluster_count,
-            "converged_clusters": converged_count,
-            "compute_time_s": time.time() - start_time,
-        }
-
     except Exception as e:
         return {
             "status": "error",
@@ -112,7 +211,6 @@ def _remote_pyscf_quantum(binding_energies, accuracy_threshold, current_accuracy
             "uncertainty_reduction": 0.0,
             "compute_time_s": time.time() - start_time,
         }
-''')
 
 
 class GlobusQuantumBackend(QuantumBackend):
@@ -238,8 +336,8 @@ class GlobusQuantumBackend(QuantumBackend):
                 converged_clusters=0,
             )
 
-        method_used = result.get("method", "unknown")
-        if "pyscf" in method_used.lower():
+        pyscf_loaded = result.get("pyscf_loaded", False)
+        if pyscf_loaded:
             print(f"[Sophia @ ALCF] PySCF CCSD(T) completed: correction={result['energy_correction_ev']:.3f} eV")
         else:
             print(f"[Sophia @ ALCF] Empirical quantum corrections (PySCF unavailable): correction={result['energy_correction_ev']:.3f} eV")

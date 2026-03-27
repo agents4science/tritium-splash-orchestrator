@@ -82,6 +82,14 @@ class BackendConfig:
 
 
 @dataclass
+class WorkflowConfig:
+    """Configuration for workflow behavior."""
+    dft_accuracy_threshold: float = 0.95
+    uncertainty_threshold: float = 0.02
+    always_run_quantum: bool = False  # If True, skip threshold checks
+
+
+@dataclass
 class SplashConfig:
     """Complete SPLASH configuration."""
 
@@ -90,6 +98,9 @@ class SplashConfig:
     chemistry: BackendConfig = field(default_factory=BackendConfig)
     quantum: BackendConfig = field(default_factory=BackendConfig)
     data: BackendConfig = field(default_factory=BackendConfig)
+
+    # Workflow settings
+    workflow: WorkflowConfig = field(default_factory=WorkflowConfig)
 
     # Site configurations
     sites: dict[str, SiteConfig] = field(default_factory=dict)
@@ -141,6 +152,16 @@ def _parse_backend_config(data: dict, name: str) -> BackendConfig:
     return BackendConfig(
         type=backend_data.get("type", "surrogate"),
         site=backend_data.get("site", "local"),
+    )
+
+
+def _parse_workflow_config(data: dict) -> WorkflowConfig:
+    """Parse workflow configuration from dict."""
+    workflow_data = data.get("workflow", {})
+    return WorkflowConfig(
+        dft_accuracy_threshold=workflow_data.get("dft_accuracy_threshold", 0.95),
+        uncertainty_threshold=workflow_data.get("uncertainty_threshold", 0.02),
+        always_run_quantum=workflow_data.get("always_run_quantum", False),
     )
 
 
@@ -236,6 +257,7 @@ def load_config(reload: bool = False) -> SplashConfig:
         config.chemistry = _parse_backend_config(data, "chemistry")
         config.quantum = _parse_backend_config(data, "quantum")
         config.data = _parse_backend_config(data, "data")
+        config.workflow = _parse_workflow_config(data)
         config.sites = _parse_sites(data)
 
     # Apply environment variable overrides
@@ -266,6 +288,12 @@ def get_site_config(site_name: str) -> SiteConfig | None:
     """Get configuration for a specific site."""
     config = get_config()
     return config.get_site(site_name)
+
+
+def get_workflow_config() -> WorkflowConfig:
+    """Get workflow configuration."""
+    config = get_config()
+    return config.workflow
 
 
 def is_remote(backend_name: str) -> bool:

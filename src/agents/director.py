@@ -1180,8 +1180,17 @@ class DirectorAgent(Agent):
         constraints: dict,
     ) -> bool:
         """Determine if quantum stage should run based on DFT accuracy."""
-        accuracy_threshold = constraints.get("dft_accuracy_threshold", 0.95)
-        uncertainty_threshold = 0.02  # Fixed threshold for uncertainty
+        # Check config for always_run_quantum setting
+        try:
+            from ..config import get_workflow_config
+            workflow_config = get_workflow_config()
+            if workflow_config.always_run_quantum:
+                return True
+            accuracy_threshold = workflow_config.dft_accuracy_threshold
+            uncertainty_threshold = workflow_config.uncertainty_threshold
+        except ImportError:
+            accuracy_threshold = constraints.get("dft_accuracy_threshold", 0.95)
+            uncertainty_threshold = 0.02
 
         # Run quantum if DFT is not accurate enough
         return dft_accuracy < accuracy_threshold or dft_uncertainty > uncertainty_threshold

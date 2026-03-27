@@ -1,0 +1,42 @@
+# SPLASH Configuration
+# Backend type: surrogate (fast) or real (actual physics codes)
+# Site: local or remote HPC (sophia, polaris)
+
+# Workflow behavior
+workflow:
+  # Set to true to always run quantum corrections (ignore accuracy threshold)
+  always_run_quantum: true
+  # Or adjust thresholds:
+  # dft_accuracy_threshold: 0.98
+  # uncertainty_threshold: 0.02
+
+backends:
+  neutronics:
+    type: real
+    site: sophia
+
+  chemistry:
+    type: real
+    site: sophia
+
+  quantum:
+    type: real
+    site: sophia
+
+  data:
+    type: real        # Use Materials Project API
+    site: local
+
+# Remote execution sites
+sites:
+  sophia:
+    endpoint: "fad4d968-8c9a-45ce-9fb4-60a9ab90be60"
+    account: "APSDataAnalysis"
+    queue: "by-gpu"
+
+  polaris:
+    endpoint: "9a947ba5-f537-4681-acf3-cc66485aadec"
+    account: "APSDataAnalysis"
+    queue: "debug"
+    # Load conda environment with compatible Python/packages
+    config_key: "module load conda; conda activate gc_test"
