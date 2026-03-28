@@ -134,7 +134,7 @@ class AutonomousAgent(Agent):
         # Default to project storage on Eagle filesystem
         self._state_dir = Path(os.environ.get(
             "SPLASH_AGENT_STATE_DIR",
-            "/eagle/APSDataAnalysis/foster/splash_agent_state"
+            "/eagle/projects/AuroraGPT/foster/Splash/agent_state"
         ))
         self._load_state()
 
