@@ -67,8 +67,8 @@ fi
 # Change to project directory
 cd "$PROJECT_ROOT"
 
-# Set config
-export SPLASH_CONFIG="$PROJECT_ROOT/configs/distributed.yaml"
+# Set config - use worker config (local backends, not Globus)
+export SPLASH_CONFIG="$PROJECT_ROOT/configs/distributed_worker.yaml"
 
 # Start workers
 echo ""
