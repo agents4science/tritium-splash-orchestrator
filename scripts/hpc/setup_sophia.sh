@@ -1,0 +1,342 @@
+#!/bin/bash
+# Setup script for running SPLASH on Sophia @ ALCF
+#
+# Usage:
+#   ./scripts/hpc/setup_sophia.sh          # Full setup
+#   ./scripts/hpc/setup_sophia.sh install  # Install dependencies only
+#   ./scripts/hpc/setup_sophia.sh start    # Start Redis + workers
+#   ./scripts/hpc/setup_sophia.sh stop     # Stop everything
+#   ./scripts/hpc/setup_sophia.sh status   # Check status
+
+set -e
+
+# Configuration
+SPLASH_ROOT="/eagle/projects/AuroraGPT/foster/Splash"
+REPO_DIR="$SPLASH_ROOT/tritium-splash-orchestrator"
+STATE_DIR="$SPLASH_ROOT/agent_state"
+REDIS_DIR="$SPLASH_ROOT/redis"
+LOG_DIR="$SPLASH_ROOT/logs"
+CONDA_ENV="/eagle/AuroraGPT/foster/conda/envs/gc_test"
+
+# Colors for output
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+NC='\033[0m' # No Color
+
+log_info() { echo -e "${GREEN}[INFO]${NC} $1"; }
+log_warn() { echo -e "${YELLOW}[WARN]${NC} $1"; }
+log_error() { echo -e "${RED}[ERROR]${NC} $1"; }
+
+# Get actual hostname for Redis
+get_hostname() {
+    hostname -f 2>/dev/null || hostname
+}
+
+# Activate conda environment
+activate_env() {
+    if [ -d "$CONDA_ENV" ]; then
+        export PATH="$CONDA_ENV/bin:$PATH"
+        export CONDA_PREFIX="$CONDA_ENV"
+        log_info "Activated: $CONDA_ENV"
+    else
+        log_error "Conda environment not found: $CONDA_ENV"
+        exit 1
+    fi
+}
+
+# Create directory structure
+setup_directories() {
+    log_info "Creating directories..."
+    mkdir -p "$SPLASH_ROOT"
+    mkdir -p "$STATE_DIR"
+    mkdir -p "$REDIS_DIR"
+    mkdir -p "$LOG_DIR"
+    log_info "Directories ready at $SPLASH_ROOT"
+}
+
+# Clone or update repository
+setup_repo() {
+    if [ -d "$REPO_DIR/.git" ]; then
+        log_info "Updating repository..."
+        cd "$REPO_DIR"
+        git pull
+    else
+        log_info "Cloning repository..."
+        cd "$SPLASH_ROOT"
+        git clone git@github.com:agents4science/tritium-splash-orchestrator.git
+    fi
+    cd "$REPO_DIR"
+    log_info "Repository ready at $REPO_DIR"
+}
+
+# Install Python dependencies
+install_deps() {
+    log_info "Installing Python dependencies..."
+    activate_env
+
+    pip install --quiet academy-py redis globus-compute-sdk
+
+    # Verify installations
+    python -c "import academy; print(f'academy: {academy.__version__}')" 2>/dev/null || log_warn "academy version check failed"
+    python -c "import redis; print(f'redis: {redis.__version__}')"
+    python -c "import globus_compute_sdk; print('globus-compute-sdk: OK')"
+
+    log_info "Dependencies installed"
+}
+
+# Update config with current hostname
+update_config() {
+    log_info "Updating configuration..."
+    local hostname=$(get_hostname)
+
+    # Create a sophia-specific config
+    cat > "$REPO_DIR/configs/sophia_live.yaml" << EOF
+# Auto-generated config for Sophia
+# Generated: $(date)
+# Host: $hostname
+
+workflow:
+  always_run_quantum: true
+  dft_accuracy_threshold: 0.95
+
+backends:
+  neutronics:
+    type: real
+    site: sophia
+  chemistry:
+    type: real
+    site: sophia
+  quantum:
+    type: real
+    site: sophia
+  data:
+    type: real
+    site: local
+
+agents:
+  director: local
+  orchestrator: local
+  data: local
+  neutronics: sophia
+  chemistry: sophia
+  quantum: sophia
+
+exchange:
+  type: redis
+  host: $hostname
+  port: 6379
+
+sites:
+  sophia:
+    endpoint: "fad4d968-8c9a-45ce-9fb4-60a9ab90be60"
+    account: "APSDataAnalysis"
+    queue: "by-gpu"
+EOF
+
+    log_info "Config written to configs/sophia_live.yaml"
+    log_info "Redis host: $hostname:6379"
+}
+
+# Start Redis server
+start_redis() {
+    log_info "Starting Redis..."
+
+    # Check if already running
+    if redis-cli -p 6379 ping 2>/dev/null | grep -q PONG; then
+        log_info "Redis already running"
+        return 0
+    fi
+
+    activate_env
+
+    redis-server \
+        --port 6379 \
+        --bind 0.0.0.0 \
+        --dir "$REDIS_DIR" \
+        --daemonize yes \
+        --logfile "$LOG_DIR/redis.log" \
+        --pidfile "$REDIS_DIR/redis.pid" \
+        --appendonly yes \
+        --appendfilename "splash.aof"
+
+    sleep 1
+
+    if redis-cli -p 6379 ping 2>/dev/null | grep -q PONG; then
+        log_info "Redis started (PID: $(cat $REDIS_DIR/redis.pid))"
+    else
+        log_error "Redis failed to start. Check $LOG_DIR/redis.log"
+        exit 1
+    fi
+}
+
+# Start agent workers
+start_workers() {
+    log_info "Starting agent workers..."
+
+    activate_env
+    cd "$REPO_DIR"
+
+    export SPLASH_CONFIG="$REPO_DIR/configs/sophia_live.yaml"
+    export SPLASH_AGENT_STATE_DIR="$STATE_DIR"
+
+    # Start workers in background
+    nohup python -m src.distributed_main \
+        --worker \
+        --agents neutronics,chemistry,quantum \
+        > "$LOG_DIR/workers.log" 2>&1 &
+
+    local pid=$!
+    echo $pid > "$LOG_DIR/workers.pid"
+
+    sleep 2
+
+    if kill -0 $pid 2>/dev/null; then
+        log_info "Workers started (PID: $pid)"
+        log_info "Logs: $LOG_DIR/workers.log"
+    else
+        log_error "Workers failed to start. Check $LOG_DIR/workers.log"
+        cat "$LOG_DIR/workers.log"
+        exit 1
+    fi
+}
+
+# Stop all services
+stop_all() {
+    log_info "Stopping services..."
+
+    # Stop workers
+    if [ -f "$LOG_DIR/workers.pid" ]; then
+        local pid=$(cat "$LOG_DIR/workers.pid")
+        if kill -0 $pid 2>/dev/null; then
+            kill $pid
+            log_info "Stopped workers (PID: $pid)"
+        fi
+        rm -f "$LOG_DIR/workers.pid"
+    fi
+
+    # Stop Redis
+    if [ -f "$REDIS_DIR/redis.pid" ]; then
+        local pid=$(cat "$REDIS_DIR/redis.pid")
+        if kill -0 $pid 2>/dev/null; then
+            redis-cli -p 6379 shutdown 2>/dev/null || kill $pid
+            log_info "Stopped Redis (PID: $pid)"
+        fi
+    fi
+
+    log_info "All services stopped"
+}
+
+# Check status
+check_status() {
+    echo "=== SPLASH Status on Sophia ==="
+    echo ""
+
+    # Redis
+    echo -n "Redis: "
+    if redis-cli -p 6379 ping 2>/dev/null | grep -q PONG; then
+        echo -e "${GREEN}RUNNING${NC} ($(cat $REDIS_DIR/redis.pid 2>/dev/null || echo 'PID unknown'))"
+    else
+        echo -e "${RED}STOPPED${NC}"
+    fi
+
+    # Workers
+    echo -n "Workers: "
+    if [ -f "$LOG_DIR/workers.pid" ]; then
+        local pid=$(cat "$LOG_DIR/workers.pid")
+        if kill -0 $pid 2>/dev/null; then
+            echo -e "${GREEN}RUNNING${NC} (PID: $pid)"
+        else
+            echo -e "${RED}STOPPED${NC} (stale PID file)"
+        fi
+    else
+        echo -e "${RED}STOPPED${NC}"
+    fi
+
+    # Agent state
+    echo ""
+    echo "Agent State ($STATE_DIR):"
+    if [ -d "$STATE_DIR" ]; then
+        ls -la "$STATE_DIR"/*.json 2>/dev/null || echo "  (no state files yet)"
+    else
+        echo "  (directory not created)"
+    fi
+
+    # Config
+    echo ""
+    echo "Config: $REPO_DIR/configs/sophia_live.yaml"
+    if [ -f "$REPO_DIR/configs/sophia_live.yaml" ]; then
+        echo "  Redis host: $(grep 'host:' $REPO_DIR/configs/sophia_live.yaml | tail -1)"
+    fi
+}
+
+# Show connection info for local client
+show_connection_info() {
+    local hostname=$(get_hostname)
+    echo ""
+    echo "=== To connect from your local machine ==="
+    echo ""
+    echo "1. Copy the config:"
+    echo "   scp sophia.alcf.anl.gov:$REPO_DIR/configs/sophia_live.yaml configs/"
+    echo ""
+    echo "2. Or create local config with:"
+    echo "   exchange:"
+    echo "     type: redis"
+    echo "     host: $hostname"
+    echo "     port: 6379"
+    echo ""
+    echo "3. Run the orchestrator:"
+    echo "   python -m src.distributed_main --config configs/sophia_live.yaml --beck"
+    echo ""
+}
+
+# Main
+case "${1:-full}" in
+    full)
+        log_info "=== Full SPLASH Setup on Sophia ==="
+        setup_directories
+        setup_repo
+        activate_env
+        install_deps
+        update_config
+        start_redis
+        start_workers
+        check_status
+        show_connection_info
+        ;;
+    install)
+        activate_env
+        install_deps
+        ;;
+    start)
+        activate_env
+        update_config
+        start_redis
+        start_workers
+        check_status
+        ;;
+    stop)
+        stop_all
+        ;;
+    status)
+        activate_env
+        check_status
+        ;;
+    config)
+        activate_env
+        update_config
+        show_connection_info
+        ;;
+    *)
+        echo "Usage: $0 {full|install|start|stop|status|config}"
+        echo ""
+        echo "Commands:"
+        echo "  full    - Complete setup (clone, install, start)"
+        echo "  install - Install Python dependencies only"
+        echo "  start   - Start Redis and workers"
+        echo "  stop    - Stop all services"
+        echo "  status  - Check service status"
+        echo "  config  - Regenerate config with current hostname"
+        exit 1
+        ;;
+esac
