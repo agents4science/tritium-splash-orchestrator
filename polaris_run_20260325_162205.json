@@ -1,0 +1,96 @@
+[
+  {
+    "cycle": 1,
+    "params": {
+      "li6": 0.3,
+      "temp": 870,
+      "be": 0.005
+    },
+    "tbr": 1.1645597251081083,
+    "t2_yield": 1.899244235955965e-14,
+    "chemistry": {
+      "status": "completed",
+      "t2_yield": 1.899244235955965e-14,
+      "species_distribution": {
+        "T2": 1.899244235955965e-14,
+        "TF": 0.999999999999981,
+        "T+": 8.47028565155692e-25,
+        "T0": 1.8078550165092383e-27
+      },
+      "retention_fraction": 0.8499999999999868,
+      "binding_energies_ev": {
+        "T-F": -4.507974105088425,
+        "T-Li": -1.0691716314833615,
+        "T-Be": -2.0108080171010765,
+        "T-T": -4.485392924378186
+      },
+      "dft_accuracy": 0.89,
+      "dft_uncertainty": 0.04,
+      "nn_trained": false,
+      "compute_time_s": 0.006900787353515625,
+      "device": "cpu"
+    },
+    "quantum": {
+      "status": "completed",
+      "applied": true,
+      "method": "pyscf_ccsd_t_cc-pvdz",
+      "corrected_binding_energies_ev": {
+        "T-F": -4.530513975613867,
+        "T-Li": -1.074517489640778,
+        "T-T": -4.507819889000076
+      },
+      "energy_correction_ev": 0.012578173326187214,
+      "uncertainty_reduction": 0.5,
+      "cluster_count": 3,
+      "converged_clusters": 3,
+      "compute_time_s": 0.9049375057220459
+    }
+  },
+  {
+    "cycle": 2,
+    "params": {
+      "li6": 0.3,
+      "temp": 870,
+      "be": 0.005
+    },
+    "tbr": 1.1597521874710508,
+    "t2_yield": 3.2719135541900416e-14,
+    "chemistry": {
+      "status": "completed",
+      "t2_yield": 3.2719135541900416e-14,
+      "species_distribution": {
+        "T2": 3.2719135541900416e-14,
+        "TF": 0.9999999999999674,
+        "T+": 2.86914564118872e-24,
+        "T0": 6.610019069004629e-27
+      },
+      "retention_fraction": 0.8499999999999771,
+      "binding_energies_ev": {
+        "T-F": -4.464491419235626,
+        "T-Li": -1.110632812758651,
+        "T-Be": -2.0547903565623167,
+        "T-T": -4.425086586285923
+      },
+      "dft_accuracy": 0.89,
+      "dft_uncertainty": 0.04,
+      "nn_trained": false,
+      "compute_time_s": 5.501317977905273,
+      "device": "cpu"
+    },
+    "quantum": {
+      "status": "completed",
+      "applied": true,
+      "method": "pyscf_ccsd_t_cc-pvdz",
+      "corrected_binding_energies_ev": {
+        "T-F": -4.486813876331804,
+        "T-Li": -1.116185976822444,
+        "T-T": -4.4472120192173525
+      },
+      "energy_correction_ev": 0.012500263522850052,
+      "uncertainty_reduction": 0.5,
+      "cluster_count": 3,
+      "converged_clusters": 3,
+      "compute_time_s": 0.8160398006439209
+    }
+  }
+]

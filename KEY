@@ -1,0 +1,10 @@
+Github: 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
+MP key: ZPfQNUqBjRaQZPg1uKry36vr3jEOcvvd
+Sophia MEP: fad4d968-8c9a-45ce-9fb4-60a9ab90be60
+export GLOBUS_COMPUTE_ENDPOINT=fad4d968-8c9a-45ce-9fb4-60a9ab90be60
+export GLOBUS_COMPUTE_ACCOUNT=APSDataAnalysis
+
+OPENAI_API_KEY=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 GLOBUS_COMPUTE_ENDPOINT=fad4d968-8c9a-45ce-9fb4-60a9ab90be60 GLOBUS_COMPUTE_ACCOUNT=APSDataAnalysis SPLASH_NEUTRONICS_BACKEND=globus python -m src.main --beck
+
+Aurora: 27aa1f78-9e12-4452-a0f6-9d079decfb33
+
