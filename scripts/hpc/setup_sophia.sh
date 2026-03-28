@@ -195,16 +195,22 @@ start_http_exchange() {
     cd "$REPO_DIR"
 
     # Start HTTP exchange server in background
+    # spawn_http_exchange is a regular (sync) context manager
     nohup python -c "
-import asyncio
+import signal
+import sys
 from academy.exchange.cloud import spawn_http_exchange
 
-async def main():
-    async with spawn_http_exchange(host='0.0.0.0', port=6379):
-        print('[Exchange] HTTP exchange running on port 6379')
-        await asyncio.Event().wait()
+def handle_signal(sig, frame):
+    sys.exit(0)
 
-asyncio.run(main())
+signal.signal(signal.SIGTERM, handle_signal)
+signal.signal(signal.SIGINT, handle_signal)
+
+with spawn_http_exchange(host='0.0.0.0', port=6379):
+    print('[Exchange] HTTP exchange running on port 6379', flush=True)
+    # Block forever
+    signal.pause()
 " > "$LOG_DIR/exchange.log" 2>&1 &
 
     local pid=$!
