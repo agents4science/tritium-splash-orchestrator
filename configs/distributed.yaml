@@ -44,10 +44,10 @@ agents:
   chemistry: sophia
   quantum: sophia
 
-# HTTP exchange configuration
+# Redis exchange configuration
 # All agents (local and remote) connect to this exchange
 exchange:
-  type: http
+  type: redis
   host: sophia.alcf.anl.gov  # Change to actual login node hostname
   port: 6379
 

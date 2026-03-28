@@ -123,7 +123,7 @@ agents:
   quantum: sophia
 
 exchange:
-  type: http
+  type: redis
   host: $hostname
   port: 6379
 
@@ -138,14 +138,14 @@ EOF
     log_info "Redis host: $hostname:6379"
 }
 
-# Start exchange server (HTTP or Redis)
+# Start exchange server (Redis by default, or HTTP)
 start_exchange() {
-    local exchange_type="${SPLASH_EXCHANGE_TYPE:-http}"
+    local exchange_type="${SPLASH_EXCHANGE_TYPE:-redis}"
 
-    if [ "$exchange_type" = "redis" ]; then
-        start_redis
-    else
+    if [ "$exchange_type" = "http" ]; then
         start_http_exchange
+    else
+        start_redis
     fi
 }
 
