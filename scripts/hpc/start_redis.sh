@@ -30,14 +30,13 @@ if command -v redis-server &> /dev/null; then
 elif module avail redis 2>&1 | grep -q redis; then
     echo "Loading Redis module..."
     module load redis
-elif command -v conda &> /dev/null; then
-    echo "Activating conda environment with Redis..."
-    # Try gc_test first, then base
-    if conda activate gc_test 2>/dev/null; then
-        :
-    elif conda activate base 2>/dev/null; then
-        :
-    fi
+elif [ -d "/eagle/AuroraGPT/foster/conda/envs/gc_test" ]; then
+    echo "Adding gc_test to PATH for Redis..."
+    export PATH="/eagle/AuroraGPT/foster/conda/envs/gc_test/bin:$PATH"
+elif [ -f "/soft/datascience/conda/2024-04-29/etc/profile.d/conda.sh" ]; then
+    echo "Initializing conda from module..."
+    source /soft/datascience/conda/2024-04-29/etc/profile.d/conda.sh
+    conda activate gc_test 2>/dev/null || conda activate base
 fi
 
 # Check if Redis is available

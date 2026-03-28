@@ -37,11 +37,14 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 echo "Project root: $PROJECT_ROOT"
 
 # Activate conda environment
-if [ -f "/eagle/AuroraGPT/foster/conda/envs/gc_test/bin/activate" ]; then
-    echo "Activating gc_test environment..."
-    source /eagle/AuroraGPT/foster/conda/envs/gc_test/bin/activate
-elif command -v conda &> /dev/null; then
-    echo "Activating conda gc_test..."
+# Direct activation without conda command (works without conda init)
+if [ -d "/eagle/AuroraGPT/foster/conda/envs/gc_test" ]; then
+    echo "Activating gc_test environment directly..."
+    export PATH="/eagle/AuroraGPT/foster/conda/envs/gc_test/bin:$PATH"
+    export CONDA_PREFIX="/eagle/AuroraGPT/foster/conda/envs/gc_test"
+elif [ -f "/soft/datascience/conda/2024-04-29/etc/profile.d/conda.sh" ]; then
+    echo "Initializing conda from module..."
+    source /soft/datascience/conda/2024-04-29/etc/profile.d/conda.sh
     conda activate gc_test 2>/dev/null || conda activate base
 fi
 
