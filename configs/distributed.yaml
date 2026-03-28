@@ -2,8 +2,8 @@
 # Physics agents run on Sophia HPC, Director stays local
 #
 # Usage:
-#   1. Start Redis on Sophia login node:
-#      ./scripts/hpc/start_redis.sh
+#   1. Start HTTP exchange on Sophia login node:
+#      ./scripts/hpc/setup_sophia.sh start
 #
 #   2. Start agent workers on Sophia:
 #      python -m src.distributed_main --worker --agents neutronics,chemistry,quantum
@@ -44,10 +44,10 @@ agents:
   chemistry: sophia
   quantum: sophia
 
-# Redis exchange configuration
+# HTTP exchange configuration
 # All agents (local and remote) connect to this exchange
 exchange:
-  type: redis
+  type: http
   host: sophia.alcf.anl.gov  # Change to actual login node hostname
   port: 6379
 

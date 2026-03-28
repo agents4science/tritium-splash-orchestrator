@@ -14,7 +14,7 @@ Usage on HPC:
     python -m src.distributed.worker --config configs/distributed.yaml --agents neutronics
 
 The worker:
-1. Connects to the Redis exchange
+1. Connects to the exchange (Redis or HTTP)
 2. Launches the specified agents
 3. Registers agents so the orchestrator can discover them
 4. Runs until shutdown signal (Ctrl+C)
@@ -26,7 +26,7 @@ import signal
 import sys
 from typing import Any
 
-from academy.exchange import RedisExchangeFactory
+from academy.exchange import RedisExchangeFactory, HttpExchangeFactory
 from academy.manager import Manager
 
 from ..agents import (
@@ -49,7 +49,7 @@ class AgentWorker:
     """Runs physics agents on HPC.
 
     The worker process:
-    1. Connects to the shared Redis exchange
+    1. Connects to the shared exchange (Redis or HTTP)
     2. Launches specified agents
     3. Registers agents with discovery service
     4. Processes requests until shutdown
@@ -105,20 +105,28 @@ class AgentWorker:
         self._shutdown_event.set()
 
     async def _connect_to_exchange(self):
-        """Connect to the Redis exchange."""
+        """Connect to the exchange (Redis or HTTP)."""
         exchange_config = self.config.exchange
 
-        if exchange_config.type != "redis":
-            raise ValueError(
-                f"Worker requires Redis exchange, got: {exchange_config.type}"
+        if exchange_config.type == "redis":
+            print(f"[Worker] Connecting to Redis at {exchange_config.host}:{exchange_config.port}")
+            factory = RedisExchangeFactory(
+                hostname=exchange_config.host,
+                port=exchange_config.port,
             )
 
-        print(f"[Worker] Connecting to Redis at {exchange_config.host}:{exchange_config.port}")
+        elif exchange_config.type == "http":
+            url = f"http://{exchange_config.host}:{exchange_config.port}"
+            print(f"[Worker] Connecting to HTTP exchange at {url}")
+            factory = HttpExchangeFactory(
+                url=url,
+                ssl_verify=False,  # For local/trusted environments
+            )
 
-        factory = RedisExchangeFactory(
-            hostname=exchange_config.host,
-            port=exchange_config.port,
-        )
+        else:
+            raise ValueError(
+                f"Worker requires 'redis' or 'http' exchange, got: {exchange_config.type}"
+            )
 
         self.manager = await Manager.from_exchange_factory(factory)
         await self.manager.__aenter__()

@@ -13,7 +13,8 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
-from academy.exchange import RedisExchangeFactory
+from academy.exchange import RedisExchangeFactory, HttpExchangeFactory
+from academy.exchange.cloud import spawn_http_exchange
 from academy.manager import Manager
 
 from ..agents import (
@@ -78,7 +79,7 @@ class DistributedAgentSystem:
             await self.manager.__aexit__(exc_type, exc_val, exc_tb)
 
     async def _create_manager(self):
-        """Create the Redis-backed manager."""
+        """Create the exchange-backed manager."""
         exchange_config = self.config.exchange
 
         if exchange_config.type == "redis":
@@ -87,11 +88,22 @@ class DistributedAgentSystem:
                 hostname=exchange_config.host,
                 port=exchange_config.port,
             )
+            self.manager = await Manager.from_exchange_factory(factory)
+            await self.manager.__aenter__()
+
+        elif exchange_config.type == "http":
+            url = f"http://{exchange_config.host}:{exchange_config.port}"
+            print(f"[Distributed] Connecting to HTTP exchange at {url}")
+            factory = HttpExchangeFactory(
+                url=url,
+                ssl_verify=False,  # For local/trusted environments
+            )
+            self.manager = await Manager.from_exchange_factory(factory)
+            await self.manager.__aenter__()
+
         else:
             raise ValueError(f"Unsupported exchange type: {exchange_config.type}")
 
-        self.manager = await Manager.from_exchange_factory(factory)
-        await self.manager.__aenter__()
         print("[Distributed] Connected to exchange")
 
     async def _launch_local_agents(self):

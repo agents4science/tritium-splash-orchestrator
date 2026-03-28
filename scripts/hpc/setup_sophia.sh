@@ -123,7 +123,7 @@ agents:
   quantum: sophia
 
 exchange:
-  type: redis
+  type: http
   host: $hostname
   port: 6379
 
@@ -136,6 +136,17 @@ EOF
 
     log_info "Config written to configs/sophia_live.yaml"
     log_info "Redis host: $hostname:6379"
+}
+
+# Start exchange server (HTTP or Redis)
+start_exchange() {
+    local exchange_type="${SPLASH_EXCHANGE_TYPE:-http}"
+
+    if [ "$exchange_type" = "redis" ]; then
+        start_redis
+    else
+        start_http_exchange
+    fi
 }
 
 # Start Redis server
@@ -166,6 +177,46 @@ start_redis() {
         log_info "Redis started (PID: $(cat $REDIS_DIR/redis.pid))"
     else
         log_error "Redis failed to start. Check $LOG_DIR/redis.log"
+        exit 1
+    fi
+}
+
+# Start HTTP exchange server
+start_http_exchange() {
+    log_info "Starting HTTP exchange..."
+
+    # Check if already running
+    if curl -s "http://localhost:6379/health" 2>/dev/null | grep -q "ok"; then
+        log_info "HTTP exchange already running"
+        return 0
+    fi
+
+    activate_env
+    cd "$REPO_DIR"
+
+    # Start HTTP exchange server in background
+    nohup python -c "
+import asyncio
+from academy.exchange.cloud import spawn_http_exchange
+
+async def main():
+    async with spawn_http_exchange(host='0.0.0.0', port=6379):
+        print('[Exchange] HTTP exchange running on port 6379')
+        await asyncio.Event().wait()
+
+asyncio.run(main())
+" > "$LOG_DIR/exchange.log" 2>&1 &
+
+    local pid=$!
+    echo $pid > "$LOG_DIR/exchange.pid"
+
+    sleep 2
+
+    if kill -0 $pid 2>/dev/null; then
+        log_info "HTTP exchange started (PID: $pid)"
+    else
+        log_error "HTTP exchange failed to start. Check $LOG_DIR/exchange.log"
+        cat "$LOG_DIR/exchange.log"
         exit 1
     fi
 }
@@ -215,6 +266,16 @@ stop_all() {
         rm -f "$LOG_DIR/workers.pid"
     fi
 
+    # Stop HTTP exchange
+    if [ -f "$LOG_DIR/exchange.pid" ]; then
+        local pid=$(cat "$LOG_DIR/exchange.pid")
+        if kill -0 $pid 2>/dev/null; then
+            kill $pid
+            log_info "Stopped HTTP exchange (PID: $pid)"
+        fi
+        rm -f "$LOG_DIR/exchange.pid"
+    fi
+
     # Stop Redis
     if [ -f "$REDIS_DIR/redis.pid" ]; then
         local pid=$(cat "$REDIS_DIR/redis.pid")
@@ -232,12 +293,25 @@ check_status() {
     echo "=== SPLASH Status on Sophia ==="
     echo ""
 
-    # Redis
+    # HTTP Exchange
+    echo -n "HTTP Exchange: "
+    if [ -f "$LOG_DIR/exchange.pid" ]; then
+        local pid=$(cat "$LOG_DIR/exchange.pid")
+        if kill -0 $pid 2>/dev/null; then
+            echo -e "${GREEN}RUNNING${NC} (PID: $pid)"
+        else
+            echo -e "${RED}STOPPED${NC} (stale PID file)"
+        fi
+    else
+        echo -e "${YELLOW}NOT STARTED${NC}"
+    fi
+
+    # Redis (fallback)
     echo -n "Redis: "
     if redis-cli -p 6379 ping 2>/dev/null | grep -q PONG; then
         echo -e "${GREEN}RUNNING${NC} ($(cat $REDIS_DIR/redis.pid 2>/dev/null || echo 'PID unknown'))"
     else
-        echo -e "${RED}STOPPED${NC}"
+        echo -e "${YELLOW}NOT RUNNING${NC}"
     fi
 
     # Workers
@@ -266,7 +340,8 @@ check_status() {
     echo ""
     echo "Config: $REPO_DIR/configs/sophia_live.yaml"
     if [ -f "$REPO_DIR/configs/sophia_live.yaml" ]; then
-        echo "  Redis host: $(grep 'host:' $REPO_DIR/configs/sophia_live.yaml | tail -1)"
+        echo "  Exchange host: $(grep 'host:' $REPO_DIR/configs/sophia_live.yaml | tail -1)"
+        echo "  Exchange type: $(grep 'type:' $REPO_DIR/configs/sophia_live.yaml | head -1)"
     fi
 }
 
@@ -299,7 +374,7 @@ case "${1:-full}" in
         activate_env
         install_deps
         update_config
-        start_redis
+        start_exchange
         start_workers
         check_status
         show_connection_info
@@ -311,7 +386,7 @@ case "${1:-full}" in
     start)
         activate_env
         update_config
-        start_redis
+        start_exchange
         start_workers
         check_status
         ;;
