@@ -9,7 +9,7 @@
 This repository provides **draft material** relevant to a SPLASH implementation that combines Data, Neutronics, Chemistry, Director, and Orchestrator agents:
 * **API Contracts** — JSON Schemas for workflow composition, evaluation, and provenance, plus OpenAPI specs for each domain service (Data, Neutronics, Chemistry), enabling independent teams to develop against stable interfaces
 * **Working Reference Implementation** — Academy-based multi-agent system with an Orchestrator (executes workflows), Director (LLM-powered planning and optimization), and domain service agents with dummy physics models
-* **Reference Implementations for Five Execution Modes** - Simple workflow execution, LLM-generated plans, post-hoc analysis, autonomous optimization campaigns that iterate until objectives are met, and [Beck's Cyclic Tritium Optimization](#beck)
+* **Reference Implementations for Five Execution Modes** - Simple workflow execution, LLM-generated plans, post-hoc analysis, autonomous optimization campaigns that iterate until objectives are met, and [BECK: Bridging Energy, Computation, and Knowledge](#beck)
 
 </em>
 
@@ -115,15 +115,15 @@ git clone https://github.com/agents4science/tritium-splash-orchestrator.git
 cd tritium-splash-orchestrator
 pip install -e .
 
-# Run Beck's cyclic tritium optimization (the main demonstration)
+# Run BECK cyclic tritium optimization (the main demonstration)
 python -m src.main --beck --max-cycles 5
 ```
 
 <a id="beck"></a>
 
-## Beck's Cyclic Tritium Optimization
+## BECK: Bridging Energy, Computation, and Knowledge
 
-The primary demonstration of Splash is **Beck's cyclic workflow**—a sophisticated multi-stage optimization loop for tritium breeding. It coordinates four scientific domains (Neutronics, Chemistry, Quantum, Additive optimization) with an LLM director that analyzes results and adjusts parameters each cycle.
+**BECK** (**B**ridging **E**nergy, **C**omputation, and **K**nowledge) is the primary demonstration of Splash—a sophisticated multi-stage optimization loop for tritium breeding. It coordinates four scientific domains (Neutronics, Chemistry, Quantum, Additive optimization) with an LLM director that analyzes results and adjusts parameters each cycle.
 
 ![Beck Workflow Diagram](Docs/beck-workflow-diagram.png)
 
@@ -495,7 +495,7 @@ This workflow crosses WG boundaries seamlessly because all services speak the sa
 ## Documentation
 
 - **[Architecture](Docs/architecture.md)**: System architecture, agent components, methods, and production vs surrogate implementations
-- **[Beck Workflow Narrative](Docs/beck-workflow-narrative.md)**: Detailed explanation of each stage in Beck's cyclic optimization workflow
+- **[Beck Workflow Narrative](Docs/beck-workflow-narrative.md)**: Detailed explanation of each stage in the BECK cyclic optimization workflow
 - **[Beck Physics Model](Docs/beck-physics-model.md)**: Detailed documentation of the surrogate physics model
 - **[Backend Comparison Report](BACKEND_COMPARISON_REPORT.md)**: Systematic comparison of physics backends and LLM directors with results
 - **[Example Campaign Report](examples/sample-output/beck-campaign-report.md)**: Generated via `python -m src.report -a`

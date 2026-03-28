@@ -89,6 +89,28 @@ class WorkflowConfig:
     always_run_quantum: bool = False  # If True, skip threshold checks
 
 
+ExchangeType = Literal["local", "redis", "http"]
+
+
+@dataclass
+class ExchangeConfig:
+    """Configuration for distributed agent exchange."""
+    type: ExchangeType = "local"
+    host: str = "localhost"
+    port: int = 6379
+
+
+@dataclass
+class AgentPlacementConfig:
+    """Configuration for where each agent runs."""
+    director: SiteName = "local"
+    orchestrator: SiteName = "local"
+    data: SiteName = "local"
+    neutronics: SiteName = "local"
+    chemistry: SiteName = "local"
+    quantum: SiteName = "local"
+
+
 @dataclass
 class SplashConfig:
     """Complete SPLASH configuration."""
@@ -101,6 +123,10 @@ class SplashConfig:
 
     # Workflow settings
     workflow: WorkflowConfig = field(default_factory=WorkflowConfig)
+
+    # Distributed execution settings
+    exchange: ExchangeConfig = field(default_factory=ExchangeConfig)
+    agents: AgentPlacementConfig = field(default_factory=AgentPlacementConfig)
 
     # Site configurations
     sites: dict[str, SiteConfig] = field(default_factory=dict)
@@ -183,6 +209,29 @@ def _parse_sites(data: dict) -> dict[str, SiteConfig]:
     return sites
 
 
+def _parse_exchange_config(data: dict) -> ExchangeConfig:
+    """Parse exchange configuration from dict."""
+    exchange_data = data.get("exchange", {})
+    return ExchangeConfig(
+        type=exchange_data.get("type", "local"),
+        host=exchange_data.get("host", "localhost"),
+        port=exchange_data.get("port", 6379),
+    )
+
+
+def _parse_agents_config(data: dict) -> AgentPlacementConfig:
+    """Parse agent placement configuration from dict."""
+    agents_data = data.get("agents", {})
+    return AgentPlacementConfig(
+        director=agents_data.get("director", "local"),
+        orchestrator=agents_data.get("orchestrator", "local"),
+        data=agents_data.get("data", "local"),
+        neutronics=agents_data.get("neutronics", "local"),
+        chemistry=agents_data.get("chemistry", "local"),
+        quantum=agents_data.get("quantum", "local"),
+    )
+
+
 def _apply_env_overrides(config: SplashConfig) -> None:
     """Apply environment variable overrides to config."""
 
@@ -258,6 +307,8 @@ def load_config(reload: bool = False) -> SplashConfig:
         config.quantum = _parse_backend_config(data, "quantum")
         config.data = _parse_backend_config(data, "data")
         config.workflow = _parse_workflow_config(data)
+        config.exchange = _parse_exchange_config(data)
+        config.agents = _parse_agents_config(data)
         config.sites = _parse_sites(data)
 
     # Apply environment variable overrides
@@ -310,3 +361,28 @@ def get_endpoint_for_backend(backend_name: str) -> str | None:
 
     site = get_site_config(backend.site)
     return site.endpoint if site else None
+
+
+def get_exchange_config() -> ExchangeConfig:
+    """Get exchange configuration for distributed execution."""
+    config = get_config()
+    return config.exchange
+
+
+def get_agent_placement() -> AgentPlacementConfig:
+    """Get agent placement configuration."""
+    config = get_config()
+    return config.agents
+
+
+def get_agent_placement_dict() -> dict[str, str]:
+    """Get agent placement as simple dict."""
+    placement = get_agent_placement()
+    return {
+        "director": placement.director,
+        "orchestrator": placement.orchestrator,
+        "data": placement.data,
+        "neutronics": placement.neutronics,
+        "chemistry": placement.chemistry,
+        "quantum": placement.quantum,
+    }

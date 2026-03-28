@@ -1,0 +1,65 @@
+# Distributed execution configuration
+# Physics agents run on Sophia HPC, Director stays local
+#
+# Usage:
+#   1. Start Redis on Sophia login node:
+#      ./scripts/hpc/start_redis.sh
+#
+#   2. Start agent workers on Sophia:
+#      python -m src.distributed_main --worker --agents neutronics,chemistry,quantum
+#
+#   3. Run workflow locally:
+#      python -m src.distributed_main --config configs/distributed.yaml --beck
+
+workflow:
+  always_run_quantum: true
+  dft_accuracy_threshold: 0.95
+
+# Backend computation settings (used by agents when they execute)
+backends:
+  neutronics:
+    type: real
+    site: sophia
+  chemistry:
+    type: real
+    site: sophia
+  quantum:
+    type: real
+    site: sophia
+  data:
+    type: real
+    site: local
+
+# Agent placement (where Academy agents run as processes)
+# This is different from backends - agents are long-running decision-makers
+agents:
+  # Director must be local for LLM access
+  director: local
+  # Orchestrator coordinates workflows, best to keep local
+  orchestrator: local
+  # Data agent makes API calls (Materials Project), local is fine
+  data: local
+  # Physics agents run on HPC for compute access and autonomous decisions
+  neutronics: sophia
+  chemistry: sophia
+  quantum: sophia
+
+# Redis exchange configuration
+# All agents (local and remote) connect to this exchange
+exchange:
+  type: redis
+  host: sophia.alcf.anl.gov  # Change to actual login node hostname
+  port: 6379
+
+# Site configurations (for backend execution)
+sites:
+  sophia:
+    endpoint: "fad4d968-8c9a-45ce-9fb4-60a9ab90be60"
+    account: "APSDataAnalysis"
+    queue: "by-gpu"
+
+  polaris:
+    endpoint: "9a947ba5-f537-4681-acf3-cc66485aadec"
+    account: "APSDataAnalysis"
+    queue: "debug"
+    config_key: "module load conda; conda activate gc_test"
