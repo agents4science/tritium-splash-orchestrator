@@ -384,6 +384,7 @@ case "${1:-full}" in
         install_deps
         ;;
     start)
+        setup_directories
         activate_env
         update_config
         start_exchange
