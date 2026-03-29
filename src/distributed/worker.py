@@ -163,8 +163,12 @@ class AgentWorker:
             print(f"[Worker] Registering {name} as '{registry_key}'")
 
             # Use Academy's register_agent method
+            # It may take just the handle, or we may need to set handle.name first
             try:
-                await self.manager.register_agent(registry_key, handle)
+                # Try setting the name on the handle first
+                if hasattr(handle, 'name'):
+                    handle.name = registry_key
+                await self.manager.register_agent(handle)
                 print(f"[Worker] Registered {name} successfully")
             except Exception as e:
                 print(f"[Worker] Failed to register {name}: {e}")
