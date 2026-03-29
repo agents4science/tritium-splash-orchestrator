@@ -33,10 +33,25 @@ sites:
     endpoint: "fad4d968-8c9a-45ce-9fb4-60a9ab90be60"
     account: "APSDataAnalysis"
     queue: "by-gpu"
+    config_key: "module use /soft/modulefiles; module load conda; conda activate gc_test"
 
   polaris:
     endpoint: "9a947ba5-f537-4681-acf3-cc66485aadec"
     account: "APSDataAnalysis"
     queue: "debug"
-    # Load conda environment with compatible Python/packages
     config_key: "module load conda; conda activate gc_test"
+
+# Exchange for distributed agents
+exchange:
+  type: redis
+  host: sophia-login-01.pub.alcf.anl.gov
+  port: 6379
+
+# Agent placement
+agents:
+  director: local
+  orchestrator: local
+  data: local
+  neutronics: sophia
+  chemistry: sophia
+  quantum: sophia
