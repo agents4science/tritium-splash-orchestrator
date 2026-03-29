@@ -173,11 +173,12 @@ class AgentWorker:
             print(f"[Worker] Registering {name} as '{registry_key}'")
 
             try:
-                # Store the agent's mailbox ID so runner can connect
-                # The handle has an agent_id we can use
+                # Store the agent's ID so runner can connect
+                # Use object.__getattribute__ to bypass Handle proxy
+                agent_id = object.__getattribute__(handle, 'agent_id')
                 agent_info = {
                     "name": name,
-                    "agent_id": str(handle._agent_id) if hasattr(handle, '_agent_id') else str(id(handle)),
+                    "agent_id": str(agent_id),
                     "status": "ready",
                 }
                 r.set(registry_key, json.dumps(agent_info))
