@@ -202,16 +202,14 @@ class DistributedAgentSystem:
 
             print(f"[Distributed] Found {agent_name} in registry: {agent_info}")
 
-            # Parse AgentId from string like "AgentId<9000b819>"
-            # Extract the hex ID between < and >
-            import re
-            match = re.search(r'AgentId<([^>]+)>', agent_id_str)
-            if not match:
-                print(f"[Distributed] Could not parse agent_id: {agent_id_str}")
+            # Reconstruct AgentId from stored uid
+            from uuid import UUID
+            uid_str = agent_info.get("uid")
+            if not uid_str:
+                print(f"[Distributed] No uid in agent_info")
                 return None
 
-            hex_id = match.group(1)
-            agent_id = AgentId(hex_id)
+            agent_id = AgentId(uid=UUID(uid_str), name=agent_info.get("agent_name"))
 
             # Get handle using Academy's get_handle
             try:

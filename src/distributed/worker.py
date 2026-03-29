@@ -176,9 +176,11 @@ class AgentWorker:
                 # Store the agent's ID so runner can connect
                 # Use object.__getattribute__ to bypass Handle proxy
                 agent_id = object.__getattribute__(handle, 'agent_id')
+                # AgentId has uid (UUID), name, role fields
                 agent_info = {
                     "name": name,
-                    "agent_id": str(agent_id),
+                    "uid": str(agent_id.uid),
+                    "agent_name": agent_id.name,
                     "status": "ready",
                 }
                 r.set(registry_key, json.dumps(agent_info))
