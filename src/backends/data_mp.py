@@ -69,9 +69,17 @@ class MaterialsProjectBackend(DataBackend):
         """Initialize Materials Project backend.
 
         Args:
-            api_key: MP API key. If None, uses MP_API_KEY env var or ~/.pmgrc.yaml
+            api_key: MP API key. If None, checks env var, credentials file, or ~/.pmgrc.yaml
         """
-        self._api_key = api_key or os.environ.get("MP_API_KEY")
+        if api_key:
+            self._api_key = api_key
+        else:
+            # Try credentials file first, then env var
+            try:
+                from ..credentials import get_mp_api_key
+                self._api_key = get_mp_api_key()
+            except ImportError:
+                self._api_key = os.environ.get("MP_API_KEY")
         self._mpr = None
         self._mp_available = None
 
