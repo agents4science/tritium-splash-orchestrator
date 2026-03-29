@@ -10,9 +10,11 @@ The DistributedAgentSystem manages:
 """
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Any
 
+import redis
 from academy.exchange import RedisExchangeFactory, HttpExchangeFactory
 from academy.exchange.cloud import spawn_http_exchange
 from academy.manager import Manager
@@ -171,19 +173,44 @@ class DistributedAgentSystem:
         print(f"[Distributed] All {len(expected_remote)} remote agents discovered")
 
     async def _get_registered_agent(self, agent_name: str) -> Any:
-        """Get a registered agent handle from the exchange.
+        """Get a registered agent handle from Redis registry.
 
-        The worker process registers agents with a well-known name pattern.
-        This method queries the exchange for that registration.
+        The worker process registers agents in Redis.
+        This method queries Redis and then gets a handle via Academy.
         """
-        # Workers register with name pattern: "splash.{agent_name}"
         registry_key = f"splash.agents.{agent_name}"
+        exchange_config = self.config.exchange
 
         try:
-            # Use Academy's get_handle method
-            handle = await self.manager.get_handle(registry_key)
-            return handle
-        except Exception:
+            # Check Redis for agent registration
+            r = redis.Redis(
+                host=exchange_config.host,
+                port=exchange_config.port,
+                decode_responses=True,
+            )
+
+            agent_info_str = r.get(registry_key)
+            if not agent_info_str:
+                return None
+
+            agent_info = json.loads(agent_info_str)
+            agent_id = agent_info.get("agent_id")
+
+            if not agent_id:
+                return None
+
+            print(f"[Distributed] Found {agent_name} in registry: {agent_info}")
+
+            # Get handle using Academy's get_handle with the agent_id
+            try:
+                handle = await self.manager.get_handle(agent_id)
+                return handle
+            except Exception as e:
+                print(f"[Distributed] Could not get handle for {agent_name}: {e}")
+                return None
+
+        except Exception as e:
+            print(f"[Distributed] Registry lookup failed: {e}")
             return None
 
     async def _wire_handles(self):

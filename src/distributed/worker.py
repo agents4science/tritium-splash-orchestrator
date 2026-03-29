@@ -22,10 +22,12 @@ The worker:
 
 import argparse
 import asyncio
+import json
 import signal
 import sys
 from typing import Any
 
+import redis
 from academy.exchange import RedisExchangeFactory, HttpExchangeFactory
 from academy.manager import Manager
 
@@ -153,23 +155,34 @@ class AgentWorker:
         print(f"[Worker] Launched {len(self.agents)} agents")
 
     async def _register_agents(self):
-        """Register agents with the exchange for discovery.
+        """Register agents with Redis for discovery.
 
-        The orchestrator (running locally) will discover these agents
-        by querying the exchange registry.
+        Stores agent handle info in Redis so the runner can find them.
         """
+        exchange_config = self.config.exchange
+
+        # Connect to Redis directly for registration
+        r = redis.Redis(
+            host=exchange_config.host,
+            port=exchange_config.port,
+            decode_responses=True,
+        )
+
         for name, handle in self.agents.items():
             registry_key = f"splash.agents.{name}"
             print(f"[Worker] Registering {name} as '{registry_key}'")
 
-            # Use Academy's register_agent method
-            # It may take just the handle, or we may need to set handle.name first
             try:
-                # Try setting the name on the handle first
-                if hasattr(handle, 'name'):
-                    handle.name = registry_key
-                await self.manager.register_agent(handle)
-                print(f"[Worker] Registered {name} successfully")
+                # Store the agent's mailbox ID so runner can connect
+                # The handle has an agent_id we can use
+                agent_info = {
+                    "name": name,
+                    "agent_id": str(handle._agent_id) if hasattr(handle, '_agent_id') else str(id(handle)),
+                    "status": "ready",
+                }
+                r.set(registry_key, json.dumps(agent_info))
+                r.expire(registry_key, 300)  # 5 min TTL, refresh in heartbeat
+                print(f"[Worker] Registered {name} successfully: {agent_info}")
             except Exception as e:
                 print(f"[Worker] Failed to register {name}: {e}")
 
