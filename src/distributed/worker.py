@@ -162,16 +162,12 @@ class AgentWorker:
             registry_key = f"splash.agents.{name}"
             print(f"[Worker] Registering {name} as '{registry_key}'")
 
-            # Register with the exchange
-            # The exact API depends on Academy's implementation
-            if hasattr(self.manager, 'register'):
-                await self.manager.register(registry_key, handle)
-            elif hasattr(self.manager, 'publish'):
-                # Alternative: publish registration event
-                await self.manager.publish(
-                    "splash.agent.registered",
-                    {"name": name, "handle": handle}
-                )
+            # Use Academy's register_agent method
+            try:
+                await self.manager.register_agent(registry_key, handle)
+                print(f"[Worker] Registered {name} successfully")
+            except Exception as e:
+                print(f"[Worker] Failed to register {name}: {e}")
 
         print(f"[Worker] Registered {len(self.agents)} agents")
 

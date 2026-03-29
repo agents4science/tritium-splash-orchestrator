@@ -176,23 +176,13 @@ class DistributedAgentSystem:
         The worker process registers agents with a well-known name pattern.
         This method queries the exchange for that registration.
         """
-        # The Academy exchange uses agent names as identifiers
         # Workers register with name pattern: "splash.{agent_name}"
+        registry_key = f"splash.agents.{agent_name}"
+
         try:
-            # Use manager's client to look up registered agents
-            # This is exchange-specific but Redis supports pub/sub discovery
-            registry_key = f"splash.agents.{agent_name}"
-
-            # For Redis exchange, we can query the registry
-            # The exact API depends on Academy's implementation
-            if hasattr(self.manager, 'get_agent'):
-                return await self.manager.get_agent(registry_key)
-            elif hasattr(self.manager, 'lookup'):
-                return await self.manager.lookup(registry_key)
-
-            # Fallback: check if agent was launched by us
-            return self.agents.get(agent_name)
-
+            # Use Academy's get_handle method
+            handle = await self.manager.get_handle(registry_key)
+            return handle
         except Exception:
             return None
 
