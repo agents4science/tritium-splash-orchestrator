@@ -197,10 +197,6 @@ class DistributedAgentSystem:
                 return None
 
             agent_info = json.loads(agent_info_str)
-            agent_id_str = agent_info.get("agent_id")
-
-            if not agent_id_str:
-                return None
 
             print(f"[Distributed] Found {agent_name} in registry: {agent_info}")
 
