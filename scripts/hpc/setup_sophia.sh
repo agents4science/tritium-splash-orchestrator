@@ -75,12 +75,19 @@ install_deps() {
     log_info "Installing Python dependencies..."
     activate_env
 
-    pip install --quiet academy-py redis globus-compute-sdk
+    # Install from requirements file if available
+    if [ -f "$REPO_DIR/requirements-hpc.txt" ]; then
+        pip install --quiet -r "$REPO_DIR/requirements-hpc.txt"
+    else
+        pip install --quiet academy-py redis globus-compute-sdk mp-api
+    fi
 
-    # Verify installations
-    python -c "import academy; print(f'academy: {academy.__version__}')" 2>/dev/null || log_warn "academy version check failed"
-    python -c "import redis; print(f'redis: {redis.__version__}')"
-    python -c "import globus_compute_sdk; print('globus-compute-sdk: OK')"
+    # Verify key installations
+    log_info "Verifying installations..."
+    python -c "import academy; print(f'  academy: {academy.__version__}')" 2>/dev/null || log_warn "academy not installed"
+    python -c "import redis; print(f'  redis: {redis.__version__}')" 2>/dev/null || log_warn "redis not installed"
+    python -c "import globus_compute_sdk; print('  globus-compute-sdk: OK')" 2>/dev/null || log_warn "globus-compute-sdk not installed"
+    python -c "import mp_api; print('  mp-api: OK')" 2>/dev/null || log_warn "mp-api not installed"
 
     log_info "Dependencies installed"
 }

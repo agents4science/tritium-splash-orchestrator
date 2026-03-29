@@ -1,0 +1,29 @@
+# Requirements for running SPLASH on HPC (Sophia/Polaris)
+#
+# Install with: pip install -r requirements-hpc.txt
+
+# Core Academy framework
+academy-py>=0.3.1
+
+# Globus Compute for remote execution
+globus-compute-sdk
+
+# Redis for distributed exchange
+redis>=4.0.0
+
+# Materials Project API
+mp-api
+
+# ML/Chemistry backends
+mace-torch
+ase
+
+# Quantum chemistry
+pyscf
+
+# LLM client
+openai
+
+# Utilities
+pyyaml
+aiohttp
