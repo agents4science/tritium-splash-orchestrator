@@ -190,7 +190,9 @@ class DistributedAgentSystem:
                 decode_responses=True,
             )
 
+            print(f"[Distributed] Checking Redis for {registry_key}...")
             agent_info_str = r.get(registry_key)
+            print(f"[Distributed] Redis returned: {agent_info_str}")
             if not agent_info_str:
                 return None
 
