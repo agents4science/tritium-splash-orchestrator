@@ -17,6 +17,7 @@ from typing import Any
 import redis
 from academy.exchange import RedisExchangeFactory, HttpExchangeFactory
 from academy.exchange.cloud import spawn_http_exchange
+from academy.handle import AgentId
 from academy.manager import Manager
 
 from ..agents import (
@@ -194,14 +195,25 @@ class DistributedAgentSystem:
                 return None
 
             agent_info = json.loads(agent_info_str)
-            agent_id = agent_info.get("agent_id")
+            agent_id_str = agent_info.get("agent_id")
 
-            if not agent_id:
+            if not agent_id_str:
                 return None
 
             print(f"[Distributed] Found {agent_name} in registry: {agent_info}")
 
-            # Get handle using Academy's get_handle with the agent_id
+            # Parse AgentId from string like "AgentId<9000b819>"
+            # Extract the hex ID between < and >
+            import re
+            match = re.search(r'AgentId<([^>]+)>', agent_id_str)
+            if not match:
+                print(f"[Distributed] Could not parse agent_id: {agent_id_str}")
+                return None
+
+            hex_id = match.group(1)
+            agent_id = AgentId(hex_id)
+
+            # Get handle using Academy's get_handle
             try:
                 handle = await self.manager.get_handle(agent_id)
                 return handle
