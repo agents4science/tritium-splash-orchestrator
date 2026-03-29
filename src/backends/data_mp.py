@@ -26,6 +26,7 @@ References:
     - mp-api: https://github.com/materialsproject/api
 """
 
+import os
 from typing import TYPE_CHECKING
 
 from .data_base import (
