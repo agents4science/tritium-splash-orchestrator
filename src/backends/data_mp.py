@@ -11,10 +11,12 @@ The Materials Project provides:
 Installation:
     pip install mp-api
 
-API Key Setup:
-    export MP_API_KEY=your_api_key_here
-
-    Or create ~/.config/.pmgrc.yaml:
+API Key Setup (in order of precedence):
+    1. Environment variable: export MP_API_KEY=your_api_key_here
+    2. Credentials file ~/.splash/credentials.yaml:
+        materials_project:
+          api_key: your_api_key_here
+    3. Pymatgen config ~/.config/.pmgrc.yaml:
         PMG_MAPI_KEY: your_api_key_here
 
 Get your API key at: https://materialsproject.org/api
@@ -24,7 +26,6 @@ References:
     - mp-api: https://github.com/materialsproject/api
 """
 
-import os
 from typing import TYPE_CHECKING
 
 from .data_base import (

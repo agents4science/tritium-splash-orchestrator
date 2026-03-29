@@ -132,6 +132,7 @@ sites:
     endpoint: "fad4d968-8c9a-45ce-9fb4-60a9ab90be60"
     account: "APSDataAnalysis"
     queue: "by-gpu"
+    config_key: "module use /soft/modulefiles; module load conda; conda activate gc_test"
 EOF
 
     log_info "Config written to configs/sophia_live.yaml"
