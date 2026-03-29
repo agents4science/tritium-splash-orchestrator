@@ -197,28 +197,29 @@ class DistributedAgentSystem:
                 return None
 
             agent_info = json.loads(agent_info_str)
-
-            print(f"[Distributed] Found {agent_name} in registry: {agent_info}")
+            print(f"[Distributed] Parsed agent_info: {agent_info}")
 
             # Reconstruct AgentId from stored uid
             from uuid import UUID
             uid_str = agent_info.get("uid")
+            print(f"[Distributed] uid_str: {uid_str}")
             if not uid_str:
                 print(f"[Distributed] No uid in agent_info")
                 return None
 
             agent_id = AgentId(uid=UUID(uid_str), name=agent_info.get("agent_name"))
+            print(f"[Distributed] Created AgentId: {agent_id}")
 
             # Get handle using Academy's get_handle
-            try:
-                handle = await self.manager.get_handle(agent_id)
-                return handle
-            except Exception as e:
-                print(f"[Distributed] Could not get handle for {agent_name}: {e}")
-                return None
+            print(f"[Distributed] Calling manager.get_handle...")
+            handle = await self.manager.get_handle(agent_id)
+            print(f"[Distributed] Got handle: {handle}")
+            return handle
 
         except Exception as e:
-            print(f"[Distributed] Registry lookup failed: {e}")
+            import traceback
+            print(f"[Distributed] Error getting agent {agent_name}: {e}")
+            traceback.print_exc()
             return None
 
     async def _wire_handles(self):
