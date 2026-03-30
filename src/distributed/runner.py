@@ -260,9 +260,9 @@ class DistributedAgentSystem:
         if multi_objective is None:
             multi_objective = {
                 "objectives": [
-                    {"name": "tbr", "target": "maximize", "weight": 0.4},
-                    {"name": "tritium_release_rate", "target": "maximize", "weight": 0.3},
-                    {"name": "energy_efficiency", "target": "maximize", "weight": 0.3},
+                    {"name": "tbr", "direction": "maximize", "weight": 0.4},
+                    {"name": "tritium_release_rate", "direction": "maximize", "weight": 0.3},
+                    {"name": "energy_efficiency", "direction": "maximize", "weight": 0.3},
                 ],
                 "constraints": constraints or {},
             }
