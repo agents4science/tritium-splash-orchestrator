@@ -155,28 +155,76 @@ class AgentWorker:
         print(f"[Worker] Launched {len(self.agents)} agents")
 
     async def _register_agents(self):
-        """Register agents with Redis for discovery.
+        """Register agents with the orchestrator via handle passing.
 
-        Stores agent handle info in Redis so the runner can find them.
+        The orchestrator registers itself in Redis. We look it up,
+        get a handle to it, and call register_service() to pass our handles.
+        This is the correct Academy pattern for cross-process agent discovery.
         """
         exchange_config = self.config.exchange
 
-        # Connect to Redis directly for registration
+        # Connect to Redis to find the orchestrator
         r = redis.Redis(
             host=exchange_config.host,
             port=exchange_config.port,
             decode_responses=True,
         )
 
+        # Wait for orchestrator to be available
+        print("[Worker] Looking for orchestrator in Redis...")
+        max_attempts = 30
+        orchestrator_handle = None
+
+        for attempt in range(max_attempts):
+            orchestrator_info_str = r.get("splash.orchestrator")
+            if orchestrator_info_str:
+                orchestrator_info = json.loads(orchestrator_info_str)
+                print(f"[Worker] Found orchestrator: {orchestrator_info}")
+
+                # Reconstruct AgentId and get handle
+                from uuid import UUID
+                from academy.handle import AgentId
+
+                uid_str = orchestrator_info.get("uid")
+                if uid_str:
+                    orchestrator_id = AgentId(uid=UUID(uid_str), name="OrchestratorAgent")
+                    try:
+                        orchestrator_handle = await self.manager.get_handle(orchestrator_id)
+                        print(f"[Worker] Got orchestrator handle: {orchestrator_handle}")
+                        break
+                    except Exception as e:
+                        print(f"[Worker] Failed to get orchestrator handle: {e}")
+
+            print(f"[Worker] Waiting for orchestrator... (attempt {attempt + 1}/{max_attempts})")
+            await asyncio.sleep(2)
+
+        if not orchestrator_handle:
+            print("[Worker] WARNING: Could not connect to orchestrator. Agents will run standalone.")
+            # Still store in Redis as fallback
+            await self._register_agents_in_redis(r)
+            return
+
+        # Register each physics agent with the orchestrator
+        for name, handle in self.agents.items():
+            print(f"[Worker] Registering {name} with orchestrator...")
+            try:
+                result = await orchestrator_handle.register_service(name, handle)
+                print(f"[Worker] Registered {name}: {result}")
+            except Exception as e:
+                print(f"[Worker] Failed to register {name} with orchestrator: {e}")
+                import traceback
+                traceback.print_exc()
+
+        print(f"[Worker] Registered {len(self.agents)} agents with orchestrator")
+
+    async def _register_agents_in_redis(self, r):
+        """Fallback: store agent info in Redis for discovery."""
         for name, handle in self.agents.items():
             registry_key = f"splash.agents.{name}"
-            print(f"[Worker] Registering {name} as '{registry_key}'")
+            print(f"[Worker] Storing {name} in Redis as '{registry_key}'")
 
             try:
-                # Store the agent's ID so runner can connect
-                # Use object.__getattribute__ to bypass Handle proxy
                 agent_id = object.__getattribute__(handle, 'agent_id')
-                # AgentId has uid (UUID), name, role fields
                 agent_info = {
                     "name": name,
                     "uid": str(agent_id.uid),
@@ -184,12 +232,10 @@ class AgentWorker:
                     "status": "ready",
                 }
                 r.set(registry_key, json.dumps(agent_info))
-                r.expire(registry_key, 300)  # 5 min TTL, refresh in heartbeat
-                print(f"[Worker] Registered {name} successfully: {agent_info}")
+                r.expire(registry_key, 300)
+                print(f"[Worker] Stored {name}: {agent_info}")
             except Exception as e:
-                print(f"[Worker] Failed to register {name}: {e}")
-
-        print(f"[Worker] Registered {len(self.agents)} agents")
+                print(f"[Worker] Failed to store {name}: {e}")
 
     async def _shutdown(self):
         """Clean shutdown of agents and manager."""
