@@ -69,6 +69,16 @@ class DirectorAgent(Agent):
         self._available_materials: list[dict] | None = None
         self._material_properties: dict | None = None  # Cached MP properties
 
+    @action
+    async def health(self) -> dict:
+        """Health check endpoint."""
+        return {
+            "status": "healthy",
+            "service": "director",
+            "llm_calls": self._llm_call_count,
+            "has_orchestrator": self._orchestrator is not None,
+        }
+
     async def _reason(
         self,
         system: str,
