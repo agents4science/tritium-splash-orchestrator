@@ -260,11 +260,28 @@ class DistributedAgentSystem:
         if multi_objective is None:
             multi_objective = {
                 "objectives": [
-                    {"name": "tbr", "direction": "maximize", "weight": 0.4},
-                    {"name": "tritium_release_rate", "direction": "maximize", "weight": 0.3},
-                    {"name": "energy_efficiency", "direction": "maximize", "weight": 0.3},
+                    {
+                        "name": "tbr",
+                        "metric": "outputs.tbr",
+                        "direction": "maximize",
+                        "weight": 0.4,
+                        "threshold": 1.0,
+                        "constraint_type": "hard",
+                    },
+                    {
+                        "name": "tritium_release_rate",
+                        "metric": "outputs.tritium_release_rate",
+                        "direction": "maximize",
+                        "weight": 0.3,
+                    },
+                    {
+                        "name": "energy_efficiency",
+                        "metric": "outputs.energy_efficiency",
+                        "direction": "maximize",
+                        "weight": 0.3,
+                    },
                 ],
-                "constraints": constraints or {},
+                "aggregation": "weighted_sum",
             }
 
         # Run the campaign
