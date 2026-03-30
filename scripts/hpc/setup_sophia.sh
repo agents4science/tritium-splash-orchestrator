@@ -433,7 +433,46 @@ run_workflow() {
     echo "Config: $SPLASH_CONFIG"
     echo ""
 
-    # Start worker in background
+    # IMPORTANT: Start runner FIRST - it registers the orchestrator in Redis
+    # Then worker finds the orchestrator and registers physics agents
+
+    log_info "Starting runner in background..."
+    python -m src.distributed_main \
+        --config "$SPLASH_CONFIG" \
+        --beck \
+        > "$LOG_DIR/runner.log" 2>&1 &
+    local runner_pid=$!
+    echo $runner_pid > "$LOG_DIR/runner.pid"
+
+    # Wait for orchestrator to be registered in Redis
+    log_info "Waiting for orchestrator to register..."
+    local max_wait=30
+    local waited=0
+    while [ $waited -lt $max_wait ]; do
+        if redis-cli -p 6379 GET splash.orchestrator 2>/dev/null | grep -q "uid"; then
+            log_info "Orchestrator registered in Redis"
+            break
+        fi
+
+        # Check if runner died
+        if ! kill -0 $runner_pid 2>/dev/null; then
+            log_error "Runner died before registering orchestrator"
+            cat "$LOG_DIR/runner.log"
+            exit 1
+        fi
+
+        sleep 1
+        waited=$((waited + 1))
+    done
+
+    if [ $waited -ge $max_wait ]; then
+        log_error "Timeout waiting for orchestrator. Check $LOG_DIR/runner.log"
+        cat "$LOG_DIR/runner.log"
+        kill $runner_pid 2>/dev/null || true
+        exit 1
+    fi
+
+    # Now start the worker - it will find the orchestrator
     log_info "Starting worker in background..."
     python -m src.distributed.worker \
         --config "$SPLASH_CONFIG" \
@@ -447,24 +486,40 @@ run_workflow() {
     if ! kill -0 $worker_pid 2>/dev/null; then
         log_error "Worker failed to start. Check $LOG_DIR/worker_run.log"
         cat "$LOG_DIR/worker_run.log"
+        kill $runner_pid 2>/dev/null || true
         exit 1
     fi
 
     log_info "Worker started (PID: $worker_pid)"
+    log_info "Runner PID: $runner_pid"
+    echo ""
+    log_info "Tailing runner output (Ctrl+C to stop)..."
+    echo ""
 
-    # Run the main workflow (foreground)
-    log_info "Starting runner..."
-    python -m src.distributed_main \
-        --config "$SPLASH_CONFIG" \
-        --beck
+    # Tail the runner log until runner exits
+    tail -f "$LOG_DIR/runner.log" &
+    local tail_pid=$!
 
+    # Wait for runner to complete
+    wait $runner_pid
     local exit_code=$?
+
+    # Stop tailing
+    kill $tail_pid 2>/dev/null || true
 
     # Clean up worker
     if kill -0 $worker_pid 2>/dev/null; then
+        log_info "Stopping worker..."
         kill $worker_pid 2>/dev/null || true
     fi
     rm -f "$LOG_DIR/worker_run.pid"
+    rm -f "$LOG_DIR/runner.pid"
+
+    if [ $exit_code -eq 0 ]; then
+        log_info "Workflow completed successfully"
+    else
+        log_error "Workflow failed with exit code $exit_code"
+    fi
 
     return $exit_code
 }
