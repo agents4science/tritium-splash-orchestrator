@@ -189,7 +189,8 @@ class AgentWorker:
                 if uid_str:
                     orchestrator_id = AgentId(uid=UUID(uid_str), name="OrchestratorAgent")
                     try:
-                        orchestrator_handle = await self.manager.get_handle(orchestrator_id)
+                        # manager.get_handle() is sync, not a coroutine
+                        orchestrator_handle = self.manager.get_handle(orchestrator_id)
                         print(f"[Worker] Got orchestrator handle: {orchestrator_handle}")
                         break
                     except Exception as e:
