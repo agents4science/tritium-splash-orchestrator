@@ -338,6 +338,149 @@ If a production backend is requested but not available (missing dependencies or 
 [Backend] Using surrogate neutronics backend
 ```
 
+## Distributed Execution
+
+Splash supports distributed execution where agents run on different machines and communicate via a shared message exchange. This enables:
+
+- **Physics agents on HPC**: Run compute-intensive neutronics, chemistry, and quantum agents on HPC systems with GPU access
+- **Director locally**: Keep the LLM-powered director on your workstation for easy debugging and API access
+- **Scalable architecture**: Add more physics agents or run on multiple HPC systems
+
+### Architecture Overview
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                           Redis Exchange                                 │
+│                    (Message broker on HPC login node)                    │
+│                         localhost:6379                                   │
+└───────────────────────────────┬─────────────────────────────────────────┘
+                                │
+        ┌───────────────────────┼───────────────────────┐
+        │                       │                       │
+        ▼                       ▼                       ▼
+┌───────────────┐      ┌───────────────┐      ┌───────────────┐
+│    Runner     │      │    Worker     │      │    Worker     │
+│  (Terminal 1) │      │  (Terminal 2) │      │   (Optional)  │
+├───────────────┤      ├───────────────┤      ├───────────────┤
+│ • Director    │      │ • Neutronics  │      │ • More agents │
+│ • Orchestrator│      │ • Chemistry   │      │   on other    │
+│ • Data        │      │ • Quantum     │      │   nodes       │
+└───────────────┘      └───────────────┘      └───────────────┘
+     Local                  HPC                    HPC
+```
+
+**Key Concepts:**
+
+1. **Exchange**: A Redis server that all agents connect to for message passing. Agents don't communicate directly—they send messages through the exchange.
+
+2. **Runner**: Starts the "control" agents (Director, Orchestrator, Data) and initiates workflows. The Director uses LLM for intelligent decisions.
+
+3. **Worker**: Starts "compute" agents (Neutronics, Chemistry, Quantum) that perform physics calculations. These can run on HPC nodes with access to GPUs and simulation codes.
+
+4. **Handle Passing**: When the worker starts, it connects to the exchange and registers its agents with the orchestrator by passing their handles. This allows the orchestrator to dispatch work to remote agents.
+
+### Running Distributed on Sophia (ALCF)
+
+**Prerequisites:**
+- SSH access to Sophia login node
+- OpenAI API key for Director LLM calls
+
+**Step 1: Start Redis on the login node**
+
+```bash
+ssh sophia.alcf.anl.gov
+cd /path/to/tritium-splash-orchestrator
+
+# Start Redis and generate config
+./scripts/hpc/setup_sophia.sh start
+```
+
+**Step 2: Run in two terminals (same login node)**
+
+```bash
+# Terminal 1 - Start the Runner (Director + Orchestrator + Data)
+export SPLASH_CONFIG=configs/distributed.yaml
+export OPENAI_API_KEY="sk-..."
+python -m src.distributed_main --beck
+
+# Terminal 2 - Start the Worker (Neutronics + Chemistry + Quantum)
+export SPLASH_CONFIG=configs/distributed.yaml
+python -m src.distributed.worker --agents neutronics,chemistry,quantum
+```
+
+**Or use the convenience script:**
+
+```bash
+export OPENAI_API_KEY="sk-..."
+./scripts/hpc/setup_sophia.sh run
+```
+
+### Configuration
+
+The distributed config (`configs/distributed.yaml`) specifies:
+
+```yaml
+# Where agents run as processes
+agents:
+  director: local       # Runs in the Runner process
+  orchestrator: local   # Runs in the Runner process
+  data: local          # Runs in the Runner process
+  neutronics: sophia   # Runs in the Worker process on HPC
+  chemistry: sophia    # Runs in the Worker process on HPC
+  quantum: sophia      # Runs in the Worker process on HPC
+
+# Message exchange (all agents connect here)
+exchange:
+  type: redis
+  host: localhost      # Use localhost when on same node
+  port: 6379
+```
+
+### Startup Sequence
+
+Understanding the startup order helps with debugging:
+
+1. **Redis starts** - The message exchange must be running first
+2. **Runner starts** - Launches Director, Orchestrator, Data agents
+3. **Runner registers Orchestrator** - Stores orchestrator's ID in Redis so workers can find it
+4. **Runner waits** - "Waiting for remote agents to register..."
+5. **Worker starts** - Launches Neutronics, Chemistry, Quantum agents
+6. **Worker finds Orchestrator** - Looks up orchestrator ID in Redis
+7. **Worker registers agents** - Calls `orchestrator.register_service()` for each physics agent
+8. **Runner proceeds** - All agents registered, workflow begins
+
+### Troubleshooting
+
+**"Waiting for remote agents" hangs forever**
+- Check that Worker is running and connected to same Redis
+- Verify config uses same `exchange.host` and `exchange.port`
+- Clear stale keys: `./scripts/hpc/setup_sophia.sh clean`
+
+**Academy+Redis hangs with full hostname**
+- Use `localhost` instead of `sophia-login-01.pub.alcf.anl.gov`
+- This is a known DNS/routing issue on some HPC systems
+
+**"Mailbox terminated" error**
+- Stale orchestrator registration from a previous run
+- Fix: `redis-cli DEL splash.orchestrator`
+
+**OpenAI API errors not serializing**
+- Ensure `OPENAI_API_KEY` is set in the Runner terminal
+- API errors can't be pickled over Redis, causing cryptic failures
+
+### Cross-Node Execution
+
+To run workers on different nodes (e.g., compute nodes), you need the full hostname:
+
+```bash
+# Generate config with full hostname
+SPLASH_USE_HOSTNAME=1 ./scripts/hpc/setup_sophia.sh config
+
+# Then start Redis, Runner, and Workers on their respective nodes
+```
+
+Note: Cross-node requires Redis to be accessible from all nodes (firewall/network configuration).
+
 ### Viewing Campaign Reports
 
 After running a campaign, use the report generator to view results:
