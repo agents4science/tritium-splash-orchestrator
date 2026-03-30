@@ -7,6 +7,11 @@
 #   ./scripts/hpc/setup_sophia.sh start    # Start Redis + workers
 #   ./scripts/hpc/setup_sophia.sh stop     # Stop everything
 #   ./scripts/hpc/setup_sophia.sh status   # Check status
+#   ./scripts/hpc/setup_sophia.sh clean    # Clear stale Redis keys
+#   ./scripts/hpc/setup_sophia.sh run      # Run workflow (both terminals)
+#
+# IMPORTANT: When running everything on the same login node, use localhost
+# for Redis. The full hostname can cause Academy+Redis to hang.
 
 set -e
 
@@ -95,13 +100,27 @@ install_deps() {
 # Update config with current hostname
 update_config() {
     log_info "Updating configuration..."
-    local hostname=$(get_hostname)
+    local full_hostname=$(get_hostname)
+
+    # IMPORTANT: Use localhost when running on same node (avoids Academy+Redis hang)
+    # Set SPLASH_USE_HOSTNAME=1 to use full hostname for cross-node setups
+    local redis_host="localhost"
+    if [ "${SPLASH_USE_HOSTNAME:-0}" = "1" ]; then
+        redis_host="$full_hostname"
+        log_warn "Using full hostname for Redis (cross-node mode)"
+    fi
 
     # Create a sophia-specific config
     cat > "$REPO_DIR/configs/sophia_live.yaml" << EOF
 # Auto-generated config for Sophia
 # Generated: $(date)
-# Host: $hostname
+# Node: $full_hostname
+# Redis: $redis_host (use SPLASH_USE_HOSTNAME=1 for cross-node)
+#
+# KNOWN ISSUES:
+# - Using full hostname instead of localhost can cause Academy+Redis to hang
+# - Always clear stale keys before starting: ./setup_sophia.sh clean
+# - Ensure OPENAI_API_KEY is set for Director LLM calls
 
 workflow:
   always_run_quantum: true
@@ -131,7 +150,7 @@ agents:
 
 exchange:
   type: redis
-  host: $hostname
+  host: $redis_host
   port: 6379
 
 sites:
@@ -143,7 +162,7 @@ sites:
 EOF
 
     log_info "Config written to configs/sophia_live.yaml"
-    log_info "Redis host: $hostname:6379"
+    log_info "Redis host: $redis_host:6379"
 }
 
 # Start exchange server (Redis by default, or HTTP)
@@ -359,23 +378,120 @@ check_status() {
     fi
 }
 
+# Clean stale Redis keys
+clean_redis() {
+    log_info "Cleaning stale Redis keys..."
+
+    if ! redis-cli -p 6379 ping 2>/dev/null | grep -q PONG; then
+        log_warn "Redis not running, nothing to clean"
+        return 0
+    fi
+
+    # Delete orchestrator registration
+    redis-cli -p 6379 DEL splash.orchestrator 2>/dev/null || true
+
+    # Delete any agent registrations
+    local keys=$(redis-cli -p 6379 KEYS "splash.agents.*" 2>/dev/null)
+    if [ -n "$keys" ]; then
+        echo "$keys" | xargs -r redis-cli -p 6379 DEL 2>/dev/null || true
+    fi
+
+    log_info "Redis keys cleaned"
+}
+
+# Run the distributed workflow (convenience command)
+run_workflow() {
+    log_info "Running distributed Beck workflow..."
+
+    # Check Redis is running
+    if ! redis-cli -p 6379 ping 2>/dev/null | grep -q PONG; then
+        log_error "Redis not running. Start with: $0 start"
+        exit 1
+    fi
+
+    # Clean stale keys first
+    clean_redis
+
+    activate_env
+    cd "$REPO_DIR"
+
+    # Check for OpenAI API key
+    if [ -z "$OPENAI_API_KEY" ]; then
+        log_warn "OPENAI_API_KEY not set. Director LLM calls may fail."
+        log_warn "Set with: export OPENAI_API_KEY='sk-...'"
+    fi
+
+    export SPLASH_CONFIG="$REPO_DIR/configs/sophia_live.yaml"
+
+    echo ""
+    echo "=== Starting Distributed Workflow ==="
+    echo ""
+    echo "This will run:"
+    echo "  1. Runner (Director + Orchestrator + Data agents)"
+    echo "  2. Worker (Neutronics + Chemistry + Quantum agents)"
+    echo ""
+    echo "Config: $SPLASH_CONFIG"
+    echo ""
+
+    # Start worker in background
+    log_info "Starting worker in background..."
+    python -m src.distributed.worker \
+        --config "$SPLASH_CONFIG" \
+        --agents neutronics,chemistry,quantum \
+        > "$LOG_DIR/worker_run.log" 2>&1 &
+    local worker_pid=$!
+    echo $worker_pid > "$LOG_DIR/worker_run.pid"
+
+    sleep 2
+
+    if ! kill -0 $worker_pid 2>/dev/null; then
+        log_error "Worker failed to start. Check $LOG_DIR/worker_run.log"
+        cat "$LOG_DIR/worker_run.log"
+        exit 1
+    fi
+
+    log_info "Worker started (PID: $worker_pid)"
+
+    # Run the main workflow (foreground)
+    log_info "Starting runner..."
+    python -m src.distributed_main \
+        --config "$SPLASH_CONFIG" \
+        --beck
+
+    local exit_code=$?
+
+    # Clean up worker
+    if kill -0 $worker_pid 2>/dev/null; then
+        kill $worker_pid 2>/dev/null || true
+    fi
+    rm -f "$LOG_DIR/worker_run.pid"
+
+    return $exit_code
+}
+
 # Show connection info for local client
 show_connection_info() {
     local hostname=$(get_hostname)
     echo ""
-    echo "=== To connect from your local machine ==="
+    echo "=== Running on Same Node ==="
     echo ""
-    echo "1. Copy the config:"
-    echo "   scp sophia.alcf.anl.gov:$REPO_DIR/configs/sophia_live.yaml configs/"
+    echo "If running everything on this login node:"
     echo ""
-    echo "2. Or create local config with:"
-    echo "   exchange:"
-    echo "     type: redis"
-    echo "     host: $hostname"
-    echo "     port: 6379"
+    echo "  Terminal 1 (Runner):"
+    echo "    export SPLASH_CONFIG=$REPO_DIR/configs/sophia_live.yaml"
+    echo "    python -m src.distributed_main --beck"
     echo ""
-    echo "3. Run the orchestrator:"
-    echo "   python -m src.distributed_main --config configs/sophia_live.yaml --beck"
+    echo "  Terminal 2 (Worker):"
+    echo "    export SPLASH_CONFIG=$REPO_DIR/configs/sophia_live.yaml"
+    echo "    python -m src.distributed.worker --agents neutronics,chemistry,quantum"
+    echo ""
+    echo "  Or use the convenience command:"
+    echo "    $0 run"
+    echo ""
+    echo "=== Cross-Node Setup ==="
+    echo ""
+    echo "For running worker on different node, regenerate config with:"
+    echo "  SPLASH_USE_HOSTNAME=1 $0 config"
     echo ""
 }
 
@@ -389,7 +505,6 @@ case "${1:-full}" in
         install_deps
         update_config
         start_exchange
-        start_workers
         check_status
         show_connection_info
         ;;
@@ -402,11 +517,12 @@ case "${1:-full}" in
         activate_env
         update_config
         start_exchange
-        start_workers
         check_status
+        show_connection_info
         ;;
     stop)
         stop_all
+        clean_redis
         ;;
     status)
         activate_env
@@ -417,16 +533,28 @@ case "${1:-full}" in
         update_config
         show_connection_info
         ;;
+    clean)
+        clean_redis
+        ;;
+    run)
+        run_workflow
+        ;;
     *)
-        echo "Usage: $0 {full|install|start|stop|status|config}"
+        echo "Usage: $0 {full|install|start|stop|status|config|clean|run}"
         echo ""
         echo "Commands:"
-        echo "  full    - Complete setup (clone, install, start)"
+        echo "  full    - Complete setup (clone, install, start Redis)"
         echo "  install - Install Python dependencies only"
-        echo "  start   - Start Redis and workers"
-        echo "  stop    - Stop all services"
+        echo "  start   - Start Redis and generate config"
+        echo "  stop    - Stop all services and clean Redis"
         echo "  status  - Check service status"
-        echo "  config  - Regenerate config with current hostname"
+        echo "  config  - Regenerate config (use SPLASH_USE_HOSTNAME=1 for cross-node)"
+        echo "  clean   - Clear stale Redis keys (run before each workflow)"
+        echo "  run     - Run the distributed Beck workflow"
+        echo ""
+        echo "Environment variables:"
+        echo "  OPENAI_API_KEY       - Required for Director LLM calls"
+        echo "  SPLASH_USE_HOSTNAME  - Set to 1 for cross-node Redis"
         exit 1
         ;;
 esac

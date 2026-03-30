@@ -1,15 +1,26 @@
 # Distributed execution configuration
 # Physics agents run on Sophia HPC, Director stays local
 #
-# Usage:
-#   1. Start HTTP exchange on Sophia login node:
+# IMPORTANT - Known Issues:
+#   - Use 'localhost' for Redis when running on same node (full hostname hangs)
+#   - Clear stale Redis keys before each run: redis-cli DEL splash.orchestrator
+#   - Ensure OPENAI_API_KEY is exported for Director LLM calls
+#   - Start runner FIRST, then worker (runner registers orchestrator in Redis)
+#
+# Usage (same node):
+#   1. Start Redis:
 #      ./scripts/hpc/setup_sophia.sh start
 #
-#   2. Start agent workers on Sophia:
-#      python -m src.distributed_main --worker --agents neutronics,chemistry,quantum
+#   2. Terminal 1 - Start runner:
+#      export SPLASH_CONFIG=configs/distributed.yaml
+#      python -m src.distributed_main --beck
 #
-#   3. Run workflow locally:
-#      python -m src.distributed_main --config configs/distributed.yaml --beck
+#   3. Terminal 2 - Start worker:
+#      export SPLASH_CONFIG=configs/distributed.yaml
+#      python -m src.distributed.worker --agents neutronics,chemistry,quantum
+#
+#   Or use convenience script:
+#      ./scripts/hpc/setup_sophia.sh run
 
 workflow:
   always_run_quantum: true
@@ -45,13 +56,15 @@ agents:
   quantum: sophia
 
 # Redis exchange configuration
-# All agents (local and remote) connect to this exchange
+# IMPORTANT: Use 'localhost' when running everything on same login node
+# The full hostname (e.g., sophia-login-01.pub.alcf.anl.gov) can cause
+# Academy+Redis to hang due to DNS/network routing issues.
 exchange:
   type: redis
-  host: sophia-login-01.pub.alcf.anl.gov
+  host: localhost
   port: 6379
 
-# Site configurations (for backend execution)
+# Site configurations (for backend execution via Globus Compute)
 sites:
   sophia:
     endpoint: "fad4d968-8c9a-45ce-9fb4-60a9ab90be60"
