@@ -8,7 +8,8 @@
 #   ./scripts/hpc/setup_sophia.sh stop     # Stop everything
 #   ./scripts/hpc/setup_sophia.sh status   # Check status
 #   ./scripts/hpc/setup_sophia.sh clean    # Clear stale Redis keys
-#   ./scripts/hpc/setup_sophia.sh run      # Run workflow (both terminals)
+#   ./scripts/hpc/setup_sophia.sh preflight # Validate environment before running
+#   ./scripts/hpc/setup_sophia.sh run      # Run workflow (runs preflight first)
 #
 # IMPORTANT: When running everything on the same login node, use localhost
 # for Redis. The full hostname can cause Academy+Redis to hang.
@@ -550,6 +551,176 @@ show_connection_info() {
     echo ""
 }
 
+# Preflight checks - validate environment before running
+preflight_check() {
+    echo "=== SPLASH Preflight Check ==="
+    echo ""
+    local errors=0
+    local warnings=0
+
+    # 1. Check conda environment
+    echo -n "1. Conda environment: "
+    if [ -d "$CONDA_ENV" ]; then
+        echo -e "${GREEN}OK${NC} ($CONDA_ENV)"
+        activate_env
+    else
+        echo -e "${RED}FAIL${NC} - Environment not found: $CONDA_ENV"
+        ((errors++))
+    fi
+
+    # 2. Check Python
+    echo -n "2. Python: "
+    if command -v python &>/dev/null; then
+        local pyver=$(python --version 2>&1)
+        echo -e "${GREEN}OK${NC} ($pyver)"
+    else
+        echo -e "${RED}FAIL${NC} - Python not found"
+        ((errors++))
+    fi
+
+    # 3. Check required Python packages
+    echo "3. Python packages:"
+    for pkg in academy redis globus_compute_sdk; do
+        echo -n "   - $pkg: "
+        if python -c "import $pkg" 2>/dev/null; then
+            echo -e "${GREEN}OK${NC}"
+        else
+            echo -e "${RED}FAIL${NC} - Not installed"
+            ((errors++))
+        fi
+    done
+
+    # 4. Check Redis connection
+    echo -n "4. Redis connection: "
+    if redis-cli -p 6379 ping 2>/dev/null | grep -q PONG; then
+        echo -e "${GREEN}OK${NC} (localhost:6379)"
+
+        # Check for stale keys
+        local stale_keys=$(redis-cli -p 6379 KEYS "splash.*" 2>/dev/null | wc -l)
+        if [ "$stale_keys" -gt 0 ]; then
+            echo -e "   ${YELLOW}WARNING${NC}: $stale_keys stale splash.* keys found. Run '$0 clean' first."
+            ((warnings++))
+        fi
+    else
+        echo -e "${RED}FAIL${NC} - Redis not running. Run '$0 start' first."
+        ((errors++))
+    fi
+
+    # 5. Check config file
+    echo -n "5. Config file: "
+    local config_file="$REPO_DIR/configs/sophia_live.yaml"
+    if [ -f "$config_file" ]; then
+        echo -e "${GREEN}OK${NC} ($config_file)"
+
+        # Check exchange host
+        local exchange_host=$(grep -A2 "^exchange:" "$config_file" | grep "host:" | awk '{print $2}')
+        echo -n "   - Exchange host: "
+        if [ "$exchange_host" = "localhost" ]; then
+            echo -e "${GREEN}OK${NC} (localhost)"
+        else
+            echo -e "${YELLOW}WARNING${NC} - Using '$exchange_host' instead of 'localhost'"
+            echo "     Academy+Redis can hang with full hostnames. Run '$0 config' to fix."
+            ((warnings++))
+        fi
+    else
+        echo -e "${RED}FAIL${NC} - Config not found. Run '$0 config' first."
+        ((errors++))
+    fi
+
+    # 6. Check LLM API key
+    echo -n "6. LLM API key: "
+    if [ -n "$OPENAI_API_KEY" ]; then
+        echo -e "${GREEN}OK${NC} (OPENAI_API_KEY set)"
+
+        # Validate key format
+        if [[ ! "$OPENAI_API_KEY" =~ ^sk- ]]; then
+            echo -e "   ${YELLOW}WARNING${NC}: Key doesn't start with 'sk-', may be invalid"
+            ((warnings++))
+        fi
+    elif [ -n "$ANTHROPIC_API_KEY" ]; then
+        echo -e "${GREEN}OK${NC} (ANTHROPIC_API_KEY set)"
+    else
+        echo -e "${RED}FAIL${NC} - No LLM API key set"
+        echo "     Set with: export OPENAI_API_KEY='sk-...'"
+        echo "     Or use mock: export SPLASH_USE_MOCK_LLM=1"
+        ((errors++))
+    fi
+
+    # 7. Test LLM connectivity (quick check)
+    echo -n "7. LLM connectivity: "
+    if [ -n "$OPENAI_API_KEY" ]; then
+        local llm_test=$(python -c "
+import os
+try:
+    from openai import OpenAI
+    client = OpenAI(timeout=5.0)
+    # Just check auth, don't make a real call
+    client.models.list()
+    print('OK')
+except Exception as e:
+    print(f'FAIL: {e}')
+" 2>&1)
+        if [[ "$llm_test" == "OK" ]]; then
+            echo -e "${GREEN}OK${NC}"
+        else
+            echo -e "${RED}FAIL${NC} - $llm_test"
+            ((errors++))
+        fi
+    elif [ -n "$SPLASH_USE_MOCK_LLM" ]; then
+        echo -e "${GREEN}OK${NC} (using mock LLM)"
+    else
+        echo -e "${YELLOW}SKIP${NC} (no API key)"
+    fi
+
+    # 8. Check Globus Compute authentication
+    echo -n "8. Globus Compute auth: "
+    local gc_test=$(python -c "
+try:
+    from globus_compute_sdk import Client
+    c = Client()
+    print('OK')
+except Exception as e:
+    print(f'FAIL: {e}')
+" 2>&1)
+    if [[ "$gc_test" == "OK" ]]; then
+        echo -e "${GREEN}OK${NC}"
+    else
+        echo -e "${YELLOW}WARNING${NC} - $gc_test"
+        echo "     Run 'globus-compute-endpoint login' if using remote compute"
+        ((warnings++))
+    fi
+
+    # 9. Check repository state
+    echo -n "9. Repository: "
+    if [ -d "$REPO_DIR/.git" ]; then
+        cd "$REPO_DIR"
+        local branch=$(git branch --show-current 2>/dev/null)
+        local status=$(git status --porcelain 2>/dev/null | wc -l)
+        echo -e "${GREEN}OK${NC} (branch: $branch, uncommitted: $status)"
+    else
+        echo -e "${YELLOW}WARNING${NC} - Not a git repository"
+        ((warnings++))
+    fi
+
+    # Summary
+    echo ""
+    echo "=== Summary ==="
+    if [ $errors -eq 0 ] && [ $warnings -eq 0 ]; then
+        echo -e "${GREEN}All checks passed!${NC} Ready to run workflow."
+        echo ""
+        echo "Next: $0 run"
+        return 0
+    elif [ $errors -eq 0 ]; then
+        echo -e "${YELLOW}$warnings warning(s)${NC}, but can proceed."
+        echo ""
+        echo "Next: $0 run"
+        return 0
+    else
+        echo -e "${RED}$errors error(s)${NC}, $warnings warning(s). Fix errors before running."
+        return 1
+    fi
+}
+
 # Main
 case "${1:-full}" in
     full)
@@ -591,24 +762,35 @@ case "${1:-full}" in
     clean)
         clean_redis
         ;;
+    preflight)
+        preflight_check
+        ;;
     run)
+        # Run preflight checks first
+        if ! preflight_check; then
+            log_error "Preflight checks failed. Fix errors above before running."
+            exit 1
+        fi
+        echo ""
         run_workflow
         ;;
     *)
-        echo "Usage: $0 {full|install|start|stop|status|config|clean|run}"
+        echo "Usage: $0 {full|install|start|stop|status|config|clean|preflight|run}"
         echo ""
         echo "Commands:"
-        echo "  full    - Complete setup (clone, install, start Redis)"
-        echo "  install - Install Python dependencies only"
-        echo "  start   - Start Redis and generate config"
-        echo "  stop    - Stop all services and clean Redis"
-        echo "  status  - Check service status"
-        echo "  config  - Regenerate config (use SPLASH_USE_HOSTNAME=1 for cross-node)"
-        echo "  clean   - Clear stale Redis keys (run before each workflow)"
-        echo "  run     - Run the distributed Beck workflow"
+        echo "  full      - Complete setup (clone, install, start Redis)"
+        echo "  install   - Install Python dependencies only"
+        echo "  start     - Start Redis and generate config"
+        echo "  stop      - Stop all services and clean Redis"
+        echo "  status    - Check service status"
+        echo "  config    - Regenerate config (use SPLASH_USE_HOSTNAME=1 for cross-node)"
+        echo "  clean     - Clear stale Redis keys (run before each workflow)"
+        echo "  preflight - Validate environment before running (API keys, Redis, etc.)"
+        echo "  run       - Run the distributed Beck workflow (runs preflight first)"
         echo ""
         echo "Environment variables:"
         echo "  OPENAI_API_KEY       - Required for Director LLM calls"
+        echo "  SPLASH_USE_MOCK_LLM  - Set to 1 to use mock LLM (no API key needed)"
         echo "  SPLASH_USE_HOSTNAME  - Set to 1 for cross-node Redis"
         exit 1
         ;;

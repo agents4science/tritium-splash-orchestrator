@@ -26,6 +26,21 @@ __pycache__/
 # Local config
 .claude/
 
+# Secrets/keys - NEVER commit these
+KEY
+KEY2
+*.key
+*_key
+*_token*
+*credentials*
+.env
+.env.*
+
+# Local test files
+test.py
+test_*.py
+test2.py
+
 # Campaign state (generated at runtime)
 campaigns/
 
