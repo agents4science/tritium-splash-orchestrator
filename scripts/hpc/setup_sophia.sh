@@ -597,7 +597,7 @@ preflight_check() {
         echo -e "${GREEN}OK${NC} (localhost:6379)"
 
         # Check for stale keys
-        local stale_keys=$(redis-cli -p 6379 KEYS "splash.*" 2>/dev/null | wc -l)
+        local stale_keys=$(redis-cli -p 6379 KEYS "splash.*" 2>/dev/null | grep -c . || echo 0)
         if [ "$stale_keys" -gt 0 ]; then
             echo -e "   ${YELLOW}WARNING${NC}: $stale_keys stale splash.* keys found. Run '$0 clean' first."
             ((warnings++))
