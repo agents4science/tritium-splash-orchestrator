@@ -144,11 +144,15 @@ class DistributedAgentSystem:
             raise
 
     async def _discover_remote_agents(self):
-        """Wait for HPC workers to register their agents with the orchestrator.
+        """Discover worker agents from Redis and register them with orchestrator.
 
-        Workers call orchestrator.register_service() to pass their handles directly.
-        We wait until the orchestrator has all expected services registered.
+        Workers store their agent info in Redis (splash.agents.*).
+        We poll for these, create handles using our manager, and register
+        them with the orchestrator.
         """
+        from uuid import UUID
+        from academy.handle import AgentId
+
         agents_config = self.config.agents
         expected_remote = []
 
@@ -163,42 +167,69 @@ class DistributedAgentSystem:
             print("[Distributed] No remote agents expected")
             return
 
-        print(f"[Distributed] Waiting for remote agents to register: {expected_remote}")
+        print(f"[Distributed] Waiting for remote agents: {expected_remote}", flush=True)
 
         orchestrator = self.agents.get("orchestrator")
         if not orchestrator:
             raise RuntimeError("Orchestrator not available for agent discovery")
 
-        # Wait for each remote agent with timeout
-        timeout = 120  # seconds - increased for HPC startup time
-        start_time = asyncio.get_event_loop().time()
+        # Connect to Redis
+        exchange_config = self.config.exchange
+        r = redis.Redis(
+            host=exchange_config.host,
+            port=exchange_config.port,
+            decode_responses=True,
+        )
 
-        while True:
+        # Wait for worker agents to appear in Redis
+        timeout = 120
+        start_time = asyncio.get_event_loop().time()
+        discovered = {}
+
+        while len(discovered) < len(expected_remote):
             if asyncio.get_event_loop().time() - start_time > timeout:
-                # Check which agents are missing
-                health = await orchestrator.health()
-                registered = health.get("registered_services", [])
-                missing = [a for a in expected_remote if a not in registered]
+                missing = [a for a in expected_remote if a not in discovered]
                 raise TimeoutError(
                     f"Timeout waiting for remote agents: {missing}. "
                     f"Ensure HPC worker is running with --agents {','.join(missing)}"
                 )
 
-            # Check orchestrator's registered services
-            health = await orchestrator.health()
-            registered = health.get("registered_services", [])
-            print(f"[Distributed] Orchestrator has services: {registered}")
+            # Check for each expected agent in Redis
+            for agent_name in expected_remote:
+                if agent_name in discovered:
+                    continue
 
-            # Check if all expected agents are registered
-            all_registered = all(agent in registered for agent in expected_remote)
-            if all_registered:
-                print(f"[Distributed] All {len(expected_remote)} remote agents registered")
-                return
+                key = f"splash.agents.{agent_name}"
+                agent_info_str = r.get(key)
+                if agent_info_str:
+                    agent_info = json.loads(agent_info_str)
+                    print(f"[Distributed] Found {agent_name} in Redis: {agent_info}", flush=True)
 
-            # Show progress
-            missing = [a for a in expected_remote if a not in registered]
-            print(f"[Distributed] Still waiting for: {missing}")
-            await asyncio.sleep(3)
+                    # Create handle using our manager
+                    uid_str = agent_info.get("uid")
+                    agent_class_name = agent_info.get("agent_name", f"{agent_name.title()}Agent")
+
+                    if uid_str:
+                        try:
+                            agent_id = AgentId(uid=UUID(uid_str), name=agent_class_name)
+                            handle = self.manager.get_handle(agent_id)
+                            print(f"[Distributed] Created handle for {agent_name}: {handle}", flush=True)
+
+                            # Register with orchestrator
+                            result = await orchestrator.register_service(agent_name, handle)
+                            print(f"[Distributed] Registered {agent_name} with orchestrator: {result}", flush=True)
+                            discovered[agent_name] = handle
+                        except Exception as e:
+                            print(f"[Distributed] Failed to create handle for {agent_name}: {e}", flush=True)
+                            import traceback
+                            traceback.print_exc()
+
+            if len(discovered) < len(expected_remote):
+                missing = [a for a in expected_remote if a not in discovered]
+                print(f"[Distributed] Still waiting for: {missing}", flush=True)
+                await asyncio.sleep(3)
+
+        print(f"[Distributed] All {len(expected_remote)} remote agents discovered and registered", flush=True)
 
     async def _wire_handles(self):
         """Connect local agents via Handles for inter-agent communication.

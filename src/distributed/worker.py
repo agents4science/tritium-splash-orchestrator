@@ -165,68 +165,24 @@ class AgentWorker:
         print(f"[Worker] Launched {len(self.agents)} agents")
 
     async def _register_agents(self):
-        """Register agents with the orchestrator via handle passing.
+        """Register agents in Redis for the runner to discover.
 
-        The orchestrator registers itself in Redis. We look it up,
-        get a handle to it, and call register_service() to pass our handles.
-        This is the correct Academy pattern for cross-process agent discovery.
+        Cross-process handle passing doesn't work with manager.get_handle().
+        Instead, we store agent info in Redis and let the runner's manager
+        create handles to our agents (since it owns the exchange).
         """
         exchange_config = self.config.exchange
 
-        # Connect to Redis to find the orchestrator
         r = redis.Redis(
             host=exchange_config.host,
             port=exchange_config.port,
             decode_responses=True,
         )
 
-        # Wait for orchestrator to be available
-        print("[Worker] Looking for orchestrator in Redis...")
-        max_attempts = 30
-        orchestrator_handle = None
+        # Store each agent's info in Redis for runner to discover
+        await self._register_agents_in_redis(r)
 
-        for attempt in range(max_attempts):
-            orchestrator_info_str = r.get("splash.orchestrator")
-            if orchestrator_info_str:
-                orchestrator_info = json.loads(orchestrator_info_str)
-                print(f"[Worker] Found orchestrator: {orchestrator_info}")
-
-                # Reconstruct AgentId and get handle
-                from uuid import UUID
-                from academy.handle import AgentId
-
-                uid_str = orchestrator_info.get("uid")
-                if uid_str:
-                    orchestrator_id = AgentId(uid=UUID(uid_str), name="OrchestratorAgent")
-                    try:
-                        # manager.get_handle() is sync, not a coroutine
-                        orchestrator_handle = self.manager.get_handle(orchestrator_id)
-                        print(f"[Worker] Got orchestrator handle: {orchestrator_handle}")
-                        break
-                    except Exception as e:
-                        print(f"[Worker] Failed to get orchestrator handle: {e}")
-
-            print(f"[Worker] Waiting for orchestrator... (attempt {attempt + 1}/{max_attempts})")
-            await asyncio.sleep(2)
-
-        if not orchestrator_handle:
-            print("[Worker] WARNING: Could not connect to orchestrator. Agents will run standalone.")
-            # Still store in Redis as fallback
-            await self._register_agents_in_redis(r)
-            return
-
-        # Register each physics agent with the orchestrator
-        for name, handle in self.agents.items():
-            print(f"[Worker] Registering {name} with orchestrator...")
-            try:
-                result = await orchestrator_handle.register_service(name, handle)
-                print(f"[Worker] Registered {name}: {result}")
-            except Exception as e:
-                print(f"[Worker] Failed to register {name} with orchestrator: {e}")
-                import traceback
-                traceback.print_exc()
-
-        print(f"[Worker] Registered {len(self.agents)} agents with orchestrator")
+        print("[Worker] Agents registered in Redis. Waiting for runner to connect...")
 
     async def _register_agents_in_redis(self, r):
         """Fallback: store agent info in Redis for discovery."""
