@@ -388,13 +388,14 @@ clean_redis() {
         return 0
     fi
 
-    # Delete orchestrator registration
-    redis-cli -p 6379 DEL splash.orchestrator 2>/dev/null || true
-
-    # Delete any agent registrations
-    local keys=$(redis-cli -p 6379 KEYS "splash.agents.*" 2>/dev/null)
+    # Delete ALL splash.* keys
+    local keys=$(redis-cli -p 6379 KEYS "splash.*" 2>/dev/null)
     if [ -n "$keys" ]; then
+        local count=$(echo "$keys" | wc -l)
         echo "$keys" | xargs -r redis-cli -p 6379 DEL 2>/dev/null || true
+        log_info "Deleted $count splash.* keys"
+    else
+        log_info "No splash.* keys found"
     fi
 
     log_info "Redis keys cleaned"
