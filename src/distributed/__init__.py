@@ -28,11 +28,12 @@ Usage:
 """
 
 from .runner import DistributedAgentSystem, run_distributed_beck_workflow
-from .worker import AgentWorker, start_agent_worker
+
+# Note: worker module not imported here to avoid RuntimeWarning when running
+# python -m src.distributed.worker (module already in sys.modules issue)
+# Import directly: from src.distributed.worker import AgentWorker
 
 __all__ = [
     "DistributedAgentSystem",
     "run_distributed_beck_workflow",
-    "AgentWorker",
-    "start_agent_worker",
 ]

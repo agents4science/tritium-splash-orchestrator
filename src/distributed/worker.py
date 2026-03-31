@@ -27,16 +27,26 @@ import signal
 import sys
 from typing import Any
 
+print("[Worker] Importing redis...", flush=True)
 import redis
+
+print("[Worker] Importing academy.exchange...", flush=True)
 from academy.exchange import RedisExchangeFactory, HttpExchangeFactory
+
+print("[Worker] Importing academy.manager...", flush=True)
 from academy.manager import Manager
 
-from ..agents import (
-    ChemistryAgent,
-    NeutronicsAgent,
-    QuantumAgent,
-)
+print("[Worker] Importing physics agents...", flush=True)
+# Import physics agents directly to avoid loading DirectorAgent
+# (DirectorAgent pulls in LLM dependencies that can hang on HPC)
+from ..agents.neutronics import NeutronicsAgent
+from ..agents.chemistry import ChemistryAgent
+from ..agents.quantum import QuantumAgent
+
+print("[Worker] Importing config...", flush=True)
 from ..config import get_config, SplashConfig
+
+print("[Worker] Imports complete", flush=True)
 
 
 # Agent classes available on HPC workers
