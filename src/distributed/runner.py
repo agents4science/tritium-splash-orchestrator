@@ -106,33 +106,42 @@ class DistributedAgentSystem:
             local_agents.append(("data", DataAgent))
 
         for name, agent_class in local_agents:
-            print(f"[Distributed] Launching {name} agent locally...")
+            print(f"[Distributed] Launching {name} agent locally...", flush=True)
             handle = await self.manager.launch(agent_class)
             self.agents[name] = wrap_handle(handle, name)
+            print(f"[Distributed] {name} agent launched successfully", flush=True)
 
             # Register orchestrator in Redis so workers can find it
             if name == "orchestrator":
                 await self._register_orchestrator(handle)
 
-        print(f"[Distributed] Launched {len(local_agents)} local agents")
+        print(f"[Distributed] Launched {len(local_agents)} local agents", flush=True)
 
     async def _register_orchestrator(self, handle):
         """Register orchestrator in Redis so workers can find and connect."""
-        exchange_config = self.config.exchange
-        r = redis.Redis(
-            host=exchange_config.host,
-            port=exchange_config.port,
-            decode_responses=True,
-        )
+        print("[Distributed] Registering orchestrator in Redis...", flush=True)
+        try:
+            exchange_config = self.config.exchange
+            r = redis.Redis(
+                host=exchange_config.host,
+                port=exchange_config.port,
+                decode_responses=True,
+            )
 
-        agent_id = object.__getattribute__(handle, 'agent_id')
-        orchestrator_info = {
-            "name": "orchestrator",
-            "uid": str(agent_id.uid),
-            "status": "ready",
-        }
-        r.set("splash.orchestrator", json.dumps(orchestrator_info))
-        print(f"[Distributed] Registered orchestrator in Redis: {orchestrator_info}")
+            agent_id = object.__getattribute__(handle, 'agent_id')
+            orchestrator_info = {
+                "name": "orchestrator",
+                "uid": str(agent_id.uid),
+                "status": "ready",
+            }
+            r.set("splash.orchestrator", json.dumps(orchestrator_info))
+            # Verify it was written
+            verify = r.get("splash.orchestrator")
+            print(f"[Distributed] Registered orchestrator in Redis: {orchestrator_info}", flush=True)
+            print(f"[Distributed] Verified Redis key: {verify is not None}", flush=True)
+        except Exception as e:
+            print(f"[Distributed] ERROR registering orchestrator: {e}", flush=True)
+            raise
 
     async def _discover_remote_agents(self):
         """Wait for HPC workers to register their agents with the orchestrator.
