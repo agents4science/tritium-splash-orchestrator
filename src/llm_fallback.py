@@ -23,6 +23,18 @@ import os
 from abc import ABC, abstractmethod
 
 
+class LLMError(Exception):
+    """Serializable LLM error that can be pickled through Academy/Redis."""
+
+    def __init__(self, message: str, provider: str = "unknown"):
+        self.message = message
+        self.provider = provider
+        super().__init__(message)
+
+    def __str__(self):
+        return f"[{self.provider}] {self.message}"
+
+
 class LLMProvider(ABC):
     """Abstract base class for LLM providers."""
 
@@ -72,13 +84,17 @@ class AnthropicLLM(LLMProvider):
         return self._client
 
     def complete(self, system: str, user: str, max_tokens: int = 1024) -> str:
-        response = self.client.messages.create(
-            model=self.model,
-            max_tokens=max_tokens,
-            system=system,
-            messages=[{"role": "user", "content": user}],
-        )
-        return response.content[0].text
+        try:
+            response = self.client.messages.create(
+                model=self.model,
+                max_tokens=max_tokens,
+                system=system,
+                messages=[{"role": "user", "content": user}],
+            )
+            return response.content[0].text
+        except Exception as e:
+            # Wrap in serializable error for Academy/Redis compatibility
+            raise LLMError(f"{type(e).__name__}: {e}", self.name) from None
 
 
 class OpenAICompatibleLLM(LLMProvider):
@@ -107,15 +123,19 @@ class OpenAICompatibleLLM(LLMProvider):
         return self._client
 
     def complete(self, system: str, user: str, max_tokens: int = 1024) -> str:
-        response = self.client.chat.completions.create(
-            model=self.model,
-            max_tokens=max_tokens,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-        )
-        return response.choices[0].message.content
+        try:
+            response = self.client.chat.completions.create(
+                model=self.model,
+                max_tokens=max_tokens,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+            )
+            return response.choices[0].message.content
+        except Exception as e:
+            # Wrap in serializable error for Academy/Redis compatibility
+            raise LLMError(f"{type(e).__name__}: {e}", self.name) from None
 
 
 # --- Argonne ALCF helpers ---
@@ -170,17 +190,39 @@ def _get_argonne_api_key() -> str | None:
 
 # --- Factory function ---
 
-def create_llm(model: str = None, verbose: bool = True) -> LLMProvider:
+def validate_openai_key(api_key: str) -> bool:
+    """Validate OpenAI API key by listing models."""
+    try:
+        from openai import OpenAI
+        client = OpenAI(api_key=api_key, timeout=10.0)
+        client.models.list()
+        return True
+    except Exception:
+        return False
+
+
+def create_llm(model: str = None, verbose: bool = True, validate: bool = False) -> LLMProvider:
     """
     Create an LLM provider with fallback chain:
     1. OpenAI (if OPENAI_API_KEY is set)
     2. Anthropic (if ANTHROPIC_API_KEY is set)
     3. Argonne ALCF (if ARGONNE_API_KEY or Globus tokens available)
     4. Mock (final fallback)
+
+    Args:
+        model: Optional model override
+        verbose: Print provider selection
+        validate: If True, validate API key before returning (slower but catches errors early)
     """
     openai_key = os.getenv("OPENAI_API_KEY")
     anthropic_key = os.getenv("ANTHROPIC_API_KEY")
     argonne_key = _get_argonne_api_key()
+
+    if openai_key:
+        if validate and not validate_openai_key(openai_key):
+            if verbose:
+                print("[LLM] WARNING: OpenAI key validation failed, trying fallback...")
+            openai_key = None  # Fall through to next provider
 
     if openai_key:
         openai_model = model or os.getenv("OPENAI_MODEL", "gpt-4o-mini")
