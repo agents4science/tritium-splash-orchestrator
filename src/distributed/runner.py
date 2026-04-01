@@ -107,54 +107,12 @@ class DistributedAgentSystem:
 
         for name, agent_class in local_agents:
             print(f"[Distributed] Launching {name} agent locally...", flush=True)
-            handle = await self.manager.launch(agent_class)
+            # Use name= parameter so agent is discoverable via exchange.discover
+            handle = await self.manager.launch(agent_class, name=name)
             self.agents[name] = wrap_handle(handle, name)
-            print(f"[Distributed] {name} agent launched successfully", flush=True)
-
-            # Register orchestrator in Redis so workers can find it
-            if name == "orchestrator":
-                await self._register_orchestrator(handle)
+            print(f"[Distributed] {name} agent launched with name='{name}'", flush=True)
 
         print(f"[Distributed] Launched {len(local_agents)} local agents", flush=True)
-
-    async def _register_orchestrator(self, handle):
-        """Register orchestrator in Redis so workers can find and connect.
-
-        We serialize the actual handle object so workers can deserialize
-        and use it directly, bypassing the broken get_handle() method.
-        """
-        import pickle
-
-        print("[Distributed] Registering orchestrator in Redis...", flush=True)
-        try:
-            exchange_config = self.config.exchange
-            r = redis.Redis(
-                host=exchange_config.host,
-                port=exchange_config.port,
-            )
-
-            # Store serialized handle for workers to use directly
-            handle_bytes = pickle.dumps(handle)
-            r.set("splash.orchestrator.handle", handle_bytes)
-            print(f"[Distributed] Stored serialized orchestrator handle ({len(handle_bytes)} bytes)", flush=True)
-
-            # Also store metadata for debugging
-            r_text = redis.Redis(
-                host=exchange_config.host,
-                port=exchange_config.port,
-                decode_responses=True,
-            )
-            agent_id = object.__getattribute__(handle, 'agent_id')
-            orchestrator_info = {
-                "name": "orchestrator",
-                "uid": str(agent_id.uid),
-                "status": "ready",
-            }
-            r_text.set("splash.orchestrator", json.dumps(orchestrator_info))
-            print(f"[Distributed] Registered orchestrator metadata: {orchestrator_info}", flush=True)
-        except Exception as e:
-            print(f"[Distributed] ERROR registering orchestrator: {e}", flush=True)
-            raise
 
     async def _discover_remote_agents(self):
         """Wait for workers to register their agents with the orchestrator.

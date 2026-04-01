@@ -165,46 +165,43 @@ class AgentWorker:
         print(f"[Worker] Launched {len(self.agents)} agents")
 
     async def _register_agents(self):
-        """Register agents with orchestrator using serialized handle from Redis.
+        """Register agents with orchestrator using exchange.discover.
 
-        The runner stores a pickled orchestrator handle in Redis.
-        We deserialize it and use it directly to register our agents.
+        The orchestrator is launched with name='orchestrator', making it
+        discoverable via the exchange. We use exchange.discover to get
+        a handle and register our agents.
         """
-        import pickle
+        # Get the exchange from our manager
+        exchange = self.manager.exchange
 
-        exchange_config = self.config.exchange
-
-        r = redis.Redis(
-            host=exchange_config.host,
-            port=exchange_config.port,
-        )
-
-        # Wait for orchestrator handle to appear in Redis
-        print("[Worker] Looking for orchestrator handle in Redis...", flush=True)
+        # Discover the orchestrator by name
+        print("[Worker] Discovering orchestrator via exchange...", flush=True)
         max_attempts = 60
         orchestrator_handle = None
 
         for attempt in range(max_attempts):
-            handle_bytes = r.get("splash.orchestrator.handle")
-            if handle_bytes:
-                try:
-                    orchestrator_handle = pickle.loads(handle_bytes)
-                    print(f"[Worker] Deserialized orchestrator handle: {orchestrator_handle}", flush=True)
+            try:
+                # exchange.discover returns a handle to the named agent
+                orchestrator_handle = await exchange.discover("orchestrator")
+                if orchestrator_handle:
+                    print(f"[Worker] Discovered orchestrator: {orchestrator_handle}", flush=True)
                     break
-                except Exception as e:
-                    print(f"[Worker] Failed to deserialize handle: {e}", flush=True)
+            except Exception as e:
+                if attempt == 0:
+                    print(f"[Worker] Discover attempt failed: {e}", flush=True)
 
             print(f"[Worker] Waiting for orchestrator... (attempt {attempt + 1}/{max_attempts})", flush=True)
             await asyncio.sleep(2)
 
         if not orchestrator_handle:
-            print("[Worker] WARNING: Could not get orchestrator handle. Running standalone.", flush=True)
-            r_text = redis.Redis(
+            print("[Worker] WARNING: Could not discover orchestrator. Running standalone.", flush=True)
+            exchange_config = self.config.exchange
+            r = redis.Redis(
                 host=exchange_config.host,
                 port=exchange_config.port,
                 decode_responses=True,
             )
-            await self._register_agents_in_redis(r_text)
+            await self._register_agents_in_redis(r)
             return
 
         # Register each physics agent with the orchestrator
