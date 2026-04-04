@@ -117,7 +117,7 @@ class AgentWorker:
         self._shutdown_event.set()
 
     async def _connect_to_exchange(self):
-        """Connect to the exchange (Redis or HTTP)."""
+        """Connect to the exchange (Redis, HTTP, or cloud)."""
         exchange_config = self.config.exchange
 
         if exchange_config.type == "redis":
@@ -135,9 +135,19 @@ class AgentWorker:
                 ssl_verify=False,  # For local/trusted environments
             )
 
+        elif exchange_config.type == "cloud":
+            # Academy's hosted cloud exchange with Globus auth
+            url = getattr(exchange_config, 'url', 'https://exchange.academy-agents.org')
+            auth = getattr(exchange_config, 'auth', 'globus')
+            print(f"[Worker] Connecting to cloud exchange at {url} (auth: {auth})")
+            factory = HttpExchangeFactory(
+                url,
+                auth_method=auth,
+            )
+
         else:
             raise ValueError(
-                f"Worker requires 'redis' or 'http' exchange, got: {exchange_config.type}"
+                f"Worker requires 'redis', 'http', or 'cloud' exchange, got: {exchange_config.type}"
             )
 
         self.manager = await Manager.from_exchange_factory(factory)
@@ -165,50 +175,76 @@ class AgentWorker:
         print(f"[Worker] Launched {len(self.agents)} agents")
 
     async def _register_agents(self):
-        """Register agents with orchestrator via Redis discovery.
+        """Register agents with orchestrator via discovery.
 
-        The runner stores orchestrator info in Redis under 'splash.orchestrator'.
-        We read it, reconstruct a handle, and register our physics agents.
+        For cloud exchange: uses Academy's native exchange.discover()
+        For Redis: reads orchestrator info from 'splash.orchestrator' key
         """
         exchange_config = self.config.exchange
-        r = redis.Redis(
-            host=exchange_config.host,
-            port=exchange_config.port,
-            decode_responses=True,
-        )
-
-        # Discover the orchestrator from Redis
-        print("[Worker] Looking for orchestrator in Redis...", flush=True)
         max_attempts = 60
         orchestrator_handle = None
 
-        for attempt in range(max_attempts):
-            try:
-                # Read orchestrator info from Redis
-                orchestrator_info = r.get("splash.orchestrator")
-                if orchestrator_info:
-                    info = json.loads(orchestrator_info)
-                    print(f"[Worker] Found orchestrator in Redis: {info}", flush=True)
+        # For cloud exchange, use Academy's native discovery (by agent class)
+        use_native_discover = exchange_config.type == "cloud"
 
-                    # Reconstruct AgentId and get handle
-                    from uuid import UUID
-                    from academy.identifier import AgentId
-                    agent_id = AgentId(uid=UUID(info["uid"]), name=info["agent_name"])
-                    orchestrator_handle = self.manager.get_handle(agent_id)
-                    print(f"[Worker] Got orchestrator handle: {orchestrator_handle}", flush=True)
-                    break
-            except Exception as e:
-                if attempt == 0:
-                    print(f"[Worker] Discovery attempt failed: {e}", flush=True)
-                    import traceback
-                    traceback.print_exc()
+        if use_native_discover:
+            print("[Worker] Using Academy cloud exchange discovery...", flush=True)
+            from ..agents import OrchestratorAgent
+            exchange = self.manager.exchange_client
 
-            print(f"[Worker] Waiting for orchestrator... (attempt {attempt + 1}/{max_attempts})", flush=True)
-            await asyncio.sleep(2)
+            for attempt in range(max_attempts):
+                try:
+                    # discover() returns tuple of AgentIds matching the class
+                    agent_ids = await exchange.discover(OrchestratorAgent)
+                    if agent_ids:
+                        agent_id = agent_ids[0]  # Take first one
+                        orchestrator_handle = self.manager.get_handle(agent_id)
+                        print(f"[Worker] Discovered orchestrator via cloud: {orchestrator_handle}", flush=True)
+                        break
+                except Exception as e:
+                    if attempt == 0:
+                        print(f"[Worker] Cloud discovery attempt failed: {e}", flush=True)
+
+                print(f"[Worker] Waiting for orchestrator... (attempt {attempt + 1}/{max_attempts})", flush=True)
+                await asyncio.sleep(2)
+        else:
+            # Redis-based discovery
+            print("[Worker] Looking for orchestrator in Redis...", flush=True)
+            r = redis.Redis(
+                host=exchange_config.host,
+                port=exchange_config.port,
+                decode_responses=True,
+            )
+
+            for attempt in range(max_attempts):
+                try:
+                    # Read orchestrator info from Redis
+                    orchestrator_info = r.get("splash.orchestrator")
+                    if orchestrator_info:
+                        info = json.loads(orchestrator_info)
+                        print(f"[Worker] Found orchestrator in Redis: {info}", flush=True)
+
+                        # Reconstruct AgentId and get handle
+                        from uuid import UUID
+                        from academy.identifier import AgentId
+                        agent_id = AgentId(uid=UUID(info["uid"]), name=info["agent_name"])
+                        orchestrator_handle = self.manager.get_handle(agent_id)
+                        print(f"[Worker] Got orchestrator handle: {orchestrator_handle}", flush=True)
+                        break
+                except Exception as e:
+                    if attempt == 0:
+                        print(f"[Worker] Redis discovery attempt failed: {e}", flush=True)
+                        import traceback
+                        traceback.print_exc()
+
+                print(f"[Worker] Waiting for orchestrator... (attempt {attempt + 1}/{max_attempts})", flush=True)
+                await asyncio.sleep(2)
 
         if not orchestrator_handle:
             print("[Worker] WARNING: Could not find orchestrator. Running standalone.", flush=True)
-            await self._register_agents_in_redis(r)
+            if exchange_config.type == "redis":
+                r = redis.Redis(host=exchange_config.host, port=exchange_config.port, decode_responses=True)
+                await self._register_agents_in_redis(r)
             return
 
         # Register each physics agent with the orchestrator

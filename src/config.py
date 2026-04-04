@@ -89,7 +89,7 @@ class WorkflowConfig:
     always_run_quantum: bool = False  # If True, skip threshold checks
 
 
-ExchangeType = Literal["local", "redis", "http"]
+ExchangeType = Literal["local", "redis", "http", "cloud"]
 
 
 @dataclass
@@ -98,6 +98,9 @@ class ExchangeConfig:
     type: ExchangeType = "local"
     host: str = "localhost"
     port: int = 6379
+    # Cloud exchange settings
+    url: str = "https://exchange.academy-agents.org"
+    auth: str = "globus"
 
 
 @dataclass

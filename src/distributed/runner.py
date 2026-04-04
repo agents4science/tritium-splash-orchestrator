@@ -95,6 +95,18 @@ class DistributedAgentSystem:
             self.manager = await Manager.from_exchange_factory(factory)
             await self.manager.__aenter__()
 
+        elif exchange_config.type == "cloud":
+            # Academy's hosted cloud exchange with Globus auth
+            url = getattr(exchange_config, 'url', 'https://exchange.academy-agents.org')
+            auth = getattr(exchange_config, 'auth', 'globus')
+            print(f"[Distributed] Connecting to cloud exchange at {url} (auth: {auth})")
+            factory = HttpExchangeFactory(
+                url,
+                auth_method=auth,
+            )
+            self.manager = await Manager.from_exchange_factory(factory)
+            await self.manager.__aenter__()
+
         else:
             raise ValueError(f"Unsupported exchange type: {exchange_config.type}")
 
@@ -140,11 +152,12 @@ class DistributedAgentSystem:
 
         for name, agent_class in local_agents:
             print(f"[Distributed] Launching {name} agent locally...", flush=True)
-            # Use name= parameter so agent is discoverable via exchange.discover
+            # Use name= parameter for identification
             handle = await self.manager.launch(agent_class, name=name)
             self.agents[name] = wrap_handle(handle, name)
-            # Register in Redis for worker discovery
-            self._register_agent_for_discovery(name, handle)
+            # Register in Redis for worker discovery (not needed for cloud exchange)
+            if self._redis:
+                self._register_agent_for_discovery(name, handle)
             print(f"[Distributed] {name} agent launched with name='{name}'", flush=True)
 
         print(f"[Distributed] Launched {len(local_agents)} local agents", flush=True)

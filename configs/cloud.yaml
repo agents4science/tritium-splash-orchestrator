@@ -1,0 +1,43 @@
+# Cloud exchange configuration - uses Academy's hosted exchange
+# No Redis needed! Uses Globus authentication.
+#
+# Usage:
+#   Terminal 1 - Runner:
+#     python -m src.distributed_main -c configs/cloud.yaml --beck --provider argonne
+#
+#   Terminal 2 - Worker:
+#     python -m src.distributed.worker -c configs/cloud.yaml --agents neutronics,chemistry,quantum
+
+workflow:
+  always_run_quantum: false
+  dft_accuracy_threshold: 0.95
+
+# Use surrogate backends for testing (change to 'real' for HPC)
+backends:
+  neutronics:
+    type: surrogate
+    site: local
+  chemistry:
+    type: surrogate
+    site: local
+  quantum:
+    type: surrogate
+    site: local
+  data:
+    type: surrogate
+    site: local
+
+# Agent placement
+agents:
+  director: local
+  orchestrator: local
+  data: local
+  neutronics: worker
+  chemistry: worker
+  quantum: worker
+
+# Academy's hosted cloud exchange with Globus authentication
+exchange:
+  type: cloud
+  url: https://exchange.academy-agents.org
+  auth: globus
