@@ -170,8 +170,6 @@ class AgentWorker:
         The runner stores orchestrator info in Redis under 'splash.orchestrator'.
         We read it, reconstruct a handle, and register our physics agents.
         """
-        from academy.agent import AgentId
-
         exchange_config = self.config.exchange
         r = redis.Redis(
             host=exchange_config.host,
@@ -194,6 +192,7 @@ class AgentWorker:
 
                     # Reconstruct AgentId and get handle
                     from uuid import UUID
+                    from academy.identifier import AgentId
                     agent_id = AgentId(uid=UUID(info["uid"]), name=info["agent_name"])
                     orchestrator_handle = self.manager.get_handle(agent_id)
                     print(f"[Worker] Got orchestrator handle: {orchestrator_handle}", flush=True)
