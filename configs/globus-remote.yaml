@@ -1,0 +1,55 @@
+# SPLASH Configuration - Local Agents with Globus Compute Dispatch
+#
+# All agents run locally on your laptop. Heavy physics computations
+# (OpenMC, MACE, PySCF) are dispatched to HPC systems via Globus Compute.
+#
+# Usage:
+#   python -m src.main -c configs/globus-remote.yaml --beck
+#
+# Requirements:
+#   - pip install globus-compute-sdk
+#   - globus-compute-endpoint running on target HPC
+#   - Authenticated: globus-compute-endpoint login
+
+# Workflow behavior
+workflow:
+  always_run_quantum: true
+
+# Backend configuration - dispatch to remote HPC
+backends:
+  neutronics:
+    type: real        # Use OpenMC
+    site: sophia      # Dispatch to Sophia via Globus Compute
+
+  chemistry:
+    type: real        # Use MACE
+    site: sophia      # Dispatch to Sophia via Globus Compute
+
+  quantum:
+    type: real        # Use PySCF
+    site: sophia      # Dispatch to Sophia via Globus Compute
+
+  data:
+    type: real        # Use Materials Project API
+    site: local       # API calls run locally
+
+# Remote HPC site definitions
+sites:
+  sophia:
+    endpoint: "fad4d968-8c9a-45ce-9fb4-60a9ab90be60"
+    account: "APSDataAnalysis"
+    queue: "by-gpu"
+
+  polaris:
+    endpoint: "9a947ba5-f537-4681-acf3-cc66485aadec"
+    account: "APSDataAnalysis"
+    queue: "debug"
+
+# All agents run locally (no distributed workers)
+agents:
+  director: local
+  orchestrator: local
+  data: local
+  neutronics: local   # Agent local, computation dispatched to Sophia
+  chemistry: local    # Agent local, computation dispatched to Sophia
+  quantum: local      # Agent local, computation dispatched to Sophia

@@ -135,13 +135,14 @@ class GlobusNeutronicsBackend(NeutronicsBackend):
 
     def run_transport(
         self,
+        geometry: dict,
+        source_energy_mev: float,
+        particles: int,
         li6_enrichment: float,
-        blanket_thickness_cm: float,
         temperature_k: float,
-        has_neutron_multiplier: bool = False,
-        multiplier_material: str = "Be",
+        neutron_multiplier: str | None,
     ) -> TransportResult:
-        """Run neutronics calculation on Polaris via Globus Compute.
+        """Run neutronics calculation on remote HPC via Globus Compute.
 
         Submits the OpenMC simulation to the remote endpoint and
         waits for the result.
@@ -149,6 +150,9 @@ class GlobusNeutronicsBackend(NeutronicsBackend):
         from src.compute.functions import run_openmc_neutronics
 
         executor = self._get_executor()
+
+        # Extract geometry parameters
+        blanket_thickness_cm = geometry.get("thickness_cm", 50.0)
 
         # Submit to Globus Compute
         print(f"[Sophia @ ALCF] Submitting OpenMC neutronics (endpoint {self._endpoint_id[:8]}...)")
@@ -158,7 +162,7 @@ class GlobusNeutronicsBackend(NeutronicsBackend):
             li6_enrichment=li6_enrichment,
             blanket_thickness_cm=blanket_thickness_cm,
             temperature_k=temperature_k,
-            particles=self._particles,
+            particles=particles,
             batches=self._batches,
         )
 
@@ -202,11 +206,12 @@ class GlobusNeutronicsBackend(NeutronicsBackend):
 
     def run_transport_async(
         self,
+        geometry: dict,
+        source_energy_mev: float,
+        particles: int,
         li6_enrichment: float,
-        blanket_thickness_cm: float,
         temperature_k: float,
-        has_neutron_multiplier: bool = False,
-        multiplier_material: str = "Be",
+        neutron_multiplier: str | None,
     ) -> "Future":
         """Submit neutronics calculation without waiting.
 
@@ -215,13 +220,14 @@ class GlobusNeutronicsBackend(NeutronicsBackend):
         from src.compute.functions import run_openmc_neutronics
 
         executor = self._get_executor()
+        blanket_thickness_cm = geometry.get("thickness_cm", 50.0)
 
         return executor.submit(
             run_openmc_neutronics,
             li6_enrichment=li6_enrichment,
             blanket_thickness_cm=blanket_thickness_cm,
             temperature_k=temperature_k,
-            particles=self._particles,
+            particles=particles,
             batches=self._batches,
         )
 
