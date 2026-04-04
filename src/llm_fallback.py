@@ -368,9 +368,17 @@ def print_llm_status():
     print()
 
 
-def create_llm(model: str = None, verbose: bool = True, validate: bool = False) -> LLMProvider:
+def create_llm(
+    model: str = None,
+    provider: str = None,
+    verbose: bool = True,
+    validate: bool = False,
+) -> LLMProvider:
     """
-    Create an LLM provider with fallback chain:
+    Create an LLM provider.
+
+    If provider is specified, uses that provider directly.
+    Otherwise uses fallback chain:
     1. OpenAI (if OPENAI_API_KEY is set)
     2. Anthropic (if ANTHROPIC_API_KEY is set)
     3. Argonne ALCF (if ARGONNE_API_KEY or Globus tokens available)
@@ -378,6 +386,7 @@ def create_llm(model: str = None, verbose: bool = True, validate: bool = False) 
 
     Args:
         model: Optional model override
+        provider: Force specific provider ("openai", "anthropic", "argonne", "mock")
         verbose: Print provider selection
         validate: If True, validate API key before returning (slower but catches errors early)
     """
@@ -385,6 +394,49 @@ def create_llm(model: str = None, verbose: bool = True, validate: bool = False) 
     anthropic_key = os.getenv("ANTHROPIC_API_KEY")
     argonne_key = _get_argonne_api_key()
 
+    # If provider is explicitly specified, use it directly
+    if provider:
+        provider = provider.lower()
+        if provider == "openai":
+            if not openai_key:
+                raise LLMError("OPENAI_API_KEY not set", "openai")
+            openai_model = model or os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+            if verbose:
+                print(f"[LLM] Using OpenAI ({openai_model})")
+            return OpenAICompatibleLLM(
+                model=openai_model,
+                base_url="https://api.openai.com/v1",
+                api_key=openai_key,
+            )
+        elif provider == "anthropic":
+            if not anthropic_key:
+                raise LLMError("ANTHROPIC_API_KEY not set", "anthropic")
+            anthropic_model = model or "claude-3-haiku-20240307"
+            if verbose:
+                print(f"[LLM] Using Anthropic ({anthropic_model})")
+            return AnthropicLLM(
+                model=anthropic_model,
+                api_key=anthropic_key,
+            )
+        elif provider == "argonne":
+            if not argonne_key:
+                raise LLMError("No Argonne credentials found", "argonne")
+            argonne_model = model or "meta-llama/Meta-Llama-3.1-70B-Instruct"
+            if verbose:
+                print(f"[LLM] Using Argonne ALCF ({argonne_model})")
+            return OpenAICompatibleLLM(
+                model=argonne_model,
+                base_url=ARGONNE_BASE_URL,
+                api_key=argonne_key,
+            )
+        elif provider == "mock":
+            if verbose:
+                print("[LLM] Using Mock")
+            return MockLLM(seed=42)
+        else:
+            raise LLMError(f"Unknown provider: {provider}", "unknown")
+
+    # Fallback chain
     if openai_key:
         if validate and not validate_openai_key(openai_key):
             if verbose:
@@ -424,20 +476,52 @@ def create_llm(model: str = None, verbose: bool = True, validate: bool = False) 
 
 
 if __name__ == "__main__":
-    import sys
+    import argparse
 
-    if len(sys.argv) > 1 and sys.argv[1] == "status":
-        # Show status of all providers
+    parser = argparse.ArgumentParser(
+        description="LLM provider with automatic fallback chain",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  python -m src.llm_fallback status              # Check all providers
+  python -m src.llm_fallback                     # Test with auto-selected provider
+  python -m src.llm_fallback --provider argonne  # Force Argonne provider
+  python -m src.llm_fallback --provider mock     # Use mock for testing
+""",
+    )
+    parser.add_argument(
+        "command",
+        nargs="?",
+        choices=["status", "test"],
+        default="test",
+        help="Command to run (default: test)",
+    )
+    parser.add_argument(
+        "--provider", "-p",
+        choices=["openai", "anthropic", "argonne", "mock"],
+        help="Force specific LLM provider",
+    )
+    parser.add_argument(
+        "--model", "-m",
+        help="Override model name",
+    )
+
+    args = parser.parse_args()
+
+    if args.command == "status":
         print_llm_status()
     else:
         # Quick test
-        llm = create_llm()
-        response = llm.complete(
-            system="You are a helpful assistant.",
-            user="What is 2 + 2?",
-            max_tokens=100,
-        )
-        print(f"Response from {llm.name}:\n{response}")
-        print("\nRun with 'status' argument to check all providers:")
-        print("  python -m src.llm_fallback status")
+        try:
+            llm = create_llm(provider=args.provider, model=args.model)
+            response = llm.complete(
+                system="You are a helpful assistant.",
+                user="What is 2 + 2?",
+                max_tokens=100,
+            )
+            print(f"Response from {llm.name}:\n{response}")
+        except LLMError as e:
+            print(f"Error: {e}")
+            print("\nRun with 'status' to check available providers:")
+            print("  python -m src.llm_fallback status")
 
