@@ -182,6 +182,17 @@ Examples:
         help="Minimal output (disables verbose and LLM logging)",
     )
 
+    # LLM provider options
+    parser.add_argument(
+        "--provider", "-p",
+        choices=["openai", "anthropic", "argonne", "mock"],
+        help="Force specific LLM provider (overrides auto-detection)",
+    )
+    parser.add_argument(
+        "--model",
+        help="Override LLM model name",
+    )
+
     return parser.parse_args()
 
 
@@ -213,10 +224,17 @@ async def main() -> int:
     """Main entry point."""
     args = parse_args()
 
+    import os
+
     # Set config file if specified
     if args.config:
-        import os
         os.environ["SPLASH_CONFIG"] = args.config
+
+    # Set LLM provider/model if specified (picked up by create_llm())
+    if args.provider:
+        os.environ["SPLASH_LLM_PROVIDER"] = args.provider
+    if args.model:
+        os.environ["SPLASH_LLM_MODEL"] = args.model
 
     # Configure telemetry if requested
     from . import telemetry
