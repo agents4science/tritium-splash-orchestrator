@@ -16,18 +16,19 @@ workflow:
   always_run_quantum: true
 
 # Backend configuration - dispatch to remote HPC
+# Each backend can target a different HPC site
 backends:
   neutronics:
     type: real        # Use OpenMC
-    site: sophia      # Dispatch to Sophia via Globus Compute
+    site: polaris     # Dispatch to Polaris (good for large particle counts)
 
   chemistry:
     type: real        # Use MACE
-    site: sophia      # Dispatch to Sophia via Globus Compute
+    site: sophia      # Dispatch to Sophia (has GPUs for neural networks)
 
   quantum:
     type: real        # Use PySCF
-    site: sophia      # Dispatch to Sophia via Globus Compute
+    site: sophia      # Dispatch to Sophia
 
   data:
     type: real        # Use Materials Project API
