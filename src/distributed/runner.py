@@ -172,7 +172,14 @@ class DistributedAgentSystem:
         remote agents are discoverable. Otherwise, just logs that agents
         will be discovered on-demand during workflow execution.
         """
-        from .worker import AGENT_CLASSES  # Import agent classes for discovery
+        from ..agents import NeutronicsAgent, ChemistryAgent, QuantumAgent
+
+        # Agent classes for discovery
+        AGENT_CLASSES = {
+            "neutronics": NeutronicsAgent,
+            "chemistry": ChemistryAgent,
+            "quantum": QuantumAgent,
+        }
 
         agents_config = self.config.agents
         expected_remote = []
