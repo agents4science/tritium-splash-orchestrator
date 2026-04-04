@@ -35,15 +35,19 @@ class ChemistryAgent(Agent):
         super().__init__()
         self._version = "2.0.0"
         self._backend = get_chemistry_backend()
+        self._computation_count = 0
+        self._last_t2_yield: float | None = None
 
     @action
     async def health(self) -> dict:
-        """Health check endpoint."""
+        """Health check endpoint with computation stats."""
         return {
             "status": "healthy",
             "version": self._version,
             "service": "chemistry",
             "backend": self._backend.name,
+            "computations": self._computation_count,
+            "last_t2_yield": self._last_t2_yield,
         }
 
     @action
@@ -108,6 +112,10 @@ class ChemistryAgent(Agent):
                 "backend": self._backend.name,
             },
         }
+
+        # Track for monitoring
+        self._computation_count += 1
+        self._last_t2_yield = result['outputs']['t2_yield']
 
         print(f"[Chemistry] T2 yield: {result['outputs']['t2_yield']:.2%}")
         print(f"[Chemistry] Species: {result['outputs']['species_distribution']}")

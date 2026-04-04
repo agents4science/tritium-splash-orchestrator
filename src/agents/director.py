@@ -68,16 +68,32 @@ class DirectorAgent(Agent):
         self._current_objective: str | None = None
         self._available_materials: list[dict] | None = None
         self._material_properties: dict | None = None  # Cached MP properties
+        self._current_campaign = None  # Active campaign for monitoring
 
     @action
     async def health(self) -> dict:
-        """Health check endpoint."""
-        return {
+        """Health check endpoint with detailed status."""
+        status = {
             "status": "healthy",
             "service": "director",
+            "llm_provider": self._llm.name,
             "llm_calls": self._llm_call_count,
             "has_orchestrator": self._orchestrator is not None,
+            "has_data_service": self._data_service is not None,
+            "current_objective": self._current_objective,
         }
+
+        # Add campaign info if available
+        if hasattr(self, '_current_campaign') and self._current_campaign:
+            campaign = self._current_campaign
+            status["campaign"] = {
+                "id": campaign.id[:8] if hasattr(campaign, 'id') else None,
+                "iteration": getattr(campaign, 'iteration', 0),
+                "status": getattr(campaign, 'status', 'unknown'),
+                "best_tbr": campaign._extract_tbr(campaign.best_result) if hasattr(campaign, 'best_result') and campaign.best_result else None,
+            }
+
+        return status
 
     async def _reason(
         self,
@@ -447,6 +463,7 @@ class DirectorAgent(Agent):
 
         # Create campaign state
         campaign = CampaignState.create(objective, constraints)
+        self._current_campaign = campaign  # Track for monitoring
         print(f"\n{'='*60}")
         print(f"[Director] Starting campaign: {campaign.id}")
         print(f"[Director] Objective: {objective}")
@@ -705,6 +722,7 @@ class DirectorAgent(Agent):
             constraints=constraints,
         )
         campaign.multi_objective = multi_objective
+        self._current_campaign = campaign  # Track for monitoring
 
         print(f"\n{'='*60}")
         print(f"[Director] Starting Beck campaign: {campaign.id}")

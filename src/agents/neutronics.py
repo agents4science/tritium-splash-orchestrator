@@ -38,15 +38,19 @@ class NeutronicsAgent(Agent):
         self._version = "2.0.0"
         self._geometries: dict[str, dict] = {}
         self._backend = get_backend()
+        self._computation_count = 0
+        self._last_tbr: float | None = None
 
     @action
     async def health(self) -> dict:
-        """Health check endpoint."""
+        """Health check endpoint with computation stats."""
         return {
             "status": "healthy",
             "version": self._version,
             "service": "neutronics",
             "backend": self._backend.name,
+            "computations": self._computation_count,
+            "last_tbr": self._last_tbr,
         }
 
     @action
@@ -200,6 +204,10 @@ class NeutronicsAgent(Agent):
                 "backend": self._backend.name,
             },
         }
+
+        # Track for monitoring
+        self._computation_count += 1
+        self._last_tbr = outputs['tbr']
 
         print(
             f"[Neutronics] TBR: {outputs['tbr']:.4f} "

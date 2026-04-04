@@ -25,16 +25,32 @@ class OrchestratorAgent(Agent):
         self._version = "1.0.0"
         self._services: dict[str, Handle] = {}
         self._executions: dict[str, dict] = {}
+        self._execution_count = 0
+        self._current_execution_id: str | None = None
+        self._current_step: str | None = None
+        self._completed_steps: list[str] = []
 
     @action
     async def health(self) -> dict:
-        """Health check endpoint."""
-        return {
+        """Health check endpoint with execution status."""
+        status = {
             "status": "healthy",
             "version": self._version,
             "service": "orchestrator",
             "registered_services": list(self._services.keys()),
+            "execution_count": self._execution_count,
+            "active_executions": len([e for e in self._executions.values() if e.get("status") == "running"]),
         }
+
+        # Add current execution info
+        if self._current_execution_id:
+            status["current_execution"] = {
+                "id": self._current_execution_id[:8],
+                "step": self._current_step,
+                "completed_steps": len(self._completed_steps),
+            }
+
+        return status
 
     @action
     async def register_service(self, service_name: str, service: Handle) -> dict:
@@ -107,6 +123,10 @@ class OrchestratorAgent(Agent):
             },
         }
         self._executions[execution_id] = execution
+        self._execution_count += 1
+        self._current_execution_id = execution_id
+        self._current_step = None
+        self._completed_steps = []
 
         # Merge default parameters with runtime overrides
         resolved_params = {}
@@ -139,6 +159,7 @@ class OrchestratorAgent(Agent):
 
         for step in execution_order:
             step_id = step["id"]
+            self._current_step = step_id
             print(f"\n[Orchestrator] Executing step: {step_id}")
 
             # Check condition before execution
@@ -171,6 +192,7 @@ class OrchestratorAgent(Agent):
                     "outputs": result.get("outputs", {}),
                     "metrics": result.get("metrics", {}),
                 }
+                self._completed_steps.append(step_id)
                 print(f"[Orchestrator] Step {step_id} completed")
 
                 # Director callback for adaptive control
@@ -210,6 +232,8 @@ class OrchestratorAgent(Agent):
         # All steps completed
         execution["status"] = "completed"
         execution["completed_at"] = datetime.now(timezone.utc).isoformat()
+        self._current_execution_id = None
+        self._current_step = None
 
         print(f"\n{'='*60}")
         print(f"[Orchestrator] Execution completed: {execution_id[:8]}...")

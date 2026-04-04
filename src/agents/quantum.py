@@ -41,16 +41,20 @@ class QuantumAgent(Agent):
         self._version = "2.0.0"
         self._active_jobs: dict[str, dict] = {}
         self._backend = get_quantum_backend()
+        self._computation_count = 0
+        self._last_correction_ev: float | None = None
 
     @action
     async def health(self) -> dict:
-        """Health check endpoint."""
+        """Health check endpoint with computation stats."""
         return {
             "status": "healthy",
             "version": self._version,
             "service": "quantum",
             "backend": self._backend.name,
             "active_jobs": len(self._active_jobs),
+            "computations": self._computation_count,
+            "last_correction_ev": self._last_correction_ev,
         }
 
     @action
@@ -152,6 +156,9 @@ class QuantumAgent(Agent):
         # Run calculation using backend
         result = self._backend.run_single_cluster(cluster, method=method)
 
+        # Track computation
+        self._computation_count += 1
+
         return {
             "status": "completed",
             "cluster_id": result.cluster_id,
@@ -214,6 +221,10 @@ class QuantumAgent(Agent):
 
         # Run calculation using backend (CCSD(T) for PySCF)
         result = self._backend.run_single_cluster(cluster, method="CCSD(T)")
+
+        # Track computation
+        self._computation_count += 1
+        self._last_correction_ev = result.energy_correction_ev
 
         return {
             "status": "completed",
