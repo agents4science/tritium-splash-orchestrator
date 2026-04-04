@@ -417,10 +417,22 @@ run_workflow() {
     activate_env
     cd "$REPO_DIR"
 
-    # Check for OpenAI API key
-    if [ -z "$OPENAI_API_KEY" ]; then
-        log_warn "OPENAI_API_KEY not set. Director LLM calls may fail."
-        log_warn "Set with: export OPENAI_API_KEY='sk-...'"
+    # Determine LLM provider
+    local llm_provider="${SPLASH_LLM_PROVIDER:-}"
+    local provider_args=""
+
+    if [ -n "$llm_provider" ]; then
+        provider_args="--provider $llm_provider"
+        log_info "Using LLM provider: $llm_provider"
+    elif [ -n "$OPENAI_API_KEY" ]; then
+        log_info "Using OpenAI (OPENAI_API_KEY set)"
+    elif [ -n "$ANTHROPIC_API_KEY" ]; then
+        log_info "Using Anthropic (ANTHROPIC_API_KEY set)"
+    elif [ -f ~/.globus/app/58fdd3bc-e1c3-4ce5-80ea-8d6b87cfb944/inference_app/tokens.json ]; then
+        log_info "Using Argonne ALCF (Globus tokens found)"
+    else
+        log_warn "No LLM credentials found. Will use mock LLM."
+        log_warn "Set OPENAI_API_KEY, ANTHROPIC_API_KEY, or use Argonne tokens"
     fi
 
     export SPLASH_CONFIG="$REPO_DIR/configs/sophia_live.yaml"
@@ -433,6 +445,9 @@ run_workflow() {
     echo "  2. Worker (Neutronics + Chemistry + Quantum agents)"
     echo ""
     echo "Config: $SPLASH_CONFIG"
+    if [ -n "$llm_provider" ]; then
+        echo "LLM Provider: $llm_provider"
+    fi
     echo ""
 
     # IMPORTANT: Start runner FIRST - it registers the orchestrator in Redis
@@ -442,6 +457,7 @@ run_workflow() {
     python -m src.distributed_main \
         --config "$SPLASH_CONFIG" \
         --beck \
+        $provider_args \
         > "$LOG_DIR/runner.log" 2>&1 &
     local runner_pid=$!
     echo $runner_pid > "$LOG_DIR/runner.pid"
@@ -790,9 +806,15 @@ case "${1:-full}" in
         echo "  run       - Run the distributed Beck workflow (runs preflight first)"
         echo ""
         echo "Environment variables:"
-        echo "  OPENAI_API_KEY       - Required for Director LLM calls"
-        echo "  SPLASH_USE_MOCK_LLM  - Set to 1 to use mock LLM (no API key needed)"
+        echo "  SPLASH_LLM_PROVIDER  - Force LLM provider (openai, anthropic, argonne, mock)"
+        echo "  SPLASH_LLM_MODEL     - Override LLM model name"
+        echo "  OPENAI_API_KEY       - OpenAI API key"
+        echo "  ANTHROPIC_API_KEY    - Anthropic API key"
         echo "  SPLASH_USE_HOSTNAME  - Set to 1 for cross-node Redis"
+        echo ""
+        echo "Examples:"
+        echo "  SPLASH_LLM_PROVIDER=argonne $0 run   # Force Argonne LLM"
+        echo "  SPLASH_LLM_PROVIDER=mock $0 run      # Use mock LLM (no API key)"
         exit 1
         ;;
 esac

@@ -98,9 +98,9 @@ or
 User request: {request}
 """
 
-def choose_computation(request: str) -> dict:
+def choose_computation(request: str, provider: str = None) -> dict:
     """Use LLM to choose which computation to run."""
-    llm = create_llm(verbose=True)
+    llm = create_llm(verbose=True, provider=provider)
 
     response = llm.complete(
         system="You are a precise task router. Output only valid JSON.",
@@ -146,10 +146,16 @@ def run_on_polaris(choice: str, params: dict) -> dict:
         return result
 
 def main():
-    if len(sys.argv) < 2:
-        request = "How many prime numbers are there below 500?"
-    else:
-        request = " ".join(sys.argv[1:])
+    import argparse
+
+    parser = argparse.ArgumentParser(description="LLM + Polaris Demo")
+    parser.add_argument("request", nargs="*", default=["How many prime numbers are there below 500?"],
+                        help="Natural language request")
+    parser.add_argument("--provider", "-p", choices=["openai", "anthropic", "argonne", "mock"],
+                        help="Force specific LLM provider")
+    args = parser.parse_args()
+
+    request = " ".join(args.request)
 
     print(f"\n{'='*60}")
     print(f"Request: {request}")
@@ -157,7 +163,7 @@ def main():
 
     # Step 1: LLM chooses computation
     print("\n[LLM] Analyzing request...")
-    decision = choose_computation(request)
+    decision = choose_computation(request, provider=args.provider)
     print(f"[LLM] Decision: {decision}")
 
     # Step 2: Run on Polaris

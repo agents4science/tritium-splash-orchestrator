@@ -91,6 +91,17 @@ def parse_args() -> argparse.Namespace:
         help="Directory for campaign state persistence (default: campaigns)",
     )
 
+    # LLM options
+    parser.add_argument(
+        "--provider", "-p",
+        choices=["openai", "anthropic", "argonne", "mock"],
+        help="Force specific LLM provider (overrides auto-detection)",
+    )
+    parser.add_argument(
+        "--model", "-m",
+        help="Override LLM model name",
+    )
+
     return parser.parse_args()
 
 
@@ -175,6 +186,12 @@ async def main() -> int:
         default_config = "configs/distributed.yaml"
         if os.path.exists(default_config):
             os.environ["SPLASH_CONFIG"] = default_config
+
+    # Set LLM provider/model if specified (picked up by create_llm())
+    if args.provider:
+        os.environ["SPLASH_LLM_PROVIDER"] = args.provider
+    if args.model:
+        os.environ["SPLASH_LLM_MODEL"] = args.model
 
     # Handle different modes
     if args.test_connection:

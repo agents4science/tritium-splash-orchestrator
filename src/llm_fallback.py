@@ -377,7 +377,7 @@ def create_llm(
     """
     Create an LLM provider.
 
-    If provider is specified, uses that provider directly.
+    If provider is specified (or SPLASH_LLM_PROVIDER env var), uses that provider directly.
     Otherwise uses fallback chain:
     1. OpenAI (if OPENAI_API_KEY is set)
     2. Anthropic (if ANTHROPIC_API_KEY is set)
@@ -385,11 +385,16 @@ def create_llm(
     4. Mock (final fallback)
 
     Args:
-        model: Optional model override
+        model: Optional model override (or SPLASH_LLM_MODEL env var)
         provider: Force specific provider ("openai", "anthropic", "argonne", "mock")
+                  Can also be set via SPLASH_LLM_PROVIDER env var
         verbose: Print provider selection
         validate: If True, validate API key before returning (slower but catches errors early)
     """
+    # Check environment variables for overrides
+    provider = provider or os.getenv("SPLASH_LLM_PROVIDER")
+    model = model or os.getenv("SPLASH_LLM_MODEL")
+
     openai_key = os.getenv("OPENAI_API_KEY")
     anthropic_key = os.getenv("ANTHROPIC_API_KEY")
     argonne_key = _get_argonne_api_key()
