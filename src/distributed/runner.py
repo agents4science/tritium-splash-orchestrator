@@ -230,6 +230,13 @@ class DistributedAgentSystem:
         if not orchestrator:
             raise RuntimeError("Orchestrator agent not available")
 
+        # Enable on-demand discovery for orchestrator (allows restart resilience)
+        print("[Distributed] Configuring orchestrator for on-demand discovery")
+        await orchestrator.set_discovery_context(
+            self.manager.exchange_client,
+            self.manager,
+        )
+
         # Register local data agent with orchestrator
         if "data" in self.agents:
             print("[Distributed] Registering data service with orchestrator")

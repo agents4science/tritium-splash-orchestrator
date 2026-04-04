@@ -12,6 +12,20 @@ from ..condition import ConditionEvaluator
 from ..telemetry import get_tracer
 
 
+def _get_service_classes() -> dict:
+    """Get service name to agent class mapping.
+
+    Deferred import to avoid circular dependency.
+    """
+    from . import NeutronicsAgent, ChemistryAgent, QuantumAgent, DataAgent
+    return {
+        "neutronics": NeutronicsAgent,
+        "chemistry": ChemistryAgent,
+        "quantum": QuantumAgent,
+        "data": DataAgent,
+    }
+
+
 class OrchestratorAgent(Agent):
     """Central orchestrator for Splash workflow execution.
 
@@ -29,6 +43,8 @@ class OrchestratorAgent(Agent):
         self._current_execution_id: str | None = None
         self._current_step: str | None = None
         self._completed_steps: list[str] = []
+        self._exchange_client = None  # For on-demand agent discovery
+        self._manager = None  # Manager reference for getting handles
 
     @action
     async def health(self) -> dict:
@@ -51,6 +67,53 @@ class OrchestratorAgent(Agent):
             }
 
         return status
+
+    @action
+    async def set_discovery_context(self, exchange_client, manager) -> dict:
+        """Set exchange client and manager for on-demand agent discovery.
+
+        This allows the orchestrator to discover agents that haven't
+        registered yet (e.g., after orchestrator restart).
+
+        Args:
+            exchange_client: The exchange client for discovery
+            manager: The manager for getting handles
+
+        Returns:
+            Configuration confirmation
+        """
+        self._exchange_client = exchange_client
+        self._manager = manager
+        print("[Orchestrator] Discovery context configured")
+        return {"status": "configured", "discovery_enabled": True}
+
+    async def _discover_service(self, service_name: str) -> Handle | None:
+        """Discover a service agent on-demand.
+
+        Args:
+            service_name: Name of the service to discover
+
+        Returns:
+            Handle to the service, or None if not found
+        """
+        if not self._exchange_client or not self._manager:
+            return None
+
+        service_classes = _get_service_classes()
+        agent_class = service_classes.get(service_name)
+        if not agent_class:
+            return None
+
+        try:
+            agent_ids = await self._exchange_client.discover(agent_class)
+            if agent_ids:
+                handle = self._manager.get_handle(agent_ids[0])
+                print(f"[Orchestrator] Discovered {service_name} agent on-demand")
+                return handle
+        except Exception as e:
+            print(f"[Orchestrator] Failed to discover {service_name}: {e}")
+
+        return None
 
     @action
     async def register_service(self, service_name: str, service: Handle) -> dict:
@@ -265,10 +328,16 @@ class OrchestratorAgent(Agent):
         if service_name == "orchestrator":
             return await self._execute_local_action(action_name, step, context)
 
-        # Get service handle
+        # Get service handle (try discovery if not registered)
         service = self._services.get(service_name)
         if not service:
-            raise ValueError(f"Service not registered: {service_name}")
+            # Try on-demand discovery
+            service = await self._discover_service(service_name)
+            if service:
+                # Cache for future use
+                self._services[service_name] = service
+            else:
+                raise ValueError(f"Service not registered and not discoverable: {service_name}")
 
         # Resolve input templates
         inputs = self._resolve_templates(step.get("inputs", {}), context)

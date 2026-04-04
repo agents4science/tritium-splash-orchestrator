@@ -219,6 +219,16 @@ def parse_args():
         help="Path to config file",
     )
     parser.add_argument(
+        "--local", "-l",
+        action="store_true",
+        help="Use local Redis (localhost:6379)",
+    )
+    parser.add_argument(
+        "--cloud",
+        action="store_true",
+        help="Use Academy cloud exchange (default)",
+    )
+    parser.add_argument(
         "--watch", "-w",
         action="store_true",
         help="Continuous monitoring mode",
@@ -240,10 +250,47 @@ def parse_args():
 def main():
     args = parse_args()
 
+    # Determine exchange configuration
     if args.config:
         os.environ["SPLASH_CONFIG"] = args.config
+        config = get_config()
+    elif args.local:
+        # Use local Redis
+        from dataclasses import dataclass
 
-    config = get_config()
+        @dataclass
+        class LocalExchange:
+            type: str = "redis"
+            host: str = "localhost"
+            port: int = 6379
+
+        @dataclass
+        class LocalConfig:
+            exchange: LocalExchange = None
+
+            def __post_init__(self):
+                self.exchange = LocalExchange()
+
+        config = LocalConfig()
+    else:
+        # Default to cloud exchange
+        from dataclasses import dataclass
+
+        @dataclass
+        class CloudExchange:
+            type: str = "cloud"
+            url: str = "https://exchange.academy-agents.org"
+            auth: str = "globus"
+
+        @dataclass
+        class CloudConfig:
+            exchange: CloudExchange = None
+
+            def __post_init__(self):
+                self.exchange = CloudExchange()
+
+        config = CloudConfig()
+
     asyncio.run(run_monitor(config, watch=args.watch, interval=args.interval))
 
 
