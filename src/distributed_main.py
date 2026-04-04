@@ -83,6 +83,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Don't log LLM prompts and responses",
     )
+    parser.add_argument(
+        "--no-wait",
+        action="store_true",
+        help="Don't wait for remote agents (discover on-demand instead)",
+    )
 
     # Campaign options
     parser.add_argument(
@@ -147,7 +152,7 @@ async def run_worker(agents: list[str]):
     await start_agent_worker(agents)
 
 
-async def run_beck_workflow(verbose: bool, log_llm: bool, campaign_dir: str):
+async def run_beck_workflow(verbose: bool, log_llm: bool, campaign_dir: str, wait_for_agents: bool = True):
     """Run Beck workflow with distributed agents."""
     from .distributed.runner import run_distributed_beck_workflow
 
@@ -155,6 +160,7 @@ async def run_beck_workflow(verbose: bool, log_llm: bool, campaign_dir: str):
         verbose=verbose,
         log_llm=log_llm,
         campaign_dir=campaign_dir,
+        wait_for_agents=wait_for_agents,
     )
 
     print("\n" + "=" * 60)
@@ -220,7 +226,8 @@ async def main() -> int:
     elif args.beck:
         verbose = not args.quiet
         log_llm = not args.no_log_llm
-        return await run_beck_workflow(verbose, log_llm, args.campaign_dir)
+        wait_for_agents = not args.no_wait
+        return await run_beck_workflow(verbose, log_llm, args.campaign_dir, wait_for_agents)
 
     else:
         print("No mode specified. Use --beck, --worker, or --test-connection")

@@ -32,7 +32,7 @@ class DistributedAgentSystem:
     This system:
     1. Creates a Redis-backed exchange for all agent communication
     2. Launches local agents (Director, Orchestrator, Data)
-    3. Waits for remote agents to register from HPC workers
+    3. Optionally waits for remote agents to be discoverable
     4. Wires up Handle connections between all agents
 
     Usage:
@@ -40,13 +40,16 @@ class DistributedAgentSystem:
             result = await system.run_beck_workflow(...)
     """
 
-    def __init__(self, config: SplashConfig | None = None):
+    def __init__(self, config: SplashConfig | None = None, wait_for_agents: bool = True):
         """Initialize distributed agent system.
 
         Args:
             config: Splash configuration. If None, loads from default location.
+            wait_for_agents: If True, wait for remote agents before proceeding.
+                           If False, agents will be discovered on-demand.
         """
         self.config = config or get_config()
+        self.wait_for_agents = wait_for_agents
         self.manager = None
         self.agents: dict[str, Any] = {}
         self._shutdown_event = asyncio.Event()
@@ -163,12 +166,14 @@ class DistributedAgentSystem:
         print(f"[Distributed] Launched {len(local_agents)} local agents", flush=True)
 
     async def _discover_remote_agents(self):
-        """Check for remote agents (discovery happens on-demand now).
+        """Wait for remote agents to be discoverable, or note they'll be discovered on-demand.
 
-        With on-demand discovery enabled, the orchestrator will automatically
-        discover agents when workflow steps need them. This method just logs
-        which agents are expected to be remote.
+        If wait_for_agents is True, polls the exchange until all expected
+        remote agents are discoverable. Otherwise, just logs that agents
+        will be discovered on-demand during workflow execution.
         """
+        from .worker import AGENT_CLASSES  # Import agent classes for discovery
+
         agents_config = self.config.agents
         expected_remote = []
 
@@ -183,8 +188,52 @@ class DistributedAgentSystem:
             print("[Distributed] No remote agents expected")
             return
 
-        print(f"[Distributed] Remote agents will be discovered on-demand: {expected_remote}", flush=True)
-        print("[Distributed] Ensure workers are running before starting workflows")
+        if not self.wait_for_agents:
+            print(f"[Distributed] Remote agents will be discovered on-demand: {expected_remote}", flush=True)
+            print("[Distributed] Ensure workers are running before starting workflows")
+            return
+
+        print(f"[Distributed] Waiting for remote agents: {expected_remote}", flush=True)
+
+        # Wait for agents to be discoverable via the exchange
+        timeout = 120
+        start_time = asyncio.get_event_loop().time()
+        discovered = set()
+
+        while True:
+            elapsed = asyncio.get_event_loop().time() - start_time
+            if elapsed > timeout:
+                missing = [a for a in expected_remote if a not in discovered]
+                raise TimeoutError(
+                    f"Timeout waiting for remote agents: {missing}. "
+                    f"Ensure HPC worker is running with --agents {','.join(missing)}"
+                )
+
+            # Try to discover each expected agent
+            for agent_name in expected_remote:
+                if agent_name in discovered:
+                    continue
+
+                agent_class = AGENT_CLASSES.get(agent_name)
+                if not agent_class:
+                    continue
+
+                try:
+                    agent_ids = await self.manager.exchange_client.discover(agent_class)
+                    if agent_ids:
+                        discovered.add(agent_name)
+                        print(f"[Distributed] Discovered {agent_name} agent", flush=True)
+                except Exception as e:
+                    pass  # Agent not yet available
+
+            # Check if all expected agents are discovered
+            if discovered >= set(expected_remote):
+                print(f"[Distributed] All {len(expected_remote)} remote agents discovered", flush=True)
+                return
+
+            missing = [a for a in expected_remote if a not in discovered]
+            print(f"[Distributed] Waiting for: {missing} (discovered: {list(discovered)})", flush=True)
+            await asyncio.sleep(3)
 
     async def _wire_handles(self):
         """Connect local agents via Handles for inter-agent communication.
@@ -307,6 +356,7 @@ async def run_distributed_beck_workflow(
     campaign_dir: str = "campaigns",
     verbose: bool = True,
     log_llm: bool = True,
+    wait_for_agents: bool = True,
 ) -> dict:
     """Run Beck workflow with distributed agents.
 
@@ -319,11 +369,13 @@ async def run_distributed_beck_workflow(
         campaign_dir: Directory for state persistence
         verbose: Enable verbose output
         log_llm: Log LLM prompts and responses
+        wait_for_agents: If True, wait for remote agents before starting.
+                        If False, agents will be discovered on-demand.
 
     Returns:
         Campaign result dict
     """
-    async with DistributedAgentSystem(config) as system:
+    async with DistributedAgentSystem(config, wait_for_agents=wait_for_agents) as system:
         # Health check before running
         print("\n[Distributed] Running health check...")
         health = await system.health_check()
