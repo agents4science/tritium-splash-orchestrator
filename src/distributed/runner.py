@@ -163,11 +163,11 @@ class DistributedAgentSystem:
         print(f"[Distributed] Launched {len(local_agents)} local agents", flush=True)
 
     async def _discover_remote_agents(self):
-        """Wait for workers to register their agents with the orchestrator.
+        """Check for remote agents (discovery happens on-demand now).
 
-        Workers deserialize our orchestrator handle from Redis and call
-        register_service() to pass their agent handles. We poll the
-        orchestrator until all expected agents are registered.
+        With on-demand discovery enabled, the orchestrator will automatically
+        discover agents when workflow steps need them. This method just logs
+        which agents are expected to be remote.
         """
         agents_config = self.config.agents
         expected_remote = []
@@ -183,39 +183,8 @@ class DistributedAgentSystem:
             print("[Distributed] No remote agents expected")
             return
 
-        print(f"[Distributed] Waiting for remote agents: {expected_remote}", flush=True)
-
-        orchestrator = self.agents.get("orchestrator")
-        if not orchestrator:
-            raise RuntimeError("Orchestrator not available for agent discovery")
-
-        # Wait for workers to register via orchestrator.register_service()
-        timeout = 120
-        start_time = asyncio.get_event_loop().time()
-
-        while True:
-            if asyncio.get_event_loop().time() - start_time > timeout:
-                health = await orchestrator.health()
-                registered = health.get("registered_services", [])
-                missing = [a for a in expected_remote if a not in registered]
-                raise TimeoutError(
-                    f"Timeout waiting for remote agents: {missing}. "
-                    f"Ensure HPC worker is running with --agents {','.join(missing)}"
-                )
-
-            # Check orchestrator's registered services
-            health = await orchestrator.health()
-            registered = health.get("registered_services", [])
-
-            # Check if all expected agents are registered
-            all_registered = all(agent in registered for agent in expected_remote)
-            if all_registered:
-                print(f"[Distributed] All {len(expected_remote)} remote agents registered", flush=True)
-                return
-
-            missing = [a for a in expected_remote if a not in registered]
-            print(f"[Distributed] Waiting for: {missing} (registered: {registered})", flush=True)
-            await asyncio.sleep(3)
+        print(f"[Distributed] Remote agents will be discovered on-demand: {expected_remote}", flush=True)
+        print("[Distributed] Ensure workers are running before starting workflows")
 
     async def _wire_handles(self):
         """Connect local agents via Handles for inter-agent communication.
