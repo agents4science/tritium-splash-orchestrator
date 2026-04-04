@@ -361,6 +361,15 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
         else:
             print_beck_summary(result)
 
+        # Print computation metrics
+        from .metrics import get_metrics
+        metrics = get_metrics()
+        if metrics.get_all_agents():
+            metrics.print_summary()
+            # Save metrics alongside campaign state
+            metrics_path = Path(args.campaign_dir) / f"metrics-{result.get('campaign_id', 'unknown')[:8]}.json"
+            metrics.save(metrics_path)
+
         return 0 if result.get("campaign_status") in ("converged", "completed") else 1
 
     except Exception as e:

@@ -6,6 +6,7 @@ import os
 from typing import TYPE_CHECKING
 
 from .chemistry_base import ChemistryBackend, ChemistryResult, AdditiveResult
+from ..metrics import record_computation
 
 if TYPE_CHECKING:
     from globus_compute_sdk import Executor
@@ -224,13 +225,27 @@ class GlobusChemistryBackend(ChemistryBackend):
         screening_results: dict | None = None,
         material_properties: dict | None = None,
     ) -> ChemistryResult:
+        import json
+        import time
+
         executor = self._get_executor()
         mat_props = material_properties or {}
         li_density = mat_props.get("lithium_density_g_cm3", 0.28)
         formation_energy = mat_props.get("formation_energy_ev_atom", -3.18)
 
-        print(f"[Sophia @ ALCF] Submitting MACE chemistry (endpoint {self._endpoint_id[:8]}...)")
+        # Track input size
+        input_data = {
+            "temperature_k": temperature_k,
+            "material": material,
+            "li_density": li_density,
+            "formation_energy": formation_energy,
+            "model_size": self._model_size,
+        }
+        bytes_sent = len(json.dumps(input_data).encode())
 
+        print(f"[{self.location}] Submitting MACE chemistry (endpoint {self._endpoint_id[:8]}...)")
+
+        start_time = time.time()
         future = executor.submit(
             _remote_mace_chemistry,
             temperature_k=temperature_k,
@@ -241,6 +256,20 @@ class GlobusChemistryBackend(ChemistryBackend):
         )
 
         result = future.result()
+        compute_time = time.time() - start_time
+        bytes_received = len(json.dumps(result).encode()) if result else 0
+
+        # Record metrics
+        record_computation(
+            agent="chemistry",
+            operation="analyze_retention",
+            site=self.location,
+            compute_time_s=compute_time,
+            bytes_sent=bytes_sent,
+            bytes_received=bytes_received,
+            success=result.get("status") != "error",
+            error=result.get("error") if result.get("status") == "error" else None,
+        )
 
         if result.get("status") == "error":
             error_msg = result.get('error', 'Unknown error')

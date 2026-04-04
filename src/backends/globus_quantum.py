@@ -6,6 +6,7 @@ import os
 from typing import TYPE_CHECKING
 
 from .quantum_base import QuantumBackend, QuantumResult, ClusterResult
+from ..metrics import record_computation
 
 if TYPE_CHECKING:
     from globus_compute_sdk import Executor
@@ -283,10 +284,23 @@ class GlobusQuantumBackend(QuantumBackend):
         return self._executor
 
     def compute_corrections(self, chemistry_results: dict, accuracy_threshold: float = 0.95) -> QuantumResult:
+        import json
+        import time
+
         current_accuracy = chemistry_results.get("accuracy", 0.90)
         current_uncertainty = chemistry_results.get("uncertainty", 0.05)
 
         if current_accuracy >= accuracy_threshold and current_uncertainty <= 0.02:
+            # Record skipped computation
+            record_computation(
+                agent="quantum",
+                operation="compute_corrections",
+                site="local",
+                compute_time_s=0.0,
+                bytes_sent=0,
+                bytes_received=0,
+                success=True,
+            )
             return QuantumResult(
                 applied=False,
                 skip_reason=f"Accuracy {current_accuracy:.2%} >= {accuracy_threshold:.2%}",
@@ -300,8 +314,19 @@ class GlobusQuantumBackend(QuantumBackend):
         executor = self._get_executor()
         binding_energies = chemistry_results.get("binding_energies_ev", {})
 
-        print(f"[Sophia @ ALCF] Submitting PySCF quantum (endpoint {self._endpoint_id[:8]}...)")
+        # Track input size
+        input_data = {
+            "binding_energies": binding_energies,
+            "accuracy_threshold": accuracy_threshold,
+            "current_accuracy": current_accuracy,
+            "basis": self._basis,
+            "method": self._method,
+        }
+        bytes_sent = len(json.dumps(input_data).encode())
 
+        print(f"[{self.location}] Submitting PySCF quantum (endpoint {self._endpoint_id[:8]}...)")
+
+        start_time = time.time()
         future = executor.submit(
             _remote_pyscf_quantum,
             binding_energies=binding_energies,
@@ -312,6 +337,20 @@ class GlobusQuantumBackend(QuantumBackend):
         )
 
         result = future.result()
+        compute_time = time.time() - start_time
+        bytes_received = len(json.dumps(result).encode()) if result else 0
+
+        # Record metrics
+        record_computation(
+            agent="quantum",
+            operation="compute_corrections",
+            site=self.location,
+            compute_time_s=compute_time,
+            bytes_sent=bytes_sent,
+            bytes_received=bytes_received,
+            success=result.get("status") not in ("error",),
+            error=result.get("error") if result.get("status") == "error" else None,
+        )
 
         if result.get("status") == "error":
             print(f"[Sophia @ ALCF] PySCF error: {result.get('error')}")

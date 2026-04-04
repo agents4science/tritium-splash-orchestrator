@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from .base import NeutronicsBackend, TransportResult
+from ..metrics import MetricsTimer, record_computation
 
 if TYPE_CHECKING:
     from concurrent.futures import Future
@@ -147,6 +148,8 @@ class GlobusNeutronicsBackend(NeutronicsBackend):
         Submits the OpenMC simulation to the remote endpoint and
         waits for the result.
         """
+        import json
+        import time
         from src.compute.functions import run_openmc_neutronics
 
         executor = self._get_executor()
@@ -154,9 +157,20 @@ class GlobusNeutronicsBackend(NeutronicsBackend):
         # Extract geometry parameters
         blanket_thickness_cm = geometry.get("thickness_cm", 50.0)
 
-        # Submit to Globus Compute
-        print(f"[Sophia @ ALCF] Submitting OpenMC neutronics (endpoint {self._endpoint_id[:8]}...)")
+        # Prepare input for size tracking
+        input_data = {
+            "li6_enrichment": li6_enrichment,
+            "blanket_thickness_cm": blanket_thickness_cm,
+            "temperature_k": temperature_k,
+            "particles": particles,
+            "batches": self._batches,
+        }
+        bytes_sent = len(json.dumps(input_data).encode())
 
+        # Submit to Globus Compute
+        print(f"[{self.location}] Submitting OpenMC neutronics (endpoint {self._endpoint_id[:8]}...)")
+
+        start_time = time.time()
         future = executor.submit(
             run_openmc_neutronics,
             li6_enrichment=li6_enrichment,
@@ -168,6 +182,20 @@ class GlobusNeutronicsBackend(NeutronicsBackend):
 
         # Wait for result
         result = future.result()
+        compute_time = time.time() - start_time
+        bytes_received = len(json.dumps(result).encode()) if result else 0
+
+        # Record metrics
+        record_computation(
+            agent="neutronics",
+            operation="run_transport",
+            site=self.location,
+            compute_time_s=compute_time,
+            bytes_sent=bytes_sent,
+            bytes_received=bytes_received,
+            success=result.get("status") != "error",
+            error=result.get("error") if result.get("status") == "error" else None,
+        )
 
         if result.get("status") == "error":
             error_msg = result.get('error', 'Unknown error')
