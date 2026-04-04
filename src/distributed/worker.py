@@ -171,8 +171,8 @@ class AgentWorker:
         discoverable via the exchange. We use exchange.discover to get
         a handle and register our agents.
         """
-        # Get the exchange from our manager
-        exchange = self.manager.exchange
+        # Get the exchange client from our manager
+        exchange = self.manager.exchange_client
 
         # Discover the orchestrator by name
         print("[Worker] Discovering orchestrator via exchange...", flush=True)
