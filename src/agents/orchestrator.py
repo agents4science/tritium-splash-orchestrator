@@ -43,8 +43,8 @@ class OrchestratorAgent(Agent):
         self._current_execution_id: str | None = None
         self._current_step: str | None = None
         self._completed_steps: list[str] = []
-        self._exchange_client = None  # For on-demand agent discovery
-        self._manager = None  # Manager reference for getting handles
+        self._discovery_config = None  # Exchange config for on-demand discovery
+        self._discovery_manager = None  # Persistent manager for discovery
 
     @action
     async def health(self) -> dict:
@@ -69,23 +69,84 @@ class OrchestratorAgent(Agent):
         return status
 
     @action
-    async def set_discovery_context(self, exchange_client, manager) -> dict:
-        """Set exchange client and manager for on-demand agent discovery.
+    async def set_discovery_config(
+        self,
+        exchange_type: str,
+        host: str | None = None,
+        port: int | None = None,
+        url: str | None = None,
+        auth: str | None = None,
+    ) -> dict:
+        """Configure on-demand agent discovery.
 
         This allows the orchestrator to discover agents that haven't
         registered yet (e.g., after orchestrator restart).
 
         Args:
-            exchange_client: The exchange client for discovery
-            manager: The manager for getting handles
+            exchange_type: Type of exchange (redis, cloud, http)
+            host: Redis/HTTP host
+            port: Redis/HTTP port
+            url: Cloud exchange URL
+            auth: Cloud exchange auth method
 
         Returns:
             Configuration confirmation
         """
-        self._exchange_client = exchange_client
-        self._manager = manager
-        print("[Orchestrator] Discovery context configured")
-        return {"status": "configured", "discovery_enabled": True}
+        self._discovery_config = {
+            "type": exchange_type,
+            "host": host,
+            "port": port,
+            "url": url,
+            "auth": auth,
+        }
+        print(f"[Orchestrator] Discovery configured for {exchange_type}")
+        return {"status": "configured", "exchange_type": exchange_type}
+
+    async def _ensure_discovery_manager(self) -> bool:
+        """Ensure the discovery manager is initialized.
+
+        Returns:
+            True if manager is ready, False otherwise
+        """
+        if self._discovery_manager is not None:
+            return True
+
+        if not self._discovery_config:
+            return False
+
+        try:
+            from academy.exchange import RedisExchangeFactory
+            from academy.exchange.cloud.client import HttpExchangeFactory
+            from academy.manager import Manager
+
+            # Create exchange factory based on config
+            config = self._discovery_config
+            if config["type"] == "redis":
+                factory = RedisExchangeFactory(
+                    hostname=config["host"],
+                    port=config["port"],
+                )
+            elif config["type"] == "cloud":
+                factory = HttpExchangeFactory(
+                    config["url"] or "https://exchange.academy-agents.org",
+                    auth_method=config["auth"] or "globus",
+                )
+            elif config["type"] == "http":
+                url = f"http://{config['host']}:{config['port']}"
+                factory = HttpExchangeFactory(url, ssl_verify=False)
+            else:
+                print(f"[Orchestrator] Unknown exchange type: {config['type']}")
+                return False
+
+            # Create persistent manager for discovery
+            self._discovery_manager = await Manager.from_exchange_factory(factory)
+            await self._discovery_manager.__aenter__()
+            print(f"[Orchestrator] Discovery manager initialized ({config['type']})")
+            return True
+
+        except Exception as e:
+            print(f"[Orchestrator] Failed to initialize discovery manager: {e}")
+            return False
 
     async def _discover_service(self, service_name: str) -> Handle | None:
         """Discover a service agent on-demand.
@@ -96,20 +157,23 @@ class OrchestratorAgent(Agent):
         Returns:
             Handle to the service, or None if not found
         """
-        if not self._exchange_client or not self._manager:
-            return None
-
         service_classes = _get_service_classes()
         agent_class = service_classes.get(service_name)
         if not agent_class:
             return None
 
+        if not await self._ensure_discovery_manager():
+            return None
+
         try:
-            agent_ids = await self._exchange_client.discover(agent_class)
+            agent_ids = await self._discovery_manager.exchange_client.discover(agent_class)
             if agent_ids:
-                handle = self._manager.get_handle(agent_ids[0])
+                handle = self._discovery_manager.get_handle(agent_ids[0])
                 print(f"[Orchestrator] Discovered {service_name} agent on-demand")
                 return handle
+            else:
+                print(f"[Orchestrator] No {service_name} agent found via discovery")
+
         except Exception as e:
             print(f"[Orchestrator] Failed to discover {service_name}: {e}")
 

@@ -201,9 +201,13 @@ class DistributedAgentSystem:
 
         # Enable on-demand discovery for orchestrator (allows restart resilience)
         print("[Distributed] Configuring orchestrator for on-demand discovery")
-        await orchestrator.set_discovery_context(
-            self.manager.exchange_client,
-            self.manager,
+        exchange_config = self.config.exchange
+        await orchestrator.set_discovery_config(
+            exchange_type=exchange_config.type,
+            host=getattr(exchange_config, 'host', None),
+            port=getattr(exchange_config, 'port', None),
+            url=getattr(exchange_config, 'url', None),
+            auth=getattr(exchange_config, 'auth', None),
         )
 
         # Register local data agent with orchestrator
