@@ -282,8 +282,13 @@ def check_llm_status(test_connection: bool = True) -> dict:
         if test_connection:
             try:
                 from openai import OpenAI
-                client = OpenAI(base_url=ARGONNE_BASE_URL, api_key=argonne_key, timeout=10.0)
-                client.models.list()
+                client = OpenAI(base_url=ARGONNE_BASE_URL, api_key=argonne_key, timeout=15.0)
+                # Argonne doesn't support /models endpoint, so do a minimal completion test
+                response = client.chat.completions.create(
+                    model="meta-llama/Meta-Llama-3.1-70B-Instruct",
+                    messages=[{"role": "user", "content": "Hi"}],
+                    max_tokens=1,
+                )
                 argonne_status["working"] = True
             except Exception as e:
                 argonne_status["error"] = str(e)[:100]
