@@ -258,6 +258,7 @@ def check_llm_status(test_connection: bool = True) -> dict:
     # Argonne ALCF - checks multiple sources
     argonne_key = None
     argonne_source = None
+    token_expires_in = None
 
     # Check env vars first
     if os.getenv("ARGONNE_API_KEY"):
@@ -271,7 +272,15 @@ def check_llm_status(test_connection: bool = True) -> dict:
         token = _load_globus_token(ARGONNE_TOKENS_PATH)
         if token:
             argonne_key = token
-            argonne_source = f"Globus tokens ({ARGONNE_TOKENS_PATH})"
+            argonne_source = f"Globus tokens"
+            # Check token expiration using inference_auth_token if available
+            try:
+                import sys
+                sys.path.insert(0, '.')
+                from inference_auth_token import get_time_until_token_expiration
+                token_expires_in = get_time_until_token_expiration(units="seconds")
+            except Exception:
+                pass
 
     argonne_status = {"configured": bool(argonne_key), "working": False, "model": None}
     if argonne_key:
@@ -279,7 +288,18 @@ def check_llm_status(test_connection: bool = True) -> dict:
         argonne_status["key_prefix"] = argonne_key[:8] + "..." if len(argonne_key) > 8 else "***"
         argonne_status["endpoint"] = ARGONNE_BASE_URL
         argonne_status["source"] = argonne_source
-        if test_connection:
+
+        # Add token expiration info
+        if token_expires_in is not None:
+            if token_expires_in > 0:
+                hours = int(token_expires_in // 3600)
+                mins = int((token_expires_in % 3600) // 60)
+                argonne_status["token_expires"] = f"{hours}h {mins}m"
+            else:
+                argonne_status["token_expires"] = "EXPIRED"
+                argonne_status["error"] = "Token expired. Run: python inference_auth_token.py authenticate"
+
+        if test_connection and (token_expires_in is None or token_expires_in > 0):
             try:
                 from openai import OpenAI
                 client = OpenAI(base_url=ARGONNE_BASE_URL, api_key=argonne_key, timeout=15.0)
@@ -294,8 +314,7 @@ def check_llm_status(test_connection: bool = True) -> dict:
                 argonne_status["error"] = str(e)[:100]
     else:
         argonne_status["reason"] = (
-            "No Argonne credentials found. Set ARGONNE_API_KEY or LLM_API_KEY env var, "
-            f"or authenticate with Globus (tokens at {ARGONNE_TOKENS_PATH})"
+            "No Argonne credentials. Run: python inference_auth_token.py authenticate"
         )
     status["argonne"] = argonne_status
 
@@ -332,6 +351,8 @@ def print_llm_status():
                 print(f"    Key:     {s['key_prefix']}")
             if s.get("endpoint"):
                 print(f"    URL:     {s['endpoint']}")
+            if s.get("token_expires"):
+                print(f"    Expires: {s['token_expires']}")
             if s.get("error"):
                 print(f"    Error:   {s['error']}")
         else:
