@@ -165,42 +165,50 @@ class AgentWorker:
         print(f"[Worker] Launched {len(self.agents)} agents")
 
     async def _register_agents(self):
-        """Register agents with orchestrator using exchange.discover.
+        """Register agents with orchestrator via Redis discovery.
 
-        The orchestrator is launched with name='orchestrator', making it
-        discoverable via the exchange. We use exchange.discover to get
-        a handle and register our agents.
+        The runner stores orchestrator info in Redis under 'splash.orchestrator'.
+        We read it, reconstruct a handle, and register our physics agents.
         """
-        # Get the exchange client from our manager
-        exchange = self.manager.exchange_client
+        from academy.agent import AgentId
 
-        # Discover the orchestrator by name
-        print("[Worker] Discovering orchestrator via exchange...", flush=True)
+        exchange_config = self.config.exchange
+        r = redis.Redis(
+            host=exchange_config.host,
+            port=exchange_config.port,
+            decode_responses=True,
+        )
+
+        # Discover the orchestrator from Redis
+        print("[Worker] Looking for orchestrator in Redis...", flush=True)
         max_attempts = 60
         orchestrator_handle = None
 
         for attempt in range(max_attempts):
             try:
-                # exchange.discover returns a handle to the named agent
-                orchestrator_handle = await exchange.discover("orchestrator")
-                if orchestrator_handle:
-                    print(f"[Worker] Discovered orchestrator: {orchestrator_handle}", flush=True)
+                # Read orchestrator info from Redis
+                orchestrator_info = r.get("splash.orchestrator")
+                if orchestrator_info:
+                    info = json.loads(orchestrator_info)
+                    print(f"[Worker] Found orchestrator in Redis: {info}", flush=True)
+
+                    # Reconstruct AgentId and get handle
+                    from uuid import UUID
+                    agent_id = AgentId(uid=UUID(info["uid"]), name=info["agent_name"])
+                    orchestrator_handle = self.manager.get_handle(agent_id)
+                    print(f"[Worker] Got orchestrator handle: {orchestrator_handle}", flush=True)
                     break
             except Exception as e:
                 if attempt == 0:
-                    print(f"[Worker] Discover attempt failed: {e}", flush=True)
+                    print(f"[Worker] Discovery attempt failed: {e}", flush=True)
+                    import traceback
+                    traceback.print_exc()
 
             print(f"[Worker] Waiting for orchestrator... (attempt {attempt + 1}/{max_attempts})", flush=True)
             await asyncio.sleep(2)
 
         if not orchestrator_handle:
-            print("[Worker] WARNING: Could not discover orchestrator. Running standalone.", flush=True)
-            exchange_config = self.config.exchange
-            r = redis.Redis(
-                host=exchange_config.host,
-                port=exchange_config.port,
-                decode_responses=True,
-            )
+            print("[Worker] WARNING: Could not find orchestrator. Running standalone.", flush=True)
             await self._register_agents_in_redis(r)
             return
 

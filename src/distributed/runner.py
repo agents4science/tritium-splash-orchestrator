@@ -13,7 +13,7 @@ import asyncio
 import json
 from typing import Any
 
-import redis
+import redis as redis_client
 from academy.exchange import RedisExchangeFactory, HttpExchangeFactory
 from academy.manager import Manager
 
@@ -50,6 +50,7 @@ class DistributedAgentSystem:
         self.manager = None
         self.agents: dict[str, Any] = {}
         self._shutdown_event = asyncio.Event()
+        self._redis = None  # Redis client for agent discovery
 
     async def __aenter__(self):
         """Set up the distributed agent system."""
@@ -77,6 +78,13 @@ class DistributedAgentSystem:
             self.manager = await Manager.from_exchange_factory(factory)
             await self.manager.__aenter__()
 
+            # Create Redis client for agent discovery registration
+            self._redis = redis_client.Redis(
+                host=exchange_config.host,
+                port=exchange_config.port,
+                decode_responses=True,
+            )
+
         elif exchange_config.type == "http":
             url = f"http://{exchange_config.host}:{exchange_config.port}"
             print(f"[Distributed] Connecting to HTTP exchange at {url}")
@@ -91,6 +99,31 @@ class DistributedAgentSystem:
             raise ValueError(f"Unsupported exchange type: {exchange_config.type}")
 
         print("[Distributed] Connected to exchange")
+
+    def _register_agent_for_discovery(self, name: str, handle) -> None:
+        """Register an agent in Redis so workers can discover it by name.
+
+        Academy's name= parameter doesn't create a Redis discovery entry,
+        so we manually store the agent_id under splash.{name}.
+        """
+        if not self._redis:
+            return
+
+        try:
+            # Get the agent_id from the handle
+            agent_id = object.__getattribute__(handle, 'agent_id')
+            agent_info = {
+                "name": name,
+                "uid": str(agent_id.uid),
+                "agent_name": agent_id.name,
+                "status": "ready",
+            }
+            key = f"splash.{name}"
+            self._redis.set(key, json.dumps(agent_info))
+            self._redis.expire(key, 3600)  # 1 hour TTL
+            print(f"[Distributed] Registered {name} in Redis: {key}", flush=True)
+        except Exception as e:
+            print(f"[Distributed] Warning: Failed to register {name} in Redis: {e}")
 
     async def _launch_local_agents(self):
         """Launch agents configured for local execution."""
@@ -110,6 +143,8 @@ class DistributedAgentSystem:
             # Use name= parameter so agent is discoverable via exchange.discover
             handle = await self.manager.launch(agent_class, name=name)
             self.agents[name] = wrap_handle(handle, name)
+            # Register in Redis for worker discovery
+            self._register_agent_for_discovery(name, handle)
             print(f"[Distributed] {name} agent launched with name='{name}'", flush=True)
 
         print(f"[Distributed] Launched {len(local_agents)} local agents", flush=True)

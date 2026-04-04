@@ -1,0 +1,47 @@
+# Local distributed testing - runs orchestrator + workers on laptop
+# Uses surrogate backends but distributed agent architecture
+#
+# Usage:
+#   1. Start Redis:
+#      redis-server
+#
+#   2. Terminal 1 - Start runner (waits for workers):
+#      python -m src.distributed_main -c configs/local-distributed.yaml --beck --provider argonne
+#
+#   3. Terminal 2 - Start worker:
+#      python -m src.distributed.worker -c configs/local-distributed.yaml --agents neutronics,chemistry,quantum
+
+workflow:
+  always_run_quantum: false
+  dft_accuracy_threshold: 0.95
+
+# Use surrogate backends for fast local testing
+backends:
+  neutronics:
+    type: surrogate
+    site: local
+  chemistry:
+    type: surrogate
+    site: local
+  quantum:
+    type: surrogate
+    site: local
+  data:
+    type: surrogate
+    site: local
+
+# Agent placement - physics agents on "worker" (not local) so runner waits for them
+agents:
+  director: local
+  orchestrator: local
+  data: local
+  # These run in the worker process
+  neutronics: worker
+  chemistry: worker
+  quantum: worker
+
+# Local Redis
+exchange:
+  type: redis
+  host: localhost
+  port: 6379
