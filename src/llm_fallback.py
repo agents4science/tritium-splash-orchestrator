@@ -223,6 +223,7 @@ def check_llm_status(test_connection: bool = True) -> dict:
     if openai_key:
         openai_status["model"] = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
         openai_status["key_prefix"] = openai_key[:8] + "..." if len(openai_key) > 8 else "***"
+        openai_status["source"] = "OPENAI_API_KEY env var"
         if test_connection:
             try:
                 from openai import OpenAI
@@ -231,6 +232,8 @@ def check_llm_status(test_connection: bool = True) -> dict:
                 openai_status["working"] = True
             except Exception as e:
                 openai_status["error"] = str(e)[:100]
+    else:
+        openai_status["reason"] = "OPENAI_API_KEY environment variable not set"
     status["openai"] = openai_status
 
     # Anthropic
@@ -239,6 +242,7 @@ def check_llm_status(test_connection: bool = True) -> dict:
     if anthropic_key:
         anthropic_status["model"] = "claude-3-haiku-20240307"
         anthropic_status["key_prefix"] = anthropic_key[:8] + "..." if len(anthropic_key) > 8 else "***"
+        anthropic_status["source"] = "ANTHROPIC_API_KEY env var"
         if test_connection:
             try:
                 import anthropic
@@ -247,15 +251,34 @@ def check_llm_status(test_connection: bool = True) -> dict:
                 anthropic_status["working"] = True
             except Exception as e:
                 anthropic_status["error"] = str(e)[:100]
+    else:
+        anthropic_status["reason"] = "ANTHROPIC_API_KEY environment variable not set"
     status["anthropic"] = anthropic_status
 
-    # Argonne ALCF
-    argonne_key = _get_argonne_api_key()
+    # Argonne ALCF - checks multiple sources
+    argonne_key = None
+    argonne_source = None
+
+    # Check env vars first
+    if os.getenv("ARGONNE_API_KEY"):
+        argonne_key = os.getenv("ARGONNE_API_KEY")
+        argonne_source = "ARGONNE_API_KEY env var"
+    elif os.getenv("LLM_API_KEY"):
+        argonne_key = os.getenv("LLM_API_KEY")
+        argonne_source = "LLM_API_KEY env var"
+    else:
+        # Check Globus tokens file
+        token = _load_globus_token(ARGONNE_TOKENS_PATH)
+        if token:
+            argonne_key = token
+            argonne_source = f"Globus tokens ({ARGONNE_TOKENS_PATH})"
+
     argonne_status = {"configured": bool(argonne_key), "working": False, "model": None}
     if argonne_key:
         argonne_status["model"] = "meta-llama/Meta-Llama-3.1-70B-Instruct"
         argonne_status["key_prefix"] = argonne_key[:8] + "..." if len(argonne_key) > 8 else "***"
         argonne_status["endpoint"] = ARGONNE_BASE_URL
+        argonne_status["source"] = argonne_source
         if test_connection:
             try:
                 from openai import OpenAI
@@ -264,6 +287,11 @@ def check_llm_status(test_connection: bool = True) -> dict:
                 argonne_status["working"] = True
             except Exception as e:
                 argonne_status["error"] = str(e)[:100]
+    else:
+        argonne_status["reason"] = (
+            "No Argonne credentials found. Set ARGONNE_API_KEY or LLM_API_KEY env var, "
+            f"or authenticate with Globus (tokens at {ARGONNE_TOKENS_PATH})"
+        )
     status["argonne"] = argonne_status
 
     # Mock (always available)
@@ -286,27 +314,31 @@ def print_llm_status():
 
     for provider in ["openai", "anthropic", "argonne", "mock"]:
         s = status[provider]
-        configured = "Yes" if s["configured"] else "No"
-        working = "Yes" if s["working"] else "No"
 
         if s["configured"]:
             icon = "OK" if s["working"] else "FAIL"
             print(f"  {provider.upper():12} [{icon}]")
-            print(f"    Configured: {configured}")
-            print(f"    Working:    {working}")
+            print(f"    Status:  {'Working' if s['working'] else 'FAILED'}")
+            if s.get("source"):
+                print(f"    Source:  {s['source']}")
             if s.get("model"):
-                print(f"    Model:      {s['model']}")
+                print(f"    Model:   {s['model']}")
             if s.get("key_prefix"):
-                print(f"    Key:        {s['key_prefix']}")
+                print(f"    Key:     {s['key_prefix']}")
+            if s.get("endpoint"):
+                print(f"    URL:     {s['endpoint']}")
             if s.get("error"):
-                print(f"    Error:      {s['error']}")
+                print(f"    Error:   {s['error']}")
         else:
             print(f"  {provider.upper():12} [--] Not configured")
+            if s.get("reason"):
+                print(f"    Reason:  {s['reason']}")
         print()
 
     summary = status["_summary"]
-    print(f"  Default provider: {summary['default']}")
-    print(f"  Available: {', '.join(summary['available'])}")
+    print(f"  Will use: {summary['default']}")
+    if len(summary['available']) > 1:
+        print(f"  Fallbacks: {', '.join(summary['available'][1:])}")
     print()
 
 
