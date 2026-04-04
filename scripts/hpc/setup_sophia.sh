@@ -613,8 +613,8 @@ preflight_check() {
         echo -e "${GREEN}OK${NC} (localhost:6379)"
 
         # Check for stale keys
-        local stale_keys=$(redis-cli -p 6379 KEYS "splash.*" 2>/dev/null | grep -c . || echo 0)
-        if [ "$stale_keys" -gt 0 ]; then
+        local stale_keys=$(redis-cli -p 6379 KEYS "splash.*" 2>/dev/null | wc -l | tr -d ' ')
+        if [ "$stale_keys" -gt 0 ] 2>/dev/null; then
             echo -e "   ${YELLOW}WARNING${NC}: $stale_keys stale splash.* keys found. Run '$0 clean' first."
             ((warnings++))
         fi
@@ -644,8 +644,9 @@ preflight_check() {
         ((errors++))
     fi
 
-    # 6. Check LLM API key
+    # 6. Check LLM API key (OpenAI, Anthropic, or Argonne Globus tokens)
     echo -n "6. LLM API key: "
+    local globus_tokens="$HOME/.globus/app/58fdd3bc-e1c3-4ce5-80ea-8d6b87cfb944/inference_app/tokens.json"
     if [ -n "$OPENAI_API_KEY" ]; then
         echo -e "${GREEN}OK${NC} (OPENAI_API_KEY set)"
 
@@ -656,10 +657,16 @@ preflight_check() {
         fi
     elif [ -n "$ANTHROPIC_API_KEY" ]; then
         echo -e "${GREEN}OK${NC} (ANTHROPIC_API_KEY set)"
+    elif [ -f "$globus_tokens" ]; then
+        echo -e "${GREEN}OK${NC} (Argonne Globus tokens found)"
+    elif [ -n "$SPLASH_LLM_PROVIDER" ] && [ "$SPLASH_LLM_PROVIDER" = "mock" ]; then
+        echo -e "${GREEN}OK${NC} (using mock provider)"
     else
-        echo -e "${RED}FAIL${NC} - No LLM API key set"
-        echo "     Set with: export OPENAI_API_KEY='sk-...'"
-        echo "     Or use mock: export SPLASH_USE_MOCK_LLM=1"
+        echo -e "${RED}FAIL${NC} - No LLM credentials found"
+        echo "     Options:"
+        echo "       - Argonne: python inference_auth_token.py authenticate"
+        echo "       - OpenAI: export OPENAI_API_KEY='sk-...'"
+        echo "       - Mock: export SPLASH_LLM_PROVIDER=mock"
         ((errors++))
     fi
 
@@ -667,11 +674,9 @@ preflight_check() {
     echo -n "7. LLM connectivity: "
     if [ -n "$OPENAI_API_KEY" ]; then
         local llm_test=$(python -c "
-import os
 try:
     from openai import OpenAI
     client = OpenAI(timeout=5.0)
-    # Just check auth, don't make a real call
     client.models.list()
     print('OK')
 except Exception as e:
@@ -683,10 +688,27 @@ except Exception as e:
             echo -e "${RED}FAIL${NC} - $llm_test"
             ((errors++))
         fi
-    elif [ -n "$SPLASH_USE_MOCK_LLM" ]; then
-        echo -e "${GREEN}OK${NC} (using mock LLM)"
+    elif [ -f "$globus_tokens" ]; then
+        # Test Argonne LLM via llm_fallback status
+        local llm_test=$(python -c "
+from src.llm_fallback import check_llm_status
+status = check_llm_status(test_connection=True)
+if status.get('argonne', {}).get('working'):
+    print('OK')
+else:
+    err = status.get('argonne', {}).get('error', 'unknown error')
+    print(f'FAIL: {err}')
+" 2>&1)
+        if [[ "$llm_test" == "OK" ]]; then
+            echo -e "${GREEN}OK${NC} (Argonne)"
+        else
+            echo -e "${RED}FAIL${NC} - $llm_test"
+            ((errors++))
+        fi
+    elif [ -n "$SPLASH_LLM_PROVIDER" ] && [ "$SPLASH_LLM_PROVIDER" = "mock" ]; then
+        echo -e "${GREEN}OK${NC} (using mock)"
     else
-        echo -e "${YELLOW}SKIP${NC} (no API key)"
+        echo -e "${YELLOW}SKIP${NC} (no credentials)"
     fi
 
     # 8. Check Globus Compute authentication
