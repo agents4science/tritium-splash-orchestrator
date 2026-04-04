@@ -18,3 +18,8 @@ backends:
   data:
     type: surrogate
     site: local
+
+exchange:
+  type: redis
+  host: localhost
+  port: 6379

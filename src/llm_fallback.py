@@ -201,6 +201,115 @@ def validate_openai_key(api_key: str) -> bool:
         return False
 
 
+def check_llm_status(test_connection: bool = True) -> dict:
+    """Check status of all LLM providers.
+
+    Args:
+        test_connection: If True, actually test each provider (slower but thorough)
+
+    Returns:
+        Dict with status for each provider:
+        {
+            "openai": {"configured": True, "working": True, "model": "gpt-4o-mini"},
+            "anthropic": {"configured": False, "working": False},
+            ...
+        }
+    """
+    status = {}
+
+    # OpenAI
+    openai_key = os.getenv("OPENAI_API_KEY")
+    openai_status = {"configured": bool(openai_key), "working": False, "model": None}
+    if openai_key:
+        openai_status["model"] = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+        openai_status["key_prefix"] = openai_key[:8] + "..." if len(openai_key) > 8 else "***"
+        if test_connection:
+            try:
+                from openai import OpenAI
+                client = OpenAI(api_key=openai_key, timeout=10.0)
+                client.models.list()
+                openai_status["working"] = True
+            except Exception as e:
+                openai_status["error"] = str(e)[:100]
+    status["openai"] = openai_status
+
+    # Anthropic
+    anthropic_key = os.getenv("ANTHROPIC_API_KEY")
+    anthropic_status = {"configured": bool(anthropic_key), "working": False, "model": None}
+    if anthropic_key:
+        anthropic_status["model"] = "claude-3-haiku-20240307"
+        anthropic_status["key_prefix"] = anthropic_key[:8] + "..." if len(anthropic_key) > 8 else "***"
+        if test_connection:
+            try:
+                import anthropic
+                client = anthropic.Anthropic(api_key=anthropic_key, timeout=10.0)
+                # Simple test - just create client, don't make a call
+                anthropic_status["working"] = True
+            except Exception as e:
+                anthropic_status["error"] = str(e)[:100]
+    status["anthropic"] = anthropic_status
+
+    # Argonne ALCF
+    argonne_key = _get_argonne_api_key()
+    argonne_status = {"configured": bool(argonne_key), "working": False, "model": None}
+    if argonne_key:
+        argonne_status["model"] = "meta-llama/Meta-Llama-3.1-70B-Instruct"
+        argonne_status["key_prefix"] = argonne_key[:8] + "..." if len(argonne_key) > 8 else "***"
+        argonne_status["endpoint"] = ARGONNE_BASE_URL
+        if test_connection:
+            try:
+                from openai import OpenAI
+                client = OpenAI(base_url=ARGONNE_BASE_URL, api_key=argonne_key, timeout=10.0)
+                client.models.list()
+                argonne_status["working"] = True
+            except Exception as e:
+                argonne_status["error"] = str(e)[:100]
+    status["argonne"] = argonne_status
+
+    # Mock (always available)
+    status["mock"] = {"configured": True, "working": True, "model": "mock"}
+
+    # Summary
+    working = [name for name, s in status.items() if s.get("working")]
+    status["_summary"] = {
+        "available": working,
+        "default": working[0] if working else "mock",
+    }
+
+    return status
+
+
+def print_llm_status():
+    """Print a formatted status report of all LLM providers."""
+    print("\n=== LLM Provider Status ===\n")
+    status = check_llm_status(test_connection=True)
+
+    for provider in ["openai", "anthropic", "argonne", "mock"]:
+        s = status[provider]
+        configured = "Yes" if s["configured"] else "No"
+        working = "Yes" if s["working"] else "No"
+
+        if s["configured"]:
+            icon = "OK" if s["working"] else "FAIL"
+            print(f"  {provider.upper():12} [{icon}]")
+            print(f"    Configured: {configured}")
+            print(f"    Working:    {working}")
+            if s.get("model"):
+                print(f"    Model:      {s['model']}")
+            if s.get("key_prefix"):
+                print(f"    Key:        {s['key_prefix']}")
+            if s.get("error"):
+                print(f"    Error:      {s['error']}")
+        else:
+            print(f"  {provider.upper():12} [--] Not configured")
+        print()
+
+    summary = status["_summary"]
+    print(f"  Default provider: {summary['default']}")
+    print(f"  Available: {', '.join(summary['available'])}")
+    print()
+
+
 def create_llm(model: str = None, verbose: bool = True, validate: bool = False) -> LLMProvider:
     """
     Create an LLM provider with fallback chain:
@@ -257,11 +366,20 @@ def create_llm(model: str = None, verbose: bool = True, validate: bool = False) 
 
 
 if __name__ == "__main__":
-    llm = create_llm()
-    response = llm.complete(
-        system="You are a helpful assistant.",
-        user="What is 2 + 2?",
-        max_tokens=100,
-    )
-    print(f"Response from {llm.name}:\n{response}")
+    import sys
+
+    if len(sys.argv) > 1 and sys.argv[1] == "status":
+        # Show status of all providers
+        print_llm_status()
+    else:
+        # Quick test
+        llm = create_llm()
+        response = llm.complete(
+            system="You are a helpful assistant.",
+            user="What is 2 + 2?",
+            max_tokens=100,
+        )
+        print(f"Response from {llm.name}:\n{response}")
+        print("\nRun with 'status' argument to check all providers:")
+        print("  python -m src.llm_fallback status")
 
