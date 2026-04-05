@@ -153,10 +153,11 @@ print("MACE_RESULT:" + json.dumps(result))
 class GlobusChemistryBackend(ChemistryBackend):
     """Globus Compute backend for MACE on Polaris GPUs."""
 
-    def __init__(self, endpoint_id: str | None = None, model_size: str = "small"):
+    def __init__(self, endpoint_id: str | None = None, model_size: str = "small", site_name: str = "HPC"):
         self._endpoint_id = endpoint_id or os.environ.get("GLOBUS_COMPUTE_ENDPOINT")
         self._executor = None
         self._model_size = model_size
+        self._site_name = site_name
 
     @property
     def name(self) -> str:
@@ -164,7 +165,7 @@ class GlobusChemistryBackend(ChemistryBackend):
 
     @property
     def location(self) -> str:
-        return "Sophia @ ALCF"
+        return f"{self._site_name.capitalize()} @ ALCF"
 
     def is_available(self) -> bool:
         if not self._endpoint_id:
@@ -273,8 +274,8 @@ class GlobusChemistryBackend(ChemistryBackend):
 
         if result.get("status") == "error":
             error_msg = result.get('error', 'Unknown error')
-            print(f"[Sophia @ ALCF] ERROR: {error_msg}")
-            print(f"[Sophia @ ALCF] Falling back to surrogate chemistry (NOT real MACE)")
+            print(f"[{self.location}] ERROR: {error_msg}")
+            print(f"[{self.location}] Falling back to surrogate chemistry (NOT real MACE)")
             from .chemistry_surrogate import SurrogateChemistryBackend
             surrogate = SurrogateChemistryBackend()
             return surrogate.analyze_retention(material, temperature_k, None, mat_props)
@@ -282,9 +283,9 @@ class GlobusChemistryBackend(ChemistryBackend):
         device = result.get("device", "unknown")
         nn_trained = result.get("nn_trained", False)
         if nn_trained:
-            print(f"[Sophia @ ALCF] MACE neural network on {device}: T2={result['t2_yield']:.3f}")
+            print(f"[{self.location}] MACE neural network on {device}: T2={result['t2_yield']:.3f}")
         else:
-            print(f"[Sophia @ ALCF] Analytical chemistry model (MACE unavailable): T2={result['t2_yield']:.3f}")
+            print(f"[{self.location}] Analytical chemistry model (MACE unavailable): T2={result['t2_yield']:.3f}")
 
         return ChemistryResult(
             t2_yield=result["t2_yield"],

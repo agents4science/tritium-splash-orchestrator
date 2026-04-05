@@ -55,6 +55,7 @@ class GlobusNeutronicsBackend(NeutronicsBackend):
         endpoint_id: str | None = None,
         particles: int = 10000,
         batches: int = 50,
+        site_name: str = "HPC",
     ):
         """Initialize Globus Compute neutronics backend.
 
@@ -63,11 +64,13 @@ class GlobusNeutronicsBackend(NeutronicsBackend):
                 GLOBUS_COMPUTE_ENDPOINT environment variable.
             particles: Particles per batch (default 10000)
             batches: Total batches (default 50)
+            site_name: Name of the HPC site (e.g., "polaris", "sophia")
         """
         self._endpoint_id = endpoint_id or os.environ.get("GLOBUS_COMPUTE_ENDPOINT")
         self._executor = None
         self._particles = particles
         self._batches = batches
+        self._site_name = site_name
 
     @property
     def name(self) -> str:
@@ -75,7 +78,7 @@ class GlobusNeutronicsBackend(NeutronicsBackend):
 
     @property
     def location(self) -> str:
-        return "Sophia @ ALCF"
+        return f"{self._site_name.capitalize()} @ ALCF"
 
     def is_available(self) -> bool:
         """Check if Globus Compute is available."""
@@ -199,8 +202,8 @@ class GlobusNeutronicsBackend(NeutronicsBackend):
 
         if result.get("status") == "error":
             error_msg = result.get('error', 'Unknown error')
-            print(f"[Sophia @ ALCF] ERROR: {error_msg}")
-            print(f"[Sophia @ ALCF] Falling back to surrogate physics model (NOT real neutronics)")
+            print(f"[{self.location}] ERROR: {error_msg}")
+            print(f"[{self.location}] Falling back to surrogate physics model (NOT real neutronics)")
             # Use surrogate for fallback
             from .surrogate_backend import SurrogateBackend
             surrogate = SurrogateBackend()
@@ -216,9 +219,9 @@ class GlobusNeutronicsBackend(NeutronicsBackend):
 
         status = result.get("status", "unknown")
         if status == "completed":
-            print(f"[Sophia @ ALCF] OpenMC completed: TBR={result['tbr']:.3f} ({result.get('particles', 0)} particles)")
+            print(f"[{self.location}] OpenMC completed: TBR={result['tbr']:.3f} ({result.get('particles', 0)} particles)")
         else:
-            print(f"[Sophia @ ALCF] Neutronics completed (fallback): TBR={result['tbr']:.3f}")
+            print(f"[{self.location}] Neutronics completed (fallback): TBR={result['tbr']:.3f}")
 
         return GlobusNeutronicsResult(
             tbr=result["tbr"],

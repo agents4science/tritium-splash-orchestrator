@@ -155,6 +155,14 @@ Examples:
         help="Maximum cycles for Beck workflow (default: 10)",
     )
 
+    parser.add_argument(
+        "--parallel", "-j",
+        type=int,
+        default=1,
+        metavar="N",
+        help="Number of parallel evaluations to run (default: 1)",
+    )
+
     # Telemetry
     parser.add_argument(
         "--telemetry",
@@ -170,9 +178,9 @@ Examples:
 
     # LLM logging
     parser.add_argument(
-        "--no-log-llm",
+        "--log-llm",
         action="store_true",
-        help="Disable logging of LLM prompts and responses",
+        help="Enable logging of LLM prompts and responses (disabled by default)",
     )
 
     parser.add_argument(
@@ -288,7 +296,7 @@ async def handle_plan(args: argparse.Namespace) -> int:
     print(f"\n[Main] Planning workflow for: {args.plan}")
 
     verbose = not args.quiet
-    log_llm = verbose and not args.no_log_llm
+    log_llm = args.log_llm
 
     try:
         result = await plan_workflow(
@@ -329,6 +337,33 @@ async def handle_plan(args: argparse.Namespace) -> int:
 
 async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
     """Handle --beck mode: Beck's cyclic tritium optimization."""
+    from .config import load_config, _find_config_file
+
+    # Print config file and parameters at startup
+    config_path = _find_config_file()
+    print("\n" + "=" * 60)
+    print("CONFIGURATION")
+    print("=" * 60)
+    print(f"Config file: {config_path or '(none - using defaults)'}")
+    print(f"Arguments:")
+    print(f"  --beck: True")
+    print(f"  --parallel: {args.parallel}")
+    print(f"  --max-cycles: {args.max_cycles}")
+    print(f"  --quiet: {args.quiet}")
+    print(f"  --log-llm: {args.log_llm}")
+    print(f"  --campaign-dir: {args.campaign_dir}")
+    if parameters:
+        print(f"  --param overrides: {parameters}")
+
+    # Load and display config settings
+    config = load_config()
+    print(f"\nBackend settings:")
+    print(f"  neutronics: type={config.neutronics.type}, site={config.neutronics.site}")
+    print(f"  chemistry: type={config.chemistry.type}, site={config.chemistry.site}")
+    print(f"  quantum: type={config.quantum.type}, site={config.quantum.site}")
+    print(f"  data: type={config.data.type}, site={config.data.site}")
+    print("=" * 60)
+
     print("\n[Main] Starting Beck's cyclic tritium breeding optimization")
 
     # Build multi-objective specification from parameters if provided
@@ -345,7 +380,11 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
 
     # Determine logging settings
     verbose = not args.quiet
-    log_llm = verbose and not args.no_log_llm
+    log_llm = args.log_llm
+    parallel = args.parallel
+
+    if parallel > 1:
+        print(f"[Main] Running with {parallel} parallel evaluations")
 
     try:
         result = await run_beck_workflow(
@@ -354,6 +393,7 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
             campaign_dir=args.campaign_dir,
             verbose=verbose,
             log_llm=log_llm,
+            parallel=parallel,
         )
 
         if args.json:
@@ -390,7 +430,7 @@ async def handle_campaign(args: argparse.Namespace, parameters: dict) -> int:
     print(f"[Main] Constraints: {constraints}")
 
     verbose = not args.quiet
-    log_llm = verbose and not args.no_log_llm
+    log_llm = args.log_llm
 
     try:
         # Use composition as base if provided and exists

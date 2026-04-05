@@ -217,11 +217,12 @@ except Exception as e:
 class GlobusQuantumBackend(QuantumBackend):
     """Globus Compute backend for PySCF on Polaris."""
 
-    def __init__(self, endpoint_id: str | None = None, basis: str = "cc-pvdz", method: str = "ccsd_t"):
+    def __init__(self, endpoint_id: str | None = None, basis: str = "cc-pvdz", method: str = "ccsd_t", site_name: str = "HPC"):
         self._endpoint_id = endpoint_id or os.environ.get("GLOBUS_COMPUTE_ENDPOINT")
         self._executor = None
         self._basis = basis
         self._method = method
+        self._site_name = site_name
 
     @property
     def name(self) -> str:
@@ -229,7 +230,7 @@ class GlobusQuantumBackend(QuantumBackend):
 
     @property
     def location(self) -> str:
-        return "Sophia @ ALCF"
+        return f"{self._site_name.capitalize()} @ ALCF"
 
     def is_available(self) -> bool:
         if not self._endpoint_id:
@@ -353,7 +354,7 @@ class GlobusQuantumBackend(QuantumBackend):
         )
 
         if result.get("status") == "error":
-            print(f"[Sophia @ ALCF] PySCF error: {result.get('error')}")
+            print(f"[{self.location}] PySCF error: {result.get('error')}")
             return QuantumResult(
                 applied=False,
                 skip_reason=f"Remote error: {result.get('error')}",
@@ -377,9 +378,9 @@ class GlobusQuantumBackend(QuantumBackend):
 
         pyscf_loaded = result.get("pyscf_loaded", False)
         if pyscf_loaded:
-            print(f"[Sophia @ ALCF] PySCF CCSD(T) completed: correction={result['energy_correction_ev']:.3f} eV")
+            print(f"[{self.location}] PySCF CCSD(T) completed: correction={result['energy_correction_ev']:.3f} eV")
         else:
-            print(f"[Sophia @ ALCF] Empirical quantum corrections (PySCF unavailable): correction={result['energy_correction_ev']:.3f} eV")
+            print(f"[{self.location}] Empirical quantum corrections (PySCF unavailable): correction={result['energy_correction_ev']:.3f} eV")
 
         return QuantumResult(
             applied=True,

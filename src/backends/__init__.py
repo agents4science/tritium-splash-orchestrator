@@ -219,7 +219,8 @@ def get_backend() -> NeutronicsBackend:
             try:
                 from .globus_neutronics import GlobusNeutronicsBackend
                 _neutronics_backend_instance = GlobusNeutronicsBackend(
-                    endpoint_id=site_config.endpoint
+                    endpoint_id=site_config.endpoint,
+                    site_name=site,
                 )
                 if _neutronics_backend_instance.is_available():
                     print(f"[Backend] Neutronics: openmc @ {site}")
@@ -307,7 +308,8 @@ def get_chemistry_backend() -> ChemistryBackend:
             try:
                 from .globus_chemistry import GlobusChemistryBackend
                 _chemistry_backend_instance = GlobusChemistryBackend(
-                    endpoint_id=site_config.endpoint
+                    endpoint_id=site_config.endpoint,
+                    site_name=site,
                 )
                 if _chemistry_backend_instance.is_available():
                     print(f"[Backend] Chemistry: mace @ {site}")
@@ -395,7 +397,8 @@ def get_quantum_backend() -> QuantumBackend:
             try:
                 from .globus_quantum import GlobusQuantumBackend
                 _quantum_backend_instance = GlobusQuantumBackend(
-                    endpoint_id=site_config.endpoint
+                    endpoint_id=site_config.endpoint,
+                    site_name=site,
                 )
                 if _quantum_backend_instance.is_available():
                     print(f"[Backend] Quantum: pyscf @ {site}")
