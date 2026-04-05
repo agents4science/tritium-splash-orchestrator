@@ -142,7 +142,19 @@ class DirectorAgent(Agent):
             user=user,
             max_tokens=max_tokens,
         )
-        duration_ms = (time.time() - start_time) * 1000
+        duration_s = time.time() - start_time
+        duration_ms = duration_s * 1000
+
+        # Record LLM call in metrics
+        from ..metrics import record_computation
+        record_computation(
+            agent="llm",
+            operation=stage or "reasoning",
+            site=self._llm.name,
+            compute_time_s=duration_s,
+            bytes_sent=len(system) + len(user),
+            bytes_received=len(response),
+        )
 
         if self._log_llm:
             print(f"[LLM Call #{call_id}] RESPONSE ({len(response)} chars, {duration_ms:.0f}ms):")

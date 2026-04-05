@@ -72,6 +72,7 @@ def plot_timeline(metrics: dict, output_path: str | None = None):
         "quantum": "#9b59b6",    # Purple
         "neutronics": "#3498db", # Blue
         "data": "#e74c3c",       # Red
+        "llm": "#f39c12",        # Orange
     }
 
     # Create figure
