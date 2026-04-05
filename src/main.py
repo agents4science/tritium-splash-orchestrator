@@ -170,6 +170,12 @@ Examples:
         help="Probe HPC sites at startup to check availability (uses short timeout)",
     )
 
+    parser.add_argument(
+        "--plot",
+        action="store_true",
+        help="Generate timeline visualization after run completes",
+    )
+
     # Telemetry
     parser.add_argument(
         "--telemetry",
@@ -357,6 +363,7 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
     print(f"  --parallel: {args.parallel}")
     print(f"  --max-cycles: {args.max_cycles}")
     print(f"  --check-sites: {args.check_sites}")
+    print(f"  --plot: {args.plot}")
     print(f"  --quiet: {args.quiet}")
     print(f"  --log-llm: {args.log_llm}")
     print(f"  --campaign-dir: {args.campaign_dir}")
@@ -474,8 +481,15 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
         if metrics.get_all_agents():
             metrics.print_summary()
             # Save metrics alongside campaign state
-            metrics_path = Path(args.campaign_dir) / f"metrics-{result.get('campaign_id', 'unknown')[:8]}.json"
+            campaign_id = result.get('campaign_id', 'unknown')[:8]
+            metrics_path = Path(args.campaign_dir) / f"metrics-{campaign_id}.json"
             metrics.save(metrics_path)
+
+            # Generate timeline plot if requested
+            if args.plot:
+                from .metrics import generate_timeline_plot
+                plot_path = Path(args.campaign_dir) / f"timeline-{campaign_id}.png"
+                generate_timeline_plot(metrics_path, plot_path)
 
         return 0 if result.get("campaign_status") in ("converged", "completed") else 1
 

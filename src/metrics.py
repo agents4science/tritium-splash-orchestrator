@@ -339,3 +339,124 @@ class MetricsTimer:
         """Set the data transfer sizes."""
         self.bytes_sent = bytes_sent
         self.bytes_received = bytes_received
+
+
+def generate_timeline_plot(metrics_path: str | Path, output_path: str | Path) -> bool:
+    """Generate a timeline visualization from metrics JSON.
+
+    Args:
+        metrics_path: Path to metrics JSON file
+        output_path: Path to save PNG plot
+
+    Returns:
+        True if plot was generated successfully
+    """
+    try:
+        import matplotlib
+        matplotlib.use('Agg')  # Non-interactive backend
+        import matplotlib.pyplot as plt
+        import matplotlib.patches as mpatches
+    except ImportError:
+        print("[Plot] matplotlib not installed, skipping plot generation")
+        return False
+
+    # Load metrics
+    metrics_path = Path(metrics_path)
+    with open(metrics_path) as f:
+        metrics = json.load(f)
+
+    records = metrics.get("records", [])
+    if not records:
+        print("[Plot] No computation records found")
+        return False
+
+    # Parse timestamps
+    def parse_ts(ts: str):
+        ts = ts.replace("Z", "+00:00")
+        if "+" in ts:
+            ts = ts.rsplit("+", 1)[0]
+        return datetime.fromisoformat(ts)
+
+    events = []
+    for r in records:
+        start = parse_ts(r["timestamp"])
+        events.append({
+            "agent": r["agent"],
+            "operation": r["operation"],
+            "site": r["site"],
+            "start": start,
+            "duration": r["compute_time_s"],
+            "success": r["success"],
+        })
+
+    events.sort(key=lambda x: x["start"])
+    start_time = events[0]["start"]
+
+    for e in events:
+        e["rel_start"] = (e["start"] - start_time).total_seconds()
+
+    # Agent colors
+    agent_colors = {
+        "chemistry": "#2ecc71",
+        "quantum": "#9b59b6",
+        "neutronics": "#3498db",
+        "data": "#e74c3c",
+        "llm": "#f39c12",
+    }
+
+    # Create figure
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(14, 8), height_ratios=[3, 1])
+
+    agents = sorted(set(e["agent"] for e in events))
+    agent_y = {agent: i for i, agent in enumerate(agents)}
+
+    # Timeline bars
+    for e in events:
+        y = agent_y[e["agent"]]
+        color = agent_colors.get(e["agent"], "#95a5a6")
+        ax1.barh(y, e["duration"], left=e["rel_start"], height=0.6,
+                 color=color, alpha=1.0 if e["success"] else 0.4,
+                 edgecolor="black", linewidth=0.5)
+
+    ax1.set_yticks(range(len(agents)))
+    ax1.set_yticklabels([a.capitalize() for a in agents])
+    ax1.set_xlabel("Time (seconds from start)")
+    ax1.set_ylabel("Agent")
+    ax1.set_title("SPLASH Computation Timeline")
+    ax1.grid(axis="x", alpha=0.3)
+    ax1.set_xlim(left=0)
+
+    patches = [mpatches.Patch(color=agent_colors.get(a, "#95a5a6"), label=a.capitalize())
+               for a in agents]
+    ax1.legend(handles=patches, loc="upper right")
+
+    # Concurrency plot
+    max_time = max(e["rel_start"] + e["duration"] for e in events)
+    time_points = list(range(0, int(max_time) + 2))
+    cumulative = {agent: [0] * len(time_points) for agent in agents}
+
+    for e in events:
+        agent = e["agent"]
+        start_idx = int(e["rel_start"])
+        for i in range(start_idx, len(time_points)):
+            if i < e["rel_start"] + e["duration"]:
+                cumulative[agent][i] += 1
+
+    ax2.stackplot(time_points,
+                  [cumulative[a] for a in agents],
+                  labels=[a.capitalize() for a in agents],
+                  colors=[agent_colors.get(a, "#95a5a6") for a in agents],
+                  alpha=0.7)
+    ax2.set_xlabel("Time (seconds from start)")
+    ax2.set_ylabel("Concurrent jobs")
+    ax2.set_title("Concurrent Computations Over Time")
+    ax2.grid(axis="both", alpha=0.3)
+    ax2.set_xlim(left=0, right=max_time)
+    ax2.legend(loc="upper right")
+
+    plt.tight_layout()
+    plt.savefig(output_path, dpi=150, bbox_inches="tight")
+    plt.close()
+
+    print(f"[Plot] Saved timeline to: {output_path}")
+    return True
