@@ -433,10 +433,14 @@ def check_site_availability(timeout: float = 30.0, verbose: bool = True) -> dict
         from globus_compute_sdk.serialize import ComputeSerializer, CombinedCode
         from concurrent.futures import TimeoutError as FuturesTimeoutError
         import time
+        import warnings
     except ImportError:
         if verbose:
             print("[Sites] Globus Compute SDK not installed, skipping site checks")
         return results
+
+    # Suppress Globus SDK warnings about Python/Dill version mismatches
+    warnings.filterwarnings("ignore", module="globus_compute_sdk")
 
     # Create serializer matching what the backends use
     serializer = ComputeSerializer(strategy_code=CombinedCode())
