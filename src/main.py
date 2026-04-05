@@ -399,13 +399,13 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
         site_results = check_site_availability(timeout=30.0, verbose=False)
         any_available = False
         for site_name, result in site_results.items():
-            endpoint_short = result["endpoint"][:8] + "..." if result.get("endpoint") else "N/A"
+            endpoint_short = result["endpoint"][:8] if result.get("endpoint") else "N/A"
             if result["available"]:
-                print(f"  {site_name}: OK ({result['latency_ms']}ms) [{endpoint_short}]")
+                print(f"  {site_name} [{endpoint_short}]: OK ({result['latency_ms']}ms)")
                 any_available = True
             else:
                 error = result.get("error", "unknown")
-                print(f"  {site_name}: UNAVAILABLE ({error}) [{endpoint_short}]")
+                print(f"  {site_name} [{endpoint_short}]: UNAVAILABLE - {error}")
 
         if not any_available and site_results:
             print(f"\nERROR: No HPC sites available. Cannot proceed.")

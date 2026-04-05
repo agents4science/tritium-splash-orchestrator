@@ -478,7 +478,21 @@ def check_site_availability(timeout: float = 30.0, verbose: bool = True) -> dict
                 print(f"TIMEOUT")
 
         except Exception as e:
-            error_msg = str(e)[:50]
+            # Classify common errors for cleaner display
+            error_str = str(e).lower()
+            if "timeout" in error_str:
+                error_msg = "timeout"
+            elif "connection" in error_str and "refused" in error_str:
+                error_msg = "connection refused"
+            elif "unauthorized" in error_str or "401" in error_str:
+                error_msg = "auth failed"
+            elif "not found" in error_str or "404" in error_str:
+                error_msg = "endpoint not found"
+            elif "offline" in error_str:
+                error_msg = "endpoint offline"
+            else:
+                # Extract just the exception type for unknown errors
+                error_msg = type(e).__name__
             results[site_name] = {
                 "available": False,
                 "error": error_msg,
