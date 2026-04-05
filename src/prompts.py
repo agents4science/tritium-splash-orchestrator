@@ -393,6 +393,7 @@ def format_beck_cycle_prompt(
     objective_scores: dict,
     constraints: dict,
     history: list[dict],
+    parallel_results: list[dict] | None = None,
 ) -> str:
     """Format prompt for Beck workflow cycle decisions."""
     history_text = ""
@@ -407,20 +408,40 @@ def format_beck_cycle_prompt(
         threshold = f" (threshold: {obj['threshold']})" if obj.get("threshold") else ""
         objective_text += f"  - {obj['name']}: {value} ({obj['direction']}, weight={obj.get('weight', 1.0)}){threshold}\n"
 
+    # Format parallel evaluation results if available
+    parallel_text = ""
+    if parallel_results:
+        parallel_text = "\n\nParallel evaluations this cycle:\n"
+        for r in parallel_results:
+            params = r.get("parameters", {})
+            scores = r.get("scores", {})
+            weighted = r.get("weighted_score", 0)
+            best_marker = " <-- BEST" if r.get("is_best") else ""
+            # Format key parameters concisely
+            param_str = ", ".join(
+                f"{k}={v:.3f}" if isinstance(v, float) else f"{k}={v}"
+                for k, v in params.items()
+                if k in ["li6_enrichment", "temperature_k", "be_concentration"]
+            )
+            # Format key scores
+            tbr = scores.get("tbr", scores.get("TBR", "N/A"))
+            parallel_text += f"  Var {r['variation']}: {param_str} -> TBR={tbr}, score={weighted:.4f}{best_marker}\n"
+
     return f"""
 Current cycle: {cycle_number}
 
-Stage results this cycle:
+Stage results this cycle (best evaluation):
 {_format_dict(stage_results)}
 {objective_text}
 Weighted score: {sum(objective_scores.get(o['name'], 0) * o.get('weight', 1) for o in multi_objective.get('objectives', []) if o.get('direction') == 'maximize'):.4f}
-
-Constraints:
+{parallel_text}
+Current parameters (from best evaluation):
 {_format_dict(constraints)}
 
 Previous cycles:{history_text or " (first cycle)"}
 
-Should we continue to another cycle, declare convergence, or stop?
+Based on the parallel evaluation results, should we continue to another cycle, declare convergence, or stop?
+If continuing, suggest parameter refinements based on what worked best.
 """
 
 

@@ -685,6 +685,7 @@ class DirectorAgent(Agent):
         constraints: dict | None = None,
         campaign_dir: str = "campaigns",
         base_composition_path: str | None = None,
+        parallel: int = 1,
     ) -> dict:
         """Run Beck's cyclic tritium breeding optimization workflow.
 
@@ -701,6 +702,7 @@ class DirectorAgent(Agent):
             constraints: Campaign constraints (max_cycles, thresholds, etc.)
             campaign_dir: Directory for state persistence
             base_composition_path: Optional base workflow composition
+            parallel: Number of parallel parameter evaluations per cycle
 
         Returns:
             Campaign result with Pareto front and best configuration
@@ -728,6 +730,8 @@ class DirectorAgent(Agent):
         print(f"[Director] Starting Beck campaign: {campaign.id}")
         print(f"[Director] Multi-objective optimization with {len(multi_objective.get('objectives', []))} objectives")
         print(f"[Director] Max cycles: {constraints.get('max_cycles')}")
+        if parallel > 1:
+            print(f"[Director] Parallel evaluations per cycle: {parallel}")
         print(f"{'='*60}\n")
 
         # Load base composition if provided
@@ -738,30 +742,119 @@ class DirectorAgent(Agent):
 
         cycle = 0
         cycle_history = []
+        total_evaluations = 0
 
         while cycle < constraints["max_cycles"] and campaign.can_continue():
             cycle += 1
-            print(f"\n[Director] === Beck Cycle {cycle} ===")
 
-            # Execute all stages for this cycle
-            cycle_result = await self._execute_beck_cycle(
-                campaign=campaign,
-                cycle_number=cycle,
-                constraints=constraints,
-                base_composition=base_composition,
-            )
+            if parallel > 1:
+                # Parallel evaluation: generate variations and run concurrently
+                print(f"\n[Director] === Beck Cycle {cycle} ({parallel} parallel evaluations) ===")
 
-            # Extract objective scores
-            objective_scores = self._extract_beck_objective_scores(
-                cycle_result, multi_objective
-            )
+                # Generate parameter variations
+                variations = self._generate_parameter_variations(
+                    base_constraints=constraints,
+                    num_variations=parallel,
+                    cycle_number=cycle,
+                )
+
+                # Run all variations concurrently
+                async def run_variation(var_constraints: dict, var_idx: int) -> dict:
+                    if self._verbose and var_idx > 0:
+                        print(f"[Director] Variation {var_idx + 1}: "
+                              f"li6={var_constraints.get('li6_enrichment', 0.3):.2f}, "
+                              f"T={var_constraints.get('temperature_k', 850)}K")
+                    return await self._execute_beck_cycle(
+                        campaign=campaign,
+                        cycle_number=cycle,
+                        constraints=var_constraints,
+                        base_composition=base_composition,
+                    )
+
+                # Execute all variations in parallel
+                variation_results = await asyncio.gather(*[
+                    run_variation(var, idx) for idx, var in enumerate(variations)
+                ])
+                total_evaluations += len(variation_results)
+
+                # Extract scores for all variations
+                all_scores = []
+                for result in variation_results:
+                    scores = self._extract_beck_objective_scores(result, multi_objective)
+                    all_scores.append(scores)
+
+                    # Add each evaluation to campaign for Pareto tracking
+                    campaign.add_iteration(
+                        parameters=result.get("parameters", {}),
+                        composition_id=f"beck-cycle-{cycle}-var",
+                        execution_id=str(uuid.uuid4()),
+                        result=result,
+                        analysis={"decision": "evaluated"},
+                    )
+
+                # Find best result (highest weighted score)
+                best_idx = 0
+                best_weighted = float('-inf')
+                for idx, scores in enumerate(all_scores):
+                    weighted = sum(
+                        scores.get(obj["name"], 0) * obj.get("weight", 1.0)
+                        for obj in multi_objective.get("objectives", [])
+                    )
+                    if weighted > best_weighted:
+                        best_weighted = weighted
+                        best_idx = idx
+
+                cycle_result = variation_results[best_idx]
+                objective_scores = all_scores[best_idx]
+
+                # Use winning parameters as baseline for next cycle
+                winning_params = cycle_result.get("parameters", {})
+                for key in ["li6_enrichment", "temperature_k", "be_concentration", "blanket_thickness_cm"]:
+                    if key in winning_params:
+                        constraints[key] = winning_params[key]
+
+                # Build parallel results summary for LLM
+                parallel_summary = []
+                for idx, (result, scores) in enumerate(zip(variation_results, all_scores)):
+                    params = result.get("parameters", {})
+                    weighted = sum(
+                        scores.get(obj["name"], 0) * obj.get("weight", 1.0)
+                        for obj in multi_objective.get("objectives", [])
+                    )
+                    parallel_summary.append({
+                        "variation": idx + 1,
+                        "parameters": params,
+                        "scores": scores,
+                        "weighted_score": weighted,
+                        "is_best": idx == best_idx,
+                    })
+
+                print(f"[Director] Best of {parallel}: variation {best_idx + 1} "
+                      f"(weighted score: {best_weighted:.4f})")
+
+            else:
+                # Sequential evaluation (original behavior)
+                print(f"\n[Director] === Beck Cycle {cycle} ===")
+                parallel_summary = None  # No parallel results in sequential mode
+
+                cycle_result = await self._execute_beck_cycle(
+                    campaign=campaign,
+                    cycle_number=cycle,
+                    constraints=constraints,
+                    base_composition=base_composition,
+                )
+                total_evaluations += 1
+
+                objective_scores = self._extract_beck_objective_scores(
+                    cycle_result, multi_objective
+                )
 
             # Check hard constraints
             constraints_met, violations = campaign.check_constraints_met(cycle_result)
             if not constraints_met:
                 print(f"[Director] Hard constraints violated: {violations}")
 
-            # Decide on next cycle
+            # Decide on next cycle (using best result from parallel evaluations)
             cycle_decision = await self._plan_beck_next_cycle(
                 campaign=campaign,
                 cycle_number=cycle,
@@ -770,17 +863,19 @@ class DirectorAgent(Agent):
                 multi_objective=multi_objective,
                 constraints=constraints,
                 history=cycle_history,
+                parallel_results=parallel_summary,
             )
 
-            # Record cycle
+            # Record cycle (best result if parallel)
             cycle_history.append({
                 "cycle": cycle,
                 "parameters": cycle_result.get("parameters", {}),
                 "objective_scores": objective_scores,
                 "decision": cycle_decision.get("decision"),
+                "evaluations": parallel if parallel > 1 else 1,
             })
 
-            # Add to campaign iteration tracking
+            # Add best result to campaign iteration tracking
             campaign.add_iteration(
                 parameters=cycle_result.get("parameters", {}),
                 composition_id=f"beck-cycle-{cycle}",
@@ -810,6 +905,8 @@ class DirectorAgent(Agent):
         print(f"\n{'='*60}")
         print(f"[Director] Beck campaign complete: {campaign.status}")
         print(f"[Director] Cycles: {cycle}")
+        if parallel > 1:
+            print(f"[Director] Total evaluations: {total_evaluations}")
         print(f"[Director] Pareto front size: {len(campaign.pareto_front)}")
         if campaign.best_result:
             print(f"[Director] Best parameters: {campaign.best_parameters}")
@@ -822,6 +919,7 @@ class DirectorAgent(Agent):
             "summary": campaign.get_summary(),
             "pareto_front": campaign.pareto_front,
             "cycle_history": cycle_history,
+            "total_evaluations": total_evaluations,
             "state_path": str(final_path),
         }
 
@@ -999,6 +1097,73 @@ class DirectorAgent(Agent):
             "stage_results": stage_results,
             "outputs": self._aggregate_beck_outputs(stage_results),
         }
+
+    def _generate_parameter_variations(
+        self,
+        base_constraints: dict,
+        num_variations: int,
+        cycle_number: int,
+    ) -> list[dict]:
+        """Generate parameter variations for parallel evaluation.
+
+        Creates variations by perturbing key parameters around base values.
+        Uses Latin hypercube-like sampling for better coverage.
+
+        Args:
+            base_constraints: Base parameter values
+            num_variations: Number of variations to generate
+            cycle_number: Current cycle (affects variation range)
+
+        Returns:
+            List of constraint dicts, each a variation of base
+        """
+        import random
+
+        # Key parameters to vary and their ranges (relative to base)
+        param_ranges = {
+            "li6_enrichment": (0.1, 0.9),  # Absolute range
+            "temperature_k": (750, 950),
+            "be_concentration": (0.001, 0.015),
+            "blanket_thickness_cm": (30, 70),
+        }
+
+        variations = []
+
+        # First variation is always the base
+        variations.append(base_constraints.copy())
+
+        # Generate remaining variations
+        for i in range(1, num_variations):
+            var = base_constraints.copy()
+
+            # Vary each parameter
+            for param, (low, high) in param_ranges.items():
+                base_val = base_constraints.get(param)
+                if base_val is not None:
+                    # Sample within range, biased toward base value
+                    # As cycles progress, narrow the range (exploitation vs exploration)
+                    exploration_factor = max(0.3, 1.0 - cycle_number * 0.1)
+                    range_width = (high - low) * exploration_factor
+
+                    # Center around base value
+                    var_low = max(low, base_val - range_width / 2)
+                    var_high = min(high, base_val + range_width / 2)
+
+                    var[param] = random.uniform(var_low, var_high)
+
+                    # Round appropriately
+                    if param == "temperature_k":
+                        var[param] = round(var[param])
+                    elif param == "li6_enrichment":
+                        var[param] = round(var[param], 2)
+                    elif param == "be_concentration":
+                        var[param] = round(var[param], 4)
+                    elif param == "blanket_thickness_cm":
+                        var[param] = round(var[param], 1)
+
+            variations.append(var)
+
+        return variations
 
     async def _execute_beck_stage(
         self,
@@ -1295,6 +1460,7 @@ class DirectorAgent(Agent):
         multi_objective: dict,
         constraints: dict,
         history: list[dict],
+        parallel_results: list[dict] | None = None,
     ) -> dict:
         """Use LLM to decide whether to continue to next Beck cycle."""
         user_prompt = format_beck_cycle_prompt(
@@ -1304,6 +1470,7 @@ class DirectorAgent(Agent):
             objective_scores=objective_scores,
             constraints=constraints,
             history=history,
+            parallel_results=parallel_results,
         )
 
         response = await self._reason(
