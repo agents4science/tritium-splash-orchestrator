@@ -408,15 +408,9 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
                 print(f"  {site_name}: UNAVAILABLE ({error}) [{endpoint_short}]")
 
         if not any_available and site_results:
-            print(f"  WARNING: No HPC sites available, will fall back to surrogate backends")
-            # Update backend configs to use local/surrogate
-            for backend_name in ["neutronics", "chemistry", "quantum"]:
-                backend = getattr(config, backend_name)
-                if backend.site != "local":
-                    original_site = backend.site
-                    backend.site = "local"
-                    backend.type = "surrogate"
-                    print(f"  -> {backend_name}: {original_site} -> local (surrogate)")
+            print(f"\nERROR: No HPC sites available. Cannot proceed.")
+            print(f"Check your Globus Compute endpoints and network connectivity.")
+            return 1
     else:
         # Show configured sites without probing
         if config.sites:
