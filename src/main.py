@@ -342,7 +342,8 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
     # Print config file and parameters at startup
     config_path = _find_config_file()
     print("\n" + "=" * 60)
-    print("CONFIGURATION")
+    print("SPLASH: Self-driving Plasma Laboratory for Accelerated Scientific Hypotheses")
+    print("BECK:   Bridging Energy, Computation, and Knowledge")
     print("=" * 60)
     print(f"Config file: {config_path or '(none - using defaults)'}")
     print(f"Arguments:")
