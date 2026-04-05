@@ -184,64 +184,67 @@ class MaterialsProjectBackend(DataBackend):
         Searches the Materials Project database for lithium-containing
         materials matching the given constraints.
         """
+        from ..metrics import MetricsTimer
+
         if not self.is_available():
             return []
 
         constraints = constraints or {}
         matches = []
 
-        try:
-            mpr = self._get_client()
-            print(f"[Data @ Materials Project] Querying Li-containing materials...")
+        with MetricsTimer("data", "query_materials", self.location):
+            try:
+                mpr = self._get_client()
+                print(f"[Data @ Materials Project] Querying Li-containing materials...")
 
-            # Build MP query
-            # Always filter for lithium-containing materials
-            elements = constraints.get("elements", ["Li"])
-            if "Li" not in elements:
-                elements = ["Li"] + list(elements)
+                # Build MP query
+                # Always filter for lithium-containing materials
+                elements = constraints.get("elements", ["Li"])
+                if "Li" not in elements:
+                    elements = ["Li"] + list(elements)
 
-            # Query MP for lithium compounds
-            with mpr:
-                docs = mpr.materials.summary.search(
-                    elements=elements,
-                    num_elements=(2, 5),  # Binary to quinary compounds
-                    fields=[
-                        "material_id",
-                        "formula_pretty",
-                        "composition",
-                        "density",
-                        "energy_above_hull",
-                        "band_gap",
-                        "formation_energy_per_atom",
-                        "symmetry",
-                    ],
-                )
+                # Query MP for lithium compounds
+                with mpr:
+                    docs = mpr.materials.summary.search(
+                        elements=elements,
+                        num_elements=(2, 5),  # Binary to quinary compounds
+                        fields=[
+                            "material_id",
+                            "formula_pretty",
+                            "composition",
+                            "density",
+                            "energy_above_hull",
+                            "band_gap",
+                            "formation_energy_per_atom",
+                            "symmetry",
+                        ],
+                    )
 
-            # Convert and filter results
-            for doc in docs[:100]:  # Limit results
-                try:
-                    record = self._mp_doc_to_record(doc)
+                # Convert and filter results
+                for doc in docs[:100]:  # Limit results
+                    try:
+                        record = self._mp_doc_to_record(doc)
 
-                    # Apply additional constraints
-                    if "min_lithium_density" in constraints:
-                        if record.lithium_density < constraints["min_lithium_density"]:
-                            continue
+                        # Apply additional constraints
+                        if "min_lithium_density" in constraints:
+                            if record.lithium_density < constraints["min_lithium_density"]:
+                                continue
 
-                    if "max_melting_point_k" in constraints:
-                        if record.melting_point_k and record.melting_point_k > constraints["max_melting_point_k"]:
-                            continue
+                        if "max_melting_point_k" in constraints:
+                            if record.melting_point_k and record.melting_point_k > constraints["max_melting_point_k"]:
+                                continue
 
-                    if "phase" in constraints:
-                        if record.phase != constraints["phase"]:
-                            continue
+                        if "phase" in constraints:
+                            if record.phase != constraints["phase"]:
+                                continue
 
-                    matches.append(record)
-                except Exception:
-                    continue
+                        matches.append(record)
+                    except Exception:
+                        continue
 
-        except Exception as e:
-            print(f"[Data @ Materials Project] Query error: {e}")
-            return []
+            except Exception as e:
+                print(f"[Data @ Materials Project] Query error: {e}")
+                return []
 
         return matches
 
@@ -381,6 +384,8 @@ class MaterialsProjectBackend(DataBackend):
         Returns:
             MoltenSaltProperties with MP-derived values
         """
+        from ..metrics import MetricsTimer
+
         if not self.is_available():
             return None
 
@@ -388,94 +393,95 @@ class MaterialsProjectBackend(DataBackend):
         name_lower = salt_name.lower().replace("-", "").replace("_", "")
         is_flibe = name_lower in ["flibe", "lifbef2", "li2bef4"]
 
-        try:
-            mpr = self._get_client()
-            print(f"[Data @ Materials Project] Fetching {salt_name} component properties...")
+        with MetricsTimer("data", "get_molten_salt", self.location):
+            try:
+                mpr = self._get_client()
+                print(f"[Data @ Materials Project] Fetching {salt_name} component properties...")
 
-            with mpr:
-                # Get LiF properties
-                lif_docs = mpr.materials.summary.search(
-                    material_ids=["mp-1138"],  # Most stable LiF
-                    fields=["material_id", "density", "formation_energy_per_atom"],
-                )
-                lif_data = lif_docs[0] if lif_docs else None
+                with mpr:
+                    # Get LiF properties
+                    lif_docs = mpr.materials.summary.search(
+                        material_ids=["mp-1138"],  # Most stable LiF
+                        fields=["material_id", "density", "formation_energy_per_atom"],
+                    )
+                    lif_data = lif_docs[0] if lif_docs else None
 
-                # Get BeF2 properties
-                bef2_docs = mpr.materials.summary.search(
-                    material_ids=["mp-1778"],  # BeF2
-                    fields=["material_id", "density", "formation_energy_per_atom"],
-                )
-                bef2_data = bef2_docs[0] if bef2_docs else None
+                    # Get BeF2 properties
+                    bef2_docs = mpr.materials.summary.search(
+                        material_ids=["mp-1778"],  # BeF2
+                        fields=["material_id", "density", "formation_energy_per_atom"],
+                    )
+                    bef2_data = bef2_docs[0] if bef2_docs else None
 
-            if not lif_data or not bef2_data:
-                print("[Data @ Materials Project] Could not fetch LiF or BeF2 data")
+                if not lif_data or not bef2_data:
+                    print("[Data @ Materials Project] Could not fetch LiF or BeF2 data")
+                    return None
+
+                # Extract values
+                lif_density = lif_data.density if hasattr(lif_data, 'density') else 2.64
+                lif_e_form = lif_data.formation_energy_per_atom if hasattr(lif_data, 'formation_energy_per_atom') else -3.19
+                bef2_density = bef2_data.density if hasattr(bef2_data, 'density') else 1.99
+                bef2_e_form = bef2_data.formation_energy_per_atom if hasattr(bef2_data, 'formation_energy_per_atom') else -2.85
+
+                print(f"[Data @ Materials Project] LiF: density={lif_density:.2f} g/cm³, E_form={lif_e_form:.3f} eV/atom")
+                print(f"[Data @ Materials Project] BeF2: density={bef2_density:.2f} g/cm³, E_form={bef2_e_form:.3f} eV/atom")
+
+                if is_flibe:
+                    # FLiBe is 2LiF:BeF2 (67% LiF, 33% BeF2 by mole)
+                    # Compute mixture properties
+                    # Weighted average density (approximate for liquid)
+                    mixture_density = 0.67 * lif_density + 0.33 * bef2_density
+                    # Molten salt is less dense than solid - apply ~25% reduction
+                    mixture_density *= 0.75
+
+                    # Formation energy of mixture
+                    mixture_e_form = 0.67 * lif_e_form + 0.33 * bef2_e_form
+
+                    # Li density: LiF has 1 Li per formula unit, MW = 25.94
+                    # In 2LiF:BeF2, there are 2 Li atoms per formula unit
+                    # Li atomic mass = 6.94 g/mol
+                    li_mass_fraction = (2 * 6.94) / (2 * 25.94 + 47.01)  # FLiBe MW
+                    lithium_density = mixture_density * li_mass_fraction
+
+                    return MoltenSaltProperties(
+                        name="FLiBe",
+                        density_g_cm3=round(mixture_density, 3),
+                        lithium_density_g_cm3=round(lithium_density, 3),
+                        reference_temperature_k=800.0,
+                        density_temp_coefficient=0.00039,
+                        melting_point_k=732.0,
+                        boiling_point_k=1703.0,
+                        thermal_conductivity=1.0,
+                        viscosity_mpa_s=5.0,
+                        be_solubility_limit=0.01,
+                        lif_fraction=0.67,
+                        bef2_fraction=0.33,
+                        formation_energy_ev_atom=round(mixture_e_form, 3),
+                        data_source=f"Materials Project (LiF: mp-1138, BeF2: mp-1778)",
+                    )
+                else:
+                    # Pure LiF
+                    # Li density calculation
+                    li_mass_fraction = 6.94 / 25.94  # Li/LiF
+                    lithium_density = lif_density * 0.75 * li_mass_fraction  # Liquid density
+
+                    return MoltenSaltProperties(
+                        name="LiF",
+                        density_g_cm3=round(lif_density * 0.75, 3),  # Liquid
+                        lithium_density_g_cm3=round(lithium_density, 3),
+                        reference_temperature_k=800.0,
+                        density_temp_coefficient=0.00045,
+                        melting_point_k=1121.0,
+                        boiling_point_k=1949.0,
+                        thermal_conductivity=4.0,
+                        viscosity_mpa_s=1.5,
+                        be_solubility_limit=0.005,
+                        lif_fraction=1.0,
+                        bef2_fraction=0.0,
+                        formation_energy_ev_atom=round(lif_e_form, 3),
+                        data_source=f"Materials Project (mp-1138)",
+                    )
+
+            except Exception as e:
+                print(f"[Data @ Materials Project] Molten salt query error: {e}")
                 return None
-
-            # Extract values
-            lif_density = lif_data.density if hasattr(lif_data, 'density') else 2.64
-            lif_e_form = lif_data.formation_energy_per_atom if hasattr(lif_data, 'formation_energy_per_atom') else -3.19
-            bef2_density = bef2_data.density if hasattr(bef2_data, 'density') else 1.99
-            bef2_e_form = bef2_data.formation_energy_per_atom if hasattr(bef2_data, 'formation_energy_per_atom') else -2.85
-
-            print(f"[Data @ Materials Project] LiF: density={lif_density:.2f} g/cm³, E_form={lif_e_form:.3f} eV/atom")
-            print(f"[Data @ Materials Project] BeF2: density={bef2_density:.2f} g/cm³, E_form={bef2_e_form:.3f} eV/atom")
-
-            if is_flibe:
-                # FLiBe is 2LiF:BeF2 (67% LiF, 33% BeF2 by mole)
-                # Compute mixture properties
-                # Weighted average density (approximate for liquid)
-                mixture_density = 0.67 * lif_density + 0.33 * bef2_density
-                # Molten salt is less dense than solid - apply ~25% reduction
-                mixture_density *= 0.75
-
-                # Formation energy of mixture
-                mixture_e_form = 0.67 * lif_e_form + 0.33 * bef2_e_form
-
-                # Li density: LiF has 1 Li per formula unit, MW = 25.94
-                # In 2LiF:BeF2, there are 2 Li atoms per formula unit
-                # Li atomic mass = 6.94 g/mol
-                li_mass_fraction = (2 * 6.94) / (2 * 25.94 + 47.01)  # FLiBe MW
-                lithium_density = mixture_density * li_mass_fraction
-
-                return MoltenSaltProperties(
-                    name="FLiBe",
-                    density_g_cm3=round(mixture_density, 3),
-                    lithium_density_g_cm3=round(lithium_density, 3),
-                    reference_temperature_k=800.0,
-                    density_temp_coefficient=0.00039,
-                    melting_point_k=732.0,
-                    boiling_point_k=1703.0,
-                    thermal_conductivity=1.0,
-                    viscosity_mpa_s=5.0,
-                    be_solubility_limit=0.01,
-                    lif_fraction=0.67,
-                    bef2_fraction=0.33,
-                    formation_energy_ev_atom=round(mixture_e_form, 3),
-                    data_source=f"Materials Project (LiF: mp-1138, BeF2: mp-1778)",
-                )
-            else:
-                # Pure LiF
-                # Li density calculation
-                li_mass_fraction = 6.94 / 25.94  # Li/LiF
-                lithium_density = lif_density * 0.75 * li_mass_fraction  # Liquid density
-
-                return MoltenSaltProperties(
-                    name="LiF",
-                    density_g_cm3=round(lif_density * 0.75, 3),  # Liquid
-                    lithium_density_g_cm3=round(lithium_density, 3),
-                    reference_temperature_k=800.0,
-                    density_temp_coefficient=0.00045,
-                    melting_point_k=1121.0,
-                    boiling_point_k=1949.0,
-                    thermal_conductivity=4.0,
-                    viscosity_mpa_s=1.5,
-                    be_solubility_limit=0.005,
-                    lif_fraction=1.0,
-                    bef2_fraction=0.0,
-                    formation_energy_ev_atom=round(lif_e_form, 3),
-                    data_source=f"Materials Project (mp-1138)",
-                )
-
-        except Exception as e:
-            print(f"[Data @ Materials Project] Molten salt query error: {e}")
-            return None
