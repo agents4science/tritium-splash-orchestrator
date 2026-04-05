@@ -24,6 +24,7 @@ Usage:
 import argparse
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -232,8 +233,6 @@ async def main() -> int:
     """Main entry point."""
     args = parse_args()
 
-    import os
-
     # Set config file if specified
     if args.config:
         os.environ["SPLASH_CONFIG"] = args.config
@@ -338,6 +337,7 @@ async def handle_plan(args: argparse.Namespace) -> int:
 async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
     """Handle --beck mode: Beck's cyclic tritium optimization."""
     from .config import load_config, _find_config_file
+    from .llm_fallback import check_llm_status
 
     # Print config file and parameters at startup
     config_path = _find_config_file()
@@ -362,6 +362,38 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
     print(f"  chemistry: type={config.chemistry.type}, site={config.chemistry.site}")
     print(f"  quantum: type={config.quantum.type}, site={config.quantum.site}")
     print(f"  data: type={config.data.type}, site={config.data.site}")
+
+    # Check LLM/API key status (without slow connection tests)
+    llm_status = check_llm_status(test_connection=False)
+    print(f"\nAPI keys:")
+    for provider in ["openai", "anthropic", "argonne"]:
+        s = llm_status[provider]
+        if s["configured"]:
+            source = s.get("source", "unknown")
+            key_prefix = s.get("key_prefix", "***")
+            expires = f" (expires: {s['token_expires']})" if s.get("token_expires") else ""
+            print(f"  {provider}: {key_prefix} from {source}{expires}")
+        else:
+            print(f"  {provider}: not configured")
+
+    # Check Materials Project API key
+    mp_api_key = os.environ.get("MP_API_KEY")
+    if mp_api_key:
+        key_prefix = mp_api_key[:8] + "..." if len(mp_api_key) > 8 else "***"
+        print(f"  materials_project: {key_prefix} from MP_API_KEY env var")
+    else:
+        print(f"  materials_project: not configured")
+
+    # Determine which LLM will be used
+    forced_provider = args.provider or os.environ.get("SPLASH_LLM_PROVIDER")
+    if forced_provider:
+        selected_llm = forced_provider
+        selected_model = args.model or llm_status.get(forced_provider, {}).get("model", "default")
+    else:
+        # Auto-selection: first available in fallback order
+        selected_llm = llm_status["_summary"]["default"]
+        selected_model = llm_status.get(selected_llm, {}).get("model", "mock")
+    print(f"\nLLM: {selected_llm} ({selected_model})")
     print("=" * 60)
 
     print("\n[Main] Starting Beck's cyclic tritium breeding optimization")
