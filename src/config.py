@@ -430,12 +430,16 @@ def check_site_availability(timeout: float = 30.0, verbose: bool = True) -> dict
 
     try:
         from globus_compute_sdk import Executor
+        from globus_compute_sdk.serialize import ComputeSerializer, CombinedCode
         from concurrent.futures import TimeoutError as FuturesTimeoutError
         import time
     except ImportError:
         if verbose:
             print("[Sites] Globus Compute SDK not installed, skipping site checks")
         return results
+
+    # Create serializer matching what the backends use
+    serializer = ComputeSerializer(strategy_code=CombinedCode())
 
     if verbose:
         print(f"[Sites] Probing {len(config.sites)} site(s) with {timeout}s timeout...")
@@ -455,7 +459,20 @@ def check_site_availability(timeout: float = 30.0, verbose: bool = True) -> dict
 
         start_time = time.time()
         try:
-            with Executor(endpoint_id=site_config.endpoint) as executor:
+            # Build user_endpoint_config from site settings
+            user_endpoint_config = {}
+            if site_config.account:
+                user_endpoint_config["account"] = site_config.account
+            if site_config.queue:
+                user_endpoint_config["queue"] = site_config.queue
+            if site_config.config_key:
+                user_endpoint_config["config_key"] = site_config.config_key
+
+            with Executor(
+                endpoint_id=site_config.endpoint,
+                user_endpoint_config=user_endpoint_config if user_endpoint_config else None,
+                serializer=serializer,
+            ) as executor:
                 future = executor.submit(_ping_function)
                 result = future.result(timeout=timeout)
 
