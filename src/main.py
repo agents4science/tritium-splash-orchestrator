@@ -164,6 +164,12 @@ Examples:
         help="Number of parallel evaluations to run (default: 1)",
     )
 
+    parser.add_argument(
+        "--check-sites",
+        action="store_true",
+        help="Probe HPC sites at startup to check availability (uses short timeout)",
+    )
+
     # Telemetry
     parser.add_argument(
         "--telemetry",
@@ -350,6 +356,7 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
     print(f"  --beck: True")
     print(f"  --parallel: {args.parallel}")
     print(f"  --max-cycles: {args.max_cycles}")
+    print(f"  --check-sites: {args.check_sites}")
     print(f"  --quiet: {args.quiet}")
     print(f"  --log-llm: {args.log_llm}")
     print(f"  --campaign-dir: {args.campaign_dir}")
@@ -384,6 +391,39 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
         print(f"  materials_project: {key_prefix} from MP_API_KEY env var")
     else:
         print(f"  materials_project: not configured")
+
+    # Check HPC site availability if requested
+    if args.check_sites:
+        from .config import check_site_availability, get_fallback_site
+        print(f"\nHPC site availability:")
+        site_results = check_site_availability(timeout=30.0, verbose=False)
+        any_available = False
+        for site_name, result in site_results.items():
+            endpoint_short = result["endpoint"][:8] + "..." if result.get("endpoint") else "N/A"
+            if result["available"]:
+                print(f"  {site_name}: OK ({result['latency_ms']}ms) [{endpoint_short}]")
+                any_available = True
+            else:
+                error = result.get("error", "unknown")
+                print(f"  {site_name}: UNAVAILABLE ({error}) [{endpoint_short}]")
+
+        if not any_available and site_results:
+            print(f"  WARNING: No HPC sites available, will fall back to surrogate backends")
+            # Update backend configs to use local/surrogate
+            for backend_name in ["neutronics", "chemistry", "quantum"]:
+                backend = getattr(config, backend_name)
+                if backend.site != "local":
+                    original_site = backend.site
+                    backend.site = "local"
+                    backend.type = "surrogate"
+                    print(f"  -> {backend_name}: {original_site} -> local (surrogate)")
+    else:
+        # Show configured sites without probing
+        if config.sites:
+            print(f"\nHPC sites (use --check-sites to probe):")
+            for site_name, site_config in config.sites.items():
+                endpoint_short = site_config.endpoint[:8] + "..." if site_config.endpoint else "N/A"
+                print(f"  {site_name}: [{endpoint_short}]")
 
     # Determine which LLM will be used
     forced_provider = args.provider or os.environ.get("SPLASH_LLM_PROVIDER")

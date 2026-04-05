@@ -389,3 +389,151 @@ def get_agent_placement_dict() -> dict[str, str]:
         "chemistry": placement.chemistry,
         "quantum": placement.quantum,
     }
+
+
+# Site availability tracking
+_available_sites: dict[str, bool] | None = None
+
+
+def _ping_function() -> str:
+    """Simple function to test endpoint connectivity."""
+    return "pong"
+
+
+def check_site_availability(timeout: float = 30.0, verbose: bool = True) -> dict[str, dict]:
+    """Probe all configured sites to check availability.
+
+    Submits a simple ping function to each Globus Compute endpoint and
+    waits for a response. Sites that don't respond within the timeout
+    are marked as unavailable.
+
+    Args:
+        timeout: Maximum seconds to wait for each site (default: 30)
+        verbose: Print status messages during probing
+
+    Returns:
+        Dict mapping site name to status:
+        {
+            "polaris": {"available": True, "latency_ms": 1234, "endpoint": "..."},
+            "sophia": {"available": False, "error": "timeout", "endpoint": "..."},
+        }
+    """
+    global _available_sites
+
+    config = get_config()
+    results = {}
+
+    if not config.sites:
+        if verbose:
+            print("[Sites] No remote sites configured")
+        return results
+
+    try:
+        from globus_compute_sdk import Executor
+        from concurrent.futures import TimeoutError as FuturesTimeoutError
+        import time
+    except ImportError:
+        if verbose:
+            print("[Sites] Globus Compute SDK not installed, skipping site checks")
+        return results
+
+    if verbose:
+        print(f"[Sites] Probing {len(config.sites)} site(s) with {timeout}s timeout...")
+
+    for site_name, site_config in config.sites.items():
+        if not site_config.endpoint:
+            results[site_name] = {
+                "available": False,
+                "error": "no endpoint configured",
+                "endpoint": None,
+            }
+            continue
+
+        endpoint_short = site_config.endpoint[:8] + "..."
+        if verbose:
+            print(f"[Sites]   {site_name} ({endpoint_short})...", end=" ", flush=True)
+
+        start_time = time.time()
+        try:
+            with Executor(endpoint_id=site_config.endpoint) as executor:
+                future = executor.submit(_ping_function)
+                result = future.result(timeout=timeout)
+
+                latency_ms = (time.time() - start_time) * 1000
+                results[site_name] = {
+                    "available": result == "pong",
+                    "latency_ms": round(latency_ms),
+                    "endpoint": site_config.endpoint,
+                }
+                if verbose:
+                    print(f"OK ({latency_ms:.0f}ms)")
+
+        except FuturesTimeoutError:
+            results[site_name] = {
+                "available": False,
+                "error": f"timeout ({timeout}s)",
+                "endpoint": site_config.endpoint,
+            }
+            if verbose:
+                print(f"TIMEOUT")
+
+        except Exception as e:
+            error_msg = str(e)[:50]
+            results[site_name] = {
+                "available": False,
+                "error": error_msg,
+                "endpoint": site_config.endpoint,
+            }
+            if verbose:
+                print(f"ERROR: {error_msg}")
+
+    # Cache results
+    _available_sites = {name: r["available"] for name, r in results.items()}
+
+    return results
+
+
+def get_available_sites() -> dict[str, bool] | None:
+    """Get cached site availability results.
+
+    Returns None if check_site_availability() hasn't been called yet.
+    """
+    return _available_sites
+
+
+def is_site_available(site_name: str) -> bool:
+    """Check if a specific site is available.
+
+    Returns True if:
+    - Site availability hasn't been checked yet (optimistic)
+    - Site was checked and is available
+
+    Returns False only if site was checked and found unavailable.
+    """
+    if _available_sites is None:
+        return True  # Optimistic if not checked
+    return _available_sites.get(site_name, True)
+
+
+def get_fallback_site(preferred_site: str) -> str:
+    """Get the best available site, falling back if preferred is unavailable.
+
+    Args:
+        preferred_site: The site to use if available
+
+    Returns:
+        preferred_site if available, otherwise first available site,
+        otherwise "local" as final fallback.
+    """
+    if _available_sites is None:
+        return preferred_site  # Not checked, use preferred
+
+    if _available_sites.get(preferred_site, False):
+        return preferred_site
+
+    # Find first available site
+    for site_name, available in _available_sites.items():
+        if available:
+            return site_name
+
+    return "local"  # Final fallback
