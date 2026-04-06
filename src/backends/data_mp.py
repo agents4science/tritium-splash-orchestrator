@@ -192,7 +192,7 @@ class MaterialsProjectBackend(DataBackend):
         constraints = constraints or {}
         matches = []
 
-        with MetricsTimer("data", "query_materials", self.location):
+        with MetricsTimer("data", "query_materials", self.location) as timer:
             try:
                 mpr = self._get_client()
                 print(f"[Data @ Materials Project] Querying Li-containing materials...")
@@ -203,22 +203,25 @@ class MaterialsProjectBackend(DataBackend):
                 if "Li" not in elements:
                     elements = ["Li"] + list(elements)
 
+                # Estimate request size
+                fields_list = ["material_id", "formula_pretty", "composition", "density",
+                               "energy_above_hull", "band_gap", "formation_energy_per_atom", "symmetry"]
+                request_est = len(str(elements)) + len(str(fields_list)) + 50  # Query overhead
+
                 # Query MP for lithium compounds
                 with mpr:
                     docs = mpr.materials.summary.search(
                         elements=elements,
                         num_elements=(2, 5),  # Binary to quinary compounds
-                        fields=[
-                            "material_id",
-                            "formula_pretty",
-                            "composition",
-                            "density",
-                            "energy_above_hull",
-                            "band_gap",
-                            "formation_energy_per_atom",
-                            "symmetry",
-                        ],
+                        fields=fields_list,
                     )
+
+                # Estimate response size based on docs returned
+                response_est = 0
+                for doc in docs[:100]:
+                    response_est += len(str(doc.__dict__)) if hasattr(doc, '__dict__') else 300
+
+                timer.set_data_sizes(bytes_sent=request_est, bytes_received=response_est)
 
                 # Convert and filter results
                 for doc in docs[:100]:  # Limit results
@@ -257,54 +260,51 @@ class MaterialsProjectBackend(DataBackend):
         Returns:
             MaterialRecord or None if not found
         """
+        from ..metrics import MetricsTimer
+
         if not self.is_available():
             return None
 
-        try:
-            mpr = self._get_client()
+        with MetricsTimer("data", "get_material", self.location) as timer:
+            try:
+                mpr = self._get_client()
 
-            # Check if it's a formula and map to MP ID
-            if not material_id.startswith("mp-"):
-                material_id = BREEDER_MATERIAL_IDS.get(material_id, material_id)
+                # Check if it's a formula and map to MP ID
+                if not material_id.startswith("mp-"):
+                    material_id = BREEDER_MATERIAL_IDS.get(material_id, material_id)
 
-            with mpr:
-                # Try direct MP ID lookup
-                if material_id.startswith("mp-"):
-                    docs = mpr.materials.summary.search(
-                        material_ids=[material_id],
-                        fields=[
-                            "material_id",
-                            "formula_pretty",
-                            "composition",
-                            "density",
-                            "energy_above_hull",
-                            "band_gap",
-                            "formation_energy_per_atom",
-                            "symmetry",
-                        ],
-                    )
-                    if docs:
-                        return self._mp_doc_to_record(docs[0], material_id)
-                else:
-                    # Search by formula
-                    docs = mpr.materials.summary.search(
-                        formula=material_id,
-                        fields=[
-                            "material_id",
-                            "formula_pretty",
-                            "composition",
-                            "density",
-                            "energy_above_hull",
-                            "band_gap",
-                            "formation_energy_per_atom",
-                            "symmetry",
-                        ],
-                    )
-                    if docs:
-                        return self._mp_doc_to_record(docs[0])
+                fields_list = [
+                    "material_id", "formula_pretty", "composition", "density",
+                    "energy_above_hull", "band_gap", "formation_energy_per_atom", "symmetry",
+                ]
+                request_est = len(material_id) + len(str(fields_list)) + 30
 
-        except Exception as e:
-            print(f"[Data @ Materials Project] Lookup error: {e}")
+                with mpr:
+                    # Try direct MP ID lookup
+                    if material_id.startswith("mp-"):
+                        docs = mpr.materials.summary.search(
+                            material_ids=[material_id],
+                            fields=fields_list,
+                        )
+                        if docs:
+                            response_est = len(str(docs[0].__dict__)) if hasattr(docs[0], '__dict__') else 300
+                            timer.set_data_sizes(bytes_sent=request_est, bytes_received=response_est)
+                            return self._mp_doc_to_record(docs[0], material_id)
+                    else:
+                        # Search by formula
+                        docs = mpr.materials.summary.search(
+                            formula=material_id,
+                            fields=fields_list,
+                        )
+                        if docs:
+                            response_est = len(str(docs[0].__dict__)) if hasattr(docs[0], '__dict__') else 300
+                            timer.set_data_sizes(bytes_sent=request_est, bytes_received=response_est)
+                            return self._mp_doc_to_record(docs[0])
+
+                timer.set_data_sizes(bytes_sent=request_est, bytes_received=0)
+
+            except Exception as e:
+                print(f"[Data @ Materials Project] Lookup error: {e}")
 
         return None
 
@@ -317,45 +317,54 @@ class MaterialsProjectBackend(DataBackend):
         Args:
             system: Element system (e.g., "Li-O-Si" or "Li-F-Be")
         """
+        from ..metrics import MetricsTimer
+
         if not self.is_available():
             return None
 
-        try:
-            mpr = self._get_client()
+        with MetricsTimer("data", "get_phase_diagram", self.location) as timer:
+            try:
+                mpr = self._get_client()
 
-            # Parse system into elements
-            elements = [e.strip() for e in system.replace("-", " ").split()]
+                # Parse system into elements
+                elements = [e.strip() for e in system.replace("-", " ").split()]
+                request_est = len(system) + 50
 
-            with mpr:
-                # Get phase diagram entries
-                entries = mpr.get_entries_in_chemsys(elements)
+                with mpr:
+                    # Get phase diagram entries
+                    entries = mpr.get_entries_in_chemsys(elements)
 
-                if not entries:
-                    return None
+                    if not entries:
+                        timer.set_data_sizes(bytes_sent=request_est, bytes_received=0)
+                        return None
 
-                # Build phase diagram
-                from pymatgen.analysis.phase_diagram import PhaseDiagram
+                    # Estimate response size from entries
+                    response_est = sum(len(str(e)) for e in entries[:50]) if entries else 0
+                    timer.set_data_sizes(bytes_sent=request_est, bytes_received=response_est)
 
-                pd = PhaseDiagram(entries)
+                    # Build phase diagram
+                    from pymatgen.analysis.phase_diagram import PhaseDiagram
 
-                # Extract stable phases
-                stable_phases = [entry.composition.reduced_formula for entry in pd.stable_entries]
+                    pd = PhaseDiagram(entries)
 
-                # Find special points (simplified)
-                eutectic_points = []
+                    # Extract stable phases
+                    stable_phases = [entry.composition.reduced_formula for entry in pd.stable_entries]
 
-                return PhaseDiagramData(
-                    system=system,
-                    components=elements,
-                    phases=stable_phases,
-                    eutectic_points=eutectic_points,
-                    liquidus_available=False,  # Would need additional data
-                    data_source="Materials Project (computed)",
-                )
+                    # Find special points (simplified)
+                    eutectic_points = []
 
-        except Exception as e:
-            print(f"[Data @ Materials Project] Phase diagram error: {e}")
-            return None
+                    return PhaseDiagramData(
+                        system=system,
+                        components=elements,
+                        phases=stable_phases,
+                        eutectic_points=eutectic_points,
+                        liquidus_available=False,  # Would need additional data
+                        data_source="Materials Project (computed)",
+                    )
+
+            except Exception as e:
+                print(f"[Data @ Materials Project] Phase diagram error: {e}")
+                return None
 
     def search_experiments(
         self,
@@ -393,10 +402,13 @@ class MaterialsProjectBackend(DataBackend):
         name_lower = salt_name.lower().replace("-", "").replace("_", "")
         is_flibe = name_lower in ["flibe", "lifbef2", "li2bef4"]
 
-        with MetricsTimer("data", "get_molten_salt", self.location):
+        with MetricsTimer("data", "get_molten_salt", self.location) as timer:
             try:
                 mpr = self._get_client()
                 print(f"[Data @ Materials Project] Fetching {salt_name} component properties...")
+
+                # Estimate request size (material IDs + fields)
+                request_est = len('["mp-1138","mp-1778"]') + len('["material_id","density","formation_energy_per_atom"]') * 2
 
                 with mpr:
                     # Get LiF properties
@@ -412,6 +424,14 @@ class MaterialsProjectBackend(DataBackend):
                         fields=["material_id", "density", "formation_energy_per_atom"],
                     )
                     bef2_data = bef2_docs[0] if bef2_docs else None
+
+                # Estimate response size
+                response_est = 0
+                if lif_data:
+                    response_est += len(str(lif_data.__dict__)) if hasattr(lif_data, '__dict__') else 200
+                if bef2_data:
+                    response_est += len(str(bef2_data.__dict__)) if hasattr(bef2_data, '__dict__') else 200
+                timer.set_data_sizes(bytes_sent=request_est, bytes_received=response_est)
 
                 if not lif_data or not bef2_data:
                     print("[Data @ Materials Project] Could not fetch LiF or BeF2 data")
