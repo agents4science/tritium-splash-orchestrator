@@ -436,6 +436,21 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
         selected_llm = llm_status["_summary"]["default"]
         selected_model = llm_status.get(selected_llm, {}).get("model", "mock")
     print(f"\nLLM: {selected_llm} ({selected_model})")
+
+    # Check if Argonne token is expired
+    if selected_llm == "argonne":
+        argonne_info = llm_status.get("argonne", {})
+        if argonne_info.get("token_expires") == "EXPIRED":
+            print("\nERROR: Argonne LLM token has expired.")
+            print("Renew with: python inference_auth_token.py authenticate")
+            print("=" * 60)
+            return 1
+        elif not argonne_info.get("configured"):
+            print("\nERROR: Argonne LLM not configured.")
+            print("Set up with: python inference_auth_token.py authenticate")
+            print("=" * 60)
+            return 1
+
     print("=" * 60)
 
     print("\n[Main] Starting Beck's cyclic tritium breeding optimization")
