@@ -369,6 +369,7 @@ async def run_beck_workflow(
     campaign_dir: str = "campaigns",
     verbose: bool = True,
     log_llm: bool = True,
+    parallel: int = 1,
 ) -> dict:
     """Run Beck's cyclic tritium breeding optimization workflow.
 
@@ -386,6 +387,7 @@ async def run_beck_workflow(
         campaign_dir: Directory for state persistence
         verbose: Enable verbose output
         log_llm: Log full LLM prompts and responses
+        parallel: Number of parallel evaluations per cycle (default: 1)
 
     Returns:
         Campaign result with Pareto front and best configuration
@@ -468,6 +470,7 @@ async def run_beck_workflow(
                 multi_objective=multi_objective,
                 constraints=constraints,
                 campaign_dir=campaign_dir,
+                parallel=parallel,
             )
 
             return result

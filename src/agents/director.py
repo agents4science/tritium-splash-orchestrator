@@ -756,6 +756,12 @@ class DirectorAgent(Agent):
         cycle_history = []
         total_evaluations = 0
 
+        # Ensure default parameter values are set in constraints for variation generation
+        constraints.setdefault("li6_enrichment", 0.3)
+        constraints.setdefault("temperature_k", 850)
+        constraints.setdefault("be_concentration", 0.005)
+        constraints.setdefault("blanket_thickness_cm", 50)
+
         while cycle < constraints["max_cycles"] and campaign.can_continue():
             cycle += 1
 

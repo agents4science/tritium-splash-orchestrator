@@ -1,6 +1,6 @@
 # SPLASH Configuration
 # Backend type: surrogate (fast) or real (actual physics codes)
-# Site: local or remote HPC (sophia, polaris)
+# Site: local or remote HPC (polaris, polaris)
 
 # Workflow behavior
 workflow:
@@ -13,15 +13,15 @@ workflow:
 backends:
   neutronics:
     type: real
-    site: sophia
+    site: polaris
 
   chemistry:
     type: real
-    site: sophia
+    site: polaris
 
   quantum:
     type: real
-    site: sophia
+    site: polaris
 
   data:
     type: real        # Use Materials Project API
@@ -39,12 +39,12 @@ sites:
     endpoint: "9a947ba5-f537-4681-acf3-cc66485aadec"
     account: "APSDataAnalysis"
     queue: "debug"
-    config_key: "module load conda; conda activate gc_test"
+    config_key: "module use /soft/modulefiles; module load conda; conda activate gc_test"
 
 # Exchange for distributed agents
 exchange:
   type: redis
-  host: sophia-login-01.pub.alcf.anl.gov
+  host: polaris-login-01.pub.alcf.anl.gov
   port: 6379
 
 # Agent placement
@@ -52,6 +52,6 @@ agents:
   director: local
   orchestrator: local
   data: local
-  neutronics: sophia
-  chemistry: sophia
-  quantum: sophia
+  neutronics: polaris
+  chemistry: polaris
+  quantum: polaris
