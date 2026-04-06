@@ -927,6 +927,7 @@ class DirectorAgent(Agent):
 
         return {
             "status": "success",
+            "campaign_id": campaign.id,
             "campaign_status": campaign.status,
             "summary": campaign.get_summary(),
             "pareto_front": campaign.pareto_front,
