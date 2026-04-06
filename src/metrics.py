@@ -203,8 +203,10 @@ class MetricsCollector:
             print(f"\n  {agent}:")
             print(f"    Computations: {metrics['computation_count']}")
             print(f"    Compute time: {metrics['total_compute_time_s']:.1f}s")
-            print(f"    Data sent: {_format_bytes(metrics['total_bytes_sent'])}")
-            print(f"    Data received: {_format_bytes(metrics['total_bytes_received'])}")
+            # Only show data transfer if non-zero
+            if metrics['total_bytes_sent'] > 0 or metrics['total_bytes_received'] > 0:
+                print(f"    Data sent: {_format_bytes(metrics['total_bytes_sent'])}")
+                print(f"    Data received: {_format_bytes(metrics['total_bytes_received'])}")
             if metrics['by_site']:
                 sites = ", ".join(f"{s}={c}" for s, c in metrics['by_site'].items())
                 print(f"    Sites: {sites}")
