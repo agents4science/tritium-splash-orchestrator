@@ -1,0 +1,33 @@
+# Perlmutter @ NERSC config - real physics on HPC
+# Usage: python -m src.main -c configs/perlmutter.yaml --beck
+#
+# Requires:
+#   - Globus Compute SDK: pip install globus-compute-sdk
+#   - Globus auth: globus-compute-endpoint login
+#   - splash conda env on Perlmutter with MACE and PySCF installed
+#   - OpenAI or Anthropic API key (no Argonne LLM access at NERSC)
+
+workflow:
+  always_run_quantum: true
+  dft_accuracy_threshold: 0.95
+
+backends:
+  neutronics:
+    type: real
+    site: perlmutter
+  chemistry:
+    type: real
+    site: perlmutter
+  quantum:
+    type: real
+    site: perlmutter
+  data:
+    type: real      # Materials Project API
+    site: local
+
+sites:
+  perlmutter:
+    endpoint: "9cd5e058-4ded-4f68-bb34-7e9df7efccee"
+    account: "m2845"
+    queue: "gpu"
+    config_key: "module load conda; conda activate splash"

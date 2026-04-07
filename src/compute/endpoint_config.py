@@ -119,6 +119,87 @@ engine:
 heartbeat_period: 30
 """
 
+# Perlmutter configuration for Globus Compute endpoint
+# Copy this to ~/.globus_compute/splash-perlmutter/config.yaml on Perlmutter
+# NERSC Perlmutter: 3072 GPU nodes, 4x A100 GPUs per node
+PERLMUTTER_CONFIG = """
+# Globus Compute endpoint configuration for Perlmutter @ NERSC
+display_name: Splash-Perlmutter
+
+engine:
+  type: GlobusComputeEngine
+
+  provider:
+    type: SlurmProvider
+
+    # Perlmutter GPU partition
+    partition: gpu
+    account: ${NERSC_ACCOUNT}  # Your NERSC project allocation
+
+    # Worker settings
+    nodes_per_block: 1
+    init_blocks: 0
+    min_blocks: 0
+    max_blocks: 4
+
+    # Walltime per block
+    walltime: "01:00:00"
+
+    # Perlmutter GPU constraint and resource settings
+    scheduler_options: |
+      #SBATCH -C gpu
+      #SBATCH --gpus-per-node=4
+      #SBATCH --ntasks-per-node=4
+
+    # Worker initialization
+    worker_init: |
+      module load conda
+      conda activate /path/to/splash-env
+      export OPENMC_CROSS_SECTIONS=/path/to/endfb-viii.0-hdf5/cross_sections.xml
+
+    # Srun launcher for Perlmutter
+    launcher:
+      type: SrunLauncher
+
+  strategy:
+    type: SimpleStrategy
+    max_idletime: 300
+
+heartbeat_period: 30
+heartbeat_threshold: 120
+log_dir: ~/.globus_compute/splash-perlmutter/logs
+"""
+
+# Perlmutter CPU-only configuration (regular partition)
+PERLMUTTER_CPU_CONFIG = """
+# Globus Compute endpoint configuration for Perlmutter @ NERSC (CPU)
+display_name: Splash-Perlmutter-CPU
+
+engine:
+  type: GlobusComputeEngine
+
+  provider:
+    type: SlurmProvider
+    partition: regular
+    account: ${NERSC_ACCOUNT}
+    nodes_per_block: 1
+    init_blocks: 0
+    min_blocks: 0
+    max_blocks: 4
+    walltime: "01:00:00"
+
+    worker_init: |
+      module load conda
+      conda activate /path/to/splash-env
+      export OPENMC_CROSS_SECTIONS=/path/to/endfb-viii.0-hdf5/cross_sections.xml
+
+    launcher:
+      type: SrunLauncher
+
+heartbeat_period: 30
+log_dir: ~/.globus_compute/splash-perlmutter-cpu/logs
+"""
+
 # Local configuration for testing without Polaris
 LOCAL_CONFIG = """
 # Local Globus Compute config for testing

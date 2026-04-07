@@ -61,7 +61,7 @@ except ImportError:
 
 
 BackendType = Literal["surrogate", "real", "openmc", "mace", "pyscf", "mp"]
-SiteName = Literal["local", "sophia", "polaris"]
+SiteName = Literal["local", "sophia", "polaris", "perlmutter"]
 
 
 @dataclass

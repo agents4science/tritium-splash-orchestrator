@@ -78,7 +78,8 @@ class GlobusNeutronicsBackend(NeutronicsBackend):
 
     @property
     def location(self) -> str:
-        return f"{self._site_name.capitalize()} @ ALCF"
+        site_labels = {"sophia": "Sophia @ ALCF", "polaris": "Polaris @ ALCF", "perlmutter": "Perlmutter @ NERSC"}
+        return site_labels.get(self._site_name.lower(), f"{self._site_name.capitalize()} @ HPC")
 
     def is_available(self) -> bool:
         """Check if Globus Compute is available."""
