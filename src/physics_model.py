@@ -108,14 +108,22 @@ class PhysicsConstants:
     Default values are chosen to give realistic behavior.
     """
     # Optimal parameter values (hidden from optimizer)
-    optimal_li6_enrichment: float = 0.35      # 35% Li-6
+    optimal_li6_enrichment: float = 0.35      # 35% Li-6 (default preset)
     optimal_temperature_k: float = 875.0       # Kelvin
     optimal_be_concentration: float = 0.008    # 0.8%
     optimal_thickness_cm: float = 45.0         # cm
 
+    # AL preset: Al Geist's insights suggest 50% Li-6 may be optimal
+    # due to interesting Li-7 cross sections with 14 MeV neutrons
+    al_optimal_li6_enrichment: float = 0.50    # 50% Li-6 for AL preset
+    al_optimal_li_at_fraction: float = 0.28    # Classic FLiBe Li fraction
+    al_optimal_be_at_fraction: float = 0.15    # Classic FLiBe Be fraction
+
     # Physical limits
     max_li6_enrichment: float = 0.95           # Can't exceed ~95%
     min_li6_enrichment: float = 0.075          # Natural abundance
+    al_max_li6_enrichment: float = 1.0         # AL preset allows 100% Li-6
+    al_min_li6_enrichment: float = 0.07        # AL preset allows natural (7%)
     be_solubility_limit: float = 0.01          # ~1% solubility in FLiBe
 
     # TBR model parameters
@@ -337,6 +345,9 @@ class BeckPhysicsModel:
         temperature_k: float,
         blanket_thickness_cm: float = 50.0,
         neutron_multiplier: str | None = None,
+        li_at_fraction: float | None = None,
+        be_at_fraction: float | None = None,
+        preset: str = "default",
     ) -> ScreeningResult:
         """Stage 1: Neutronics screening calculation.
 
@@ -349,26 +360,60 @@ class BeckPhysicsModel:
         - TBR increases with thickness (saturates due to neutron attenuation)
         - Trade-off: better TBR often means worse heat transport
 
+        AL preset physics (Al Geist's insights):
+        - Li-7 has interesting cross sections with 14 MeV neutrons
+        - Li-7 + n (14 MeV) → T + He-4 + n' contributes to TBR at high energies
+        - This means 50% Li-6 may outperform 100% Li-6 due to Li-7 contributions
+        - Variable Li/Be fractions affect TBR through Li density in blanket
+
         Args:
-            li6_enrichment: Li-6 fraction (0.075 natural, up to 0.95)
+            li6_enrichment: Li-6 fraction (0.075 natural, up to 0.95 or 1.0 for AL)
             temperature_k: Operating temperature in Kelvin
             blanket_thickness_cm: Blanket thickness in cm
             neutron_multiplier: Optional multiplier material ("Be", "Pb", None)
+            li_at_fraction: Optional Li atomic fraction (for AL preset, 0.25-0.35)
+            be_at_fraction: Optional Be atomic fraction (for AL preset, 0.10-0.30)
+            preset: "default" or "AL"
 
         Returns:
             ScreeningResult with TBR and related metrics
         """
         c = self.constants
 
-        # Validate inputs
-        li6_enrichment = self._clamp(li6_enrichment, c.min_li6_enrichment, c.max_li6_enrichment)
+        # Validate inputs based on preset
+        if preset == "AL":
+            li6_enrichment = self._clamp(li6_enrichment, c.al_min_li6_enrichment, c.al_max_li6_enrichment)
+            li_at_fraction = li_at_fraction if li_at_fraction is not None else 0.28
+            be_at_fraction = be_at_fraction if be_at_fraction is not None else 0.15
+            li_at_fraction = self._clamp(li_at_fraction, 0.20, 0.40)
+            be_at_fraction = self._clamp(be_at_fraction, 0.05, 0.35)
+        else:
+            li6_enrichment = self._clamp(li6_enrichment, c.min_li6_enrichment, c.max_li6_enrichment)
         temperature_k = self._clamp(temperature_k, 600, 1200)
         blanket_thickness_cm = self._clamp(blanket_thickness_cm, 10, 100)
 
         # === Li-6 enrichment factor ===
-        # Peaks near optimal, with diminishing returns at high enrichment
-        li6_distance = (li6_enrichment - c.optimal_li6_enrichment) / 0.25
-        li6_factor = math.exp(-li6_distance**2)  # Gaussian centered at optimal
+        if preset == "AL":
+            # AL preset: Model Al Geist's insight about Li-7 with 14 MeV neutrons
+            # Li-7 + n (14 MeV) → T + He-4 + n' has significant cross section
+            # This creates a "sweet spot" around 50% Li-6 enrichment
+            optimal_li6 = c.al_optimal_li6_enrichment  # 0.50
+            li6_distance = (li6_enrichment - optimal_li6) / 0.30  # Wider Gaussian
+
+            # Li-6 contribution (direct breeding)
+            li6_factor_direct = li6_enrichment / optimal_li6
+
+            # Li-7 contribution (14 MeV threshold reaction)
+            # Li-7 is (1 - li6_enrichment), contributes more at high energy
+            li7_fraction = 1.0 - li6_enrichment
+            li7_factor = 0.15 * li7_fraction  # Li-7 contributes ~15% of Li-6 efficiency
+
+            # Combined factor peaks around 50% Li-6
+            li6_factor = math.exp(-li6_distance**2) * (1.0 + li7_factor)
+        else:
+            # Default: simple Gaussian centered at 35% Li-6
+            li6_distance = (li6_enrichment - c.optimal_li6_enrichment) / 0.25
+            li6_factor = math.exp(-li6_distance**2)  # Gaussian centered at optimal
 
         # === Temperature/density factor ===
         # Higher temp = lower density = lower TBR
@@ -377,8 +422,17 @@ class BeckPhysicsModel:
         density_factor = self._clamp(density_factor, 0.7, 1.1)
 
         # Lithium density (g/cm³) - FLiBe reference
-        base_li_density = 0.45  # g/cm³ at reference temp
-        li_density = base_li_density * density_factor
+        if preset == "AL" and li_at_fraction is not None:
+            # AL preset: Li density scales with Li atomic fraction
+            # Classic FLiBe (28% Li) has ~0.45 g/cm³ Li
+            base_li_density = 0.45 * (li_at_fraction / 0.28)
+
+            # Higher Be content slightly increases density (Be is denser than Li)
+            be_density_factor = 1.0 + 0.05 * (be_at_fraction - 0.15) / 0.15
+            li_density = base_li_density * density_factor * be_density_factor
+        else:
+            base_li_density = 0.45  # g/cm³ at reference temp
+            li_density = base_li_density * density_factor
 
         # === Thickness factor ===
         # Exponential saturation - most breeding happens in first ~30 cm
@@ -765,6 +819,9 @@ class BeckPhysicsModel:
         dft_accuracy_threshold: float = 0.95,
         t2_yield_threshold: float = 0.85,
         weights: dict | None = None,
+        li_at_fraction: float | None = None,
+        be_at_fraction: float | None = None,
+        preset: str = "default",
     ) -> CycleResult:
         """Execute a complete Beck optimization cycle.
 
@@ -776,12 +833,15 @@ class BeckPhysicsModel:
             cycle_number: Current cycle number (for tracking)
             li6_enrichment: Li-6 fraction
             temperature_k: Operating temperature
-            be_concentration: Beryllium additive concentration
+            be_concentration: Beryllium additive concentration (default preset)
             blanket_thickness_cm: Blanket thickness
             neutron_multiplier: Optional multiplier ("Be", "Pb", None)
             dft_accuracy_threshold: Threshold for skipping quantum
             t2_yield_threshold: Threshold for skipping additives
             weights: Objective weights {tbr, heat, shielding, t2}
+            li_at_fraction: Li atomic fraction in FLiBe (AL preset)
+            be_at_fraction: Be atomic fraction in FLiBe (AL preset)
+            preset: "default" or "AL"
 
         Returns:
             CycleResult with all stage outputs and final metrics
@@ -796,10 +856,15 @@ class BeckPhysicsModel:
         parameters = {
             "li6_enrichment": li6_enrichment,
             "temperature_k": temperature_k,
-            "be_concentration": be_concentration,
             "blanket_thickness_cm": blanket_thickness_cm,
             "neutron_multiplier": neutron_multiplier,
+            "preset": preset,
         }
+        if preset == "AL":
+            parameters["li_at_fraction"] = li_at_fraction
+            parameters["be_at_fraction"] = be_at_fraction
+        else:
+            parameters["be_concentration"] = be_concentration
 
         # Stage 1: Screening
         screening = self.screening(
@@ -807,6 +872,9 @@ class BeckPhysicsModel:
             temperature_k=temperature_k,
             blanket_thickness_cm=blanket_thickness_cm,
             neutron_multiplier=neutron_multiplier,
+            li_at_fraction=li_at_fraction,
+            be_at_fraction=be_at_fraction,
+            preset=preset,
         )
 
         # Stage 2: Chemistry

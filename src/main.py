@@ -157,6 +157,13 @@ Examples:
     )
 
     parser.add_argument(
+        "--preset",
+        choices=["default", "AL"],
+        default="default",
+        help="Beck workflow preset: 'default' (original Li2BeF4) or 'AL' (Atomic Landscape - variable FLiBe composition study)",
+    )
+
+    parser.add_argument(
         "--parallel", "-j",
         type=int,
         default=1,
@@ -362,6 +369,7 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
     print(f"  --beck: True")
     print(f"  --parallel: {args.parallel}")
     print(f"  --max-cycles: {args.max_cycles}")
+    print(f"  --preset: {args.preset}")
     print(f"  --check-sites: {args.check_sites}")
     print(f"  --plot: {args.plot}")
     print(f"  --quiet: {args.quiet}")
@@ -483,6 +491,7 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
             verbose=verbose,
             log_llm=log_llm,
             parallel=parallel,
+            preset=args.preset,
         )
 
         if args.json:

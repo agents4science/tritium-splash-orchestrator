@@ -151,25 +151,30 @@ class OpenMCBackend(NeutronicsBackend):
         self,
         li6_enrichment: float,
         temperature_k: float,
+        li_at_fraction: float | None = None,
+        be_at_fraction: float | None = None,
     ) -> "openmc.Material":
-        """Build FLiBe (Li2BeF4) material with specified Li-6 enrichment.
+        """Build FLiBe material with specified Li-6 enrichment and composition.
 
-        FLiBe composition (molar):
-        - LiF: 66%
-        - BeF2: 34%
+        Supports two modes:
+        1. Default (li_at_fraction=None): Fixed Li2BeF4 stoichiometry
+           - Li: 2/7 = 28.6 at%
+           - Be: 1/7 = 14.3 at%
+           - F:  4/7 = 57.1 at%
 
-        Which gives atom fractions in Li2BeF4:
-        - Li: 2 atoms per formula unit
-        - Be: 1 atom
-        - F: 4 atoms
-        - Total: 7 atoms
+        2. AL preset (li_at_fraction, be_at_fraction specified): Variable composition
+           - Li: 25-35 at% (Al Geist's recommended range)
+           - Be: 10-30 at% (Al Geist's recommended range)
+           - F:  balance (typically ~57 at%)
 
         Args:
-            li6_enrichment: Li-6 fraction (0.075 = natural, up to 0.95)
+            li6_enrichment: Li-6 fraction (0.07 = natural, up to 1.0 = pure Li-6)
             temperature_k: Operating temperature in Kelvin
+            li_at_fraction: Optional Li atomic fraction (for AL preset)
+            be_at_fraction: Optional Be atomic fraction (for AL preset)
 
         Returns:
-            OpenMC Material object
+            Tuple of (OpenMC Material object, density in g/cm3)
         """
         openmc = self._get_openmc()
 
@@ -179,11 +184,33 @@ class OpenMCBackend(NeutronicsBackend):
         li6_fraction = li6_enrichment
         li7_fraction = 1.0 - li6_enrichment
 
-        # Atom fractions in FLiBe: Li2BeF4 = 2 Li + 1 Be + 4 F = 7 atoms total
-        flibe.add_nuclide("Li6", li6_fraction * 2 / 7, "ao")
-        flibe.add_nuclide("Li7", li7_fraction * 2 / 7, "ao")
-        flibe.add_element("Be", 1 / 7, "ao")
-        flibe.add_element("F", 4 / 7, "ao")
+        if li_at_fraction is not None and be_at_fraction is not None:
+            # AL preset: Variable FLiBe composition
+            # F fraction is the balance to sum to 1.0
+            f_at_fraction = 1.0 - li_at_fraction - be_at_fraction
+
+            # Validate composition
+            if f_at_fraction < 0.4 or f_at_fraction > 0.7:
+                # Fluorine should be around 50-60% for a valid FLiBe
+                # Clamp to reasonable range
+                f_at_fraction = max(0.4, min(0.65, f_at_fraction))
+                # Renormalize
+                total = li_at_fraction + be_at_fraction + f_at_fraction
+                li_at_fraction /= total
+                be_at_fraction /= total
+                f_at_fraction /= total
+
+            flibe.add_nuclide("Li6", li6_fraction * li_at_fraction, "ao")
+            flibe.add_nuclide("Li7", li7_fraction * li_at_fraction, "ao")
+            flibe.add_element("Be", be_at_fraction, "ao")
+            flibe.add_element("F", f_at_fraction, "ao")
+        else:
+            # Default: Fixed Li2BeF4 stoichiometry
+            # Atom fractions: Li2BeF4 = 2 Li + 1 Be + 4 F = 7 atoms total
+            flibe.add_nuclide("Li6", li6_fraction * 2 / 7, "ao")
+            flibe.add_nuclide("Li7", li7_fraction * 2 / 7, "ao")
+            flibe.add_element("Be", 1 / 7, "ao")
+            flibe.add_element("F", 4 / 7, "ao")
 
         # Density calculation based on temperature
         # FLiBe density ~1.94 g/cm3 at 800K, decreases with temperature
@@ -230,6 +257,8 @@ class OpenMCBackend(NeutronicsBackend):
         neutron_multiplier: str | None,
         source_energy_mev: float,
         particles: int,
+        li_at_fraction: float | None = None,
+        be_at_fraction: float | None = None,
     ):
         """Build complete OpenMC model: materials, geometry, settings, tallies.
 
@@ -243,6 +272,8 @@ class OpenMCBackend(NeutronicsBackend):
             neutron_multiplier: Optional "Be" or "Pb"
             source_energy_mev: Source neutron energy (14.1 for D-T)
             particles: Number of particle histories
+            li_at_fraction: Optional Li atomic fraction (for AL preset)
+            be_at_fraction: Optional Be atomic fraction (for AL preset)
 
         Returns:
             Tuple of (model, flibe_material, blanket_cell)
@@ -254,7 +285,9 @@ class OpenMCBackend(NeutronicsBackend):
         outer_r = inner_r + thickness
 
         # === Materials ===
-        flibe, flibe_density = self._build_flibe_material(li6_enrichment, temperature_k)
+        flibe, flibe_density = self._build_flibe_material(
+            li6_enrichment, temperature_k, li_at_fraction, be_at_fraction
+        )
         materials = [flibe]
 
         # Optional neutron multiplier layer (5 cm thick)
@@ -349,6 +382,8 @@ class OpenMCBackend(NeutronicsBackend):
         li6_enrichment: float,
         temperature_k: float,
         neutron_multiplier: str | None,
+        li_at_fraction: float | None = None,
+        be_at_fraction: float | None = None,
     ) -> TransportResult:
         """Run OpenMC fixed-source simulation.
 
@@ -362,6 +397,8 @@ class OpenMCBackend(NeutronicsBackend):
             li6_enrichment: Li-6 fraction
             temperature_k: Operating temperature
             neutron_multiplier: Optional "Be" or "Pb"
+            li_at_fraction: Optional Li atomic fraction (for AL preset)
+            be_at_fraction: Optional Be atomic fraction (for AL preset)
 
         Returns:
             TransportResult with TBR and metrics
@@ -377,6 +414,8 @@ class OpenMCBackend(NeutronicsBackend):
             neutron_multiplier,
             source_energy_mev,
             particles,
+            li_at_fraction,
+            be_at_fraction,
         )
 
         # Run in a temporary directory to avoid file conflicts
@@ -463,6 +502,8 @@ async def run_transport_async(
     li6_enrichment: float,
     temperature_k: float,
     neutron_multiplier: str | None,
+    li_at_fraction: float | None = None,
+    be_at_fraction: float | None = None,
 ) -> TransportResult:
     """Run OpenMC transport asynchronously using thread pool.
 
@@ -477,6 +518,8 @@ async def run_transport_async(
         li6_enrichment: Li-6 fraction
         temperature_k: Temperature
         neutron_multiplier: Optional multiplier
+        li_at_fraction: Optional Li atomic fraction (for AL preset)
+        be_at_fraction: Optional Be atomic fraction (for AL preset)
 
     Returns:
         TransportResult from the simulation
@@ -484,11 +527,14 @@ async def run_transport_async(
     loop = asyncio.get_event_loop()
     return await loop.run_in_executor(
         backend._executor,
-        backend.run_transport,
-        geometry,
-        source_energy_mev,
-        particles,
-        li6_enrichment,
-        temperature_k,
-        neutron_multiplier,
+        lambda: backend.run_transport(
+            geometry,
+            source_energy_mev,
+            particles,
+            li6_enrichment,
+            temperature_k,
+            neutron_multiplier,
+            li_at_fraction,
+            be_at_fraction,
+        ),
     )

@@ -370,6 +370,7 @@ async def run_beck_workflow(
     verbose: bool = True,
     log_llm: bool = True,
     parallel: int = 1,
+    preset: str = "default",
 ) -> dict:
     """Run Beck's cyclic tritium breeding optimization workflow.
 
@@ -388,6 +389,9 @@ async def run_beck_workflow(
         verbose: Enable verbose output
         log_llm: Log full LLM prompts and responses
         parallel: Number of parallel evaluations per cycle (default: 1)
+        preset: Parameter preset - 'default' (original Li2BeF4) or 'AL' (Atomic
+                Landscape - variable FLiBe composition with Li/Be/F fractions and
+                extended Li-6 enrichment range from natural 7% to 100%)
 
     Returns:
         Campaign result with Pareto front and best configuration
@@ -426,6 +430,12 @@ async def run_beck_workflow(
     print("\n" + "=" * 60)
     print("BECK'S CYCLIC TRITIUM BREEDING OPTIMIZATION")
     print("=" * 60)
+    print(f"Preset: {preset}")
+    if preset == "AL":
+        print("  Atomic Landscape - exploring FLiBe composition space:")
+        print("  - Variable Li (25-35 at%), Be (10-30 at%), F (balance)")
+        print("  - Li-6 enrichment: 7% (natural) to 100%")
+        print("  - Models Li-7 + n (14 MeV) threshold reaction contributions")
     print(f"Objectives: {len(multi_objective.get('objectives', []))} weighted objectives")
     print(f"Max cycles: {constraints.get('max_cycles')}")
     print("=" * 60 + "\n")
@@ -471,6 +481,7 @@ async def run_beck_workflow(
                 constraints=constraints,
                 campaign_dir=campaign_dir,
                 parallel=parallel,
+                preset=preset,
             )
 
             return result

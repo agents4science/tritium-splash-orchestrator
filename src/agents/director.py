@@ -18,7 +18,18 @@ from typing import Any
 
 from academy.agent import Agent, Handle, action
 
-from ..backends import get_backend, get_chemistry_backend, get_quantum_backend, get_data_backend
+from ..backends import (
+    get_backend,
+    get_chemistry_backend,
+    get_quantum_backend,
+    get_data_backend,
+    get_available_sites,
+    get_online_sites,
+    create_chemistry_backend_for_site,
+    create_quantum_backend_for_site,
+    create_neutronics_backend_for_site,
+)
+from ..config import get_sites_for_backend
 from ..campaign import CampaignState
 from ..telemetry import get_tracer
 from ..llm_fallback import LLMProvider, create_llm
@@ -69,6 +80,50 @@ class DirectorAgent(Agent):
         self._available_materials: list[dict] | None = None
         self._material_properties: dict | None = None  # Cached MP properties
         self._current_campaign = None  # Active campaign for monitoring
+        self._site_backends: dict[str, dict] = {}  # Cache for site-specific backends
+
+    def _get_backends_for_site(self, site_name: str | None) -> dict:
+        """Get backends for a specific site, with caching.
+
+        Args:
+            site_name: Name of site (e.g., 'sophia', 'polaris') or None for default
+
+        Returns:
+            Dict with 'chemistry', 'quantum', 'neutronics' backend instances
+        """
+        if site_name is None:
+            return {
+                'chemistry': self._chemistry_backend,
+                'quantum': self._quantum_backend,
+                'neutronics': self._neutronics_backend,
+            }
+
+        # Check cache
+        if site_name in self._site_backends:
+            return self._site_backends[site_name]
+
+        # Create backends for this site
+        backends = {}
+        chemistry = create_chemistry_backend_for_site(site_name)
+        if chemistry:
+            backends['chemistry'] = chemistry
+        else:
+            backends['chemistry'] = self._chemistry_backend  # Fallback
+
+        quantum = create_quantum_backend_for_site(site_name)
+        if quantum:
+            backends['quantum'] = quantum
+        else:
+            backends['quantum'] = self._quantum_backend  # Fallback
+
+        neutronics = create_neutronics_backend_for_site(site_name)
+        if neutronics:
+            backends['neutronics'] = neutronics
+        else:
+            backends['neutronics'] = self._neutronics_backend  # Fallback
+
+        self._site_backends[site_name] = backends
+        return backends
 
     @action
     async def health(self) -> dict:
@@ -698,6 +753,7 @@ class DirectorAgent(Agent):
         campaign_dir: str = "campaigns",
         base_composition_path: str | None = None,
         parallel: int = 1,
+        preset: str = "default",
     ) -> dict:
         """Run Beck's cyclic tritium breeding optimization workflow.
 
@@ -715,6 +771,7 @@ class DirectorAgent(Agent):
             campaign_dir: Directory for state persistence
             base_composition_path: Optional base workflow composition
             parallel: Number of parallel parameter evaluations per cycle
+            preset: Parameter preset - 'default' or 'AL' (Al Geist's FLiBe study)
 
         Returns:
             Campaign result with Pareto front and best configuration
@@ -738,12 +795,35 @@ class DirectorAgent(Agent):
         campaign.multi_objective = multi_objective
         self._current_campaign = campaign  # Track for monitoring
 
+        # Get available sites for distributed execution
+        # Check chemistry backend as primary (most computationally intensive)
+        configured_sites = get_sites_for_backend("chemistry")
+
+        # Filter to only online sites
+        if configured_sites and parallel > 1:
+            print(f"[Director] Checking site availability...")
+            available_sites = get_online_sites(configured_sites, verbose=True)
+            if not available_sites:
+                print(f"[Director] WARNING: No sites online, using default backend")
+                available_sites = [None]
+        elif configured_sites:
+            # For single evaluation, just use first configured site
+            available_sites = configured_sites[:1]
+        else:
+            available_sites = [None]  # Use default backend
+
         print(f"\n{'='*60}")
         print(f"[Director] Starting Beck campaign: {campaign.id}")
         print(f"[Director] Multi-objective optimization with {len(multi_objective.get('objectives', []))} objectives")
         print(f"[Director] Max cycles: {constraints.get('max_cycles')}")
         if parallel > 1:
             print(f"[Director] Parallel evaluations per cycle: {parallel}")
+            if len(available_sites) > 1:
+                print(f"[Director] Distributing across online sites: {available_sites}")
+            elif available_sites[0]:
+                print(f"[Director] Running on site: {available_sites[0]}")
+            else:
+                print(f"[Director] Running on default backend (no remote sites available)")
         print(f"{'='*60}\n")
 
         # Load base composition if provided
@@ -756,11 +836,31 @@ class DirectorAgent(Agent):
         cycle_history = []
         total_evaluations = 0
 
-        # Ensure default parameter values are set in constraints for variation generation
-        constraints.setdefault("li6_enrichment", 0.3)
-        constraints.setdefault("temperature_k", 850)
-        constraints.setdefault("be_concentration", 0.005)
-        constraints.setdefault("blanket_thickness_cm", 50)
+        # Apply preset-specific parameter defaults and ranges
+        constraints["preset"] = preset
+
+        if preset == "AL":
+            # Atomic Landscape (AL) preset:
+            # Explores the full FLiBe composition space (not fixed Li2BeF4)
+            # - Li: 25-35 at% (classic FLiBe is 28%)
+            # - Be: 10-30 at% (classic FLiBe is 15%)
+            # - F: balance to ~57 at%
+            # - Li-6 enrichment: 7% (natural) to 100%
+            # Models Li-7 threshold reaction: Li-7 + n (14 MeV) → T + He-4 + n'
+            constraints.setdefault("li6_enrichment", 0.50)  # Start at 50% (optimal due to Li-7)
+            constraints.setdefault("temperature_k", 875)
+            constraints.setdefault("li_at_fraction", 0.28)  # Atomic fraction of Li in FLiBe
+            constraints.setdefault("be_at_fraction", 0.15)  # Atomic fraction of Be in FLiBe
+            constraints.setdefault("blanket_thickness_cm", 50)
+            # Note: be_concentration is not used in AL mode - we use be_at_fraction instead
+            print(f"[Director] Using AL preset (Atomic Landscape - variable FLiBe composition)")
+        else:
+            # Default preset: original Li2BeF4 with fixed composition
+            # Only varies Li-6 enrichment, temperature, and Be additive concentration
+            constraints.setdefault("li6_enrichment", 0.3)
+            constraints.setdefault("temperature_k", 850)
+            constraints.setdefault("be_concentration", 0.005)
+            constraints.setdefault("blanket_thickness_cm", 50)
 
         while cycle < constraints["max_cycles"] and campaign.can_continue():
             cycle += 1
@@ -776,10 +876,18 @@ class DirectorAgent(Agent):
                     cycle_number=cycle,
                 )
 
-                # Run all variations concurrently
+                # Assign sites in round-robin fashion
+                def get_site_for_variation(idx: int) -> str | None:
+                    if not available_sites or available_sites == [None]:
+                        return None
+                    return available_sites[idx % len(available_sites)]
+
+                # Run all variations concurrently, distributed across sites
                 async def run_variation(var_constraints: dict, var_idx: int) -> dict:
+                    site = get_site_for_variation(var_idx)
+                    site_label = f" @ {site}" if site else ""
                     if self._verbose and var_idx > 0:
-                        print(f"[Director] Variation {var_idx + 1}: "
+                        print(f"[Director] Variation {var_idx + 1}{site_label}: "
                               f"li6={var_constraints.get('li6_enrichment', 0.3):.2f}, "
                               f"T={var_constraints.get('temperature_k', 850)}K")
                     return await self._execute_beck_cycle(
@@ -787,6 +895,7 @@ class DirectorAgent(Agent):
                         cycle_number=cycle,
                         constraints=var_constraints,
                         base_composition=base_composition,
+                        site=site,
                     )
 
                 # Execute all variations in parallel
@@ -827,7 +936,13 @@ class DirectorAgent(Agent):
 
                 # Use winning parameters as baseline for next cycle
                 winning_params = cycle_result.get("parameters", {})
-                for key in ["li6_enrichment", "temperature_k", "be_concentration", "blanket_thickness_cm"]:
+                # Include both default and AL preset parameters
+                param_keys = [
+                    "li6_enrichment", "temperature_k", "blanket_thickness_cm",
+                    "be_concentration",  # default preset
+                    "li_at_fraction", "be_at_fraction",  # AL preset
+                ]
+                for key in param_keys:
                     if key in winning_params:
                         constraints[key] = winning_params[key]
 
@@ -994,10 +1109,25 @@ class DirectorAgent(Agent):
         cycle_number: int,
         constraints: dict,
         base_composition: dict | None,
+        site: str | None = None,
     ) -> dict:
-        """Execute a single Beck cycle with all 6 stages."""
+        """Execute a single Beck cycle with all 6 stages.
+
+        Args:
+            campaign: Campaign state
+            cycle_number: Current cycle number
+            constraints: Parameter constraints
+            base_composition: Optional base composition
+            site: Optional site name for distributed execution (e.g., 'sophia', 'polaris')
+
+        Returns:
+            Cycle result dict
+        """
         tracer = get_tracer()
         stage_results = {}
+
+        # Get backends for this site (or default)
+        backends = self._get_backends_for_site(site)
 
         # Extract all adjustable parameters from constraints
         # These are updated by LLM's next_cycle_parameters between cycles
@@ -1010,28 +1140,30 @@ class DirectorAgent(Agent):
             "molten_salt": constraints.get("molten_salt", "FLiBe"),
             "dft_accuracy_threshold": constraints.get("dft_accuracy_threshold", 0.95),
             "t2_yield_threshold": constraints.get("t2_yield_threshold", 0.85),
+            "site": site,  # Track which site this ran on
         }
 
         # Fetch material properties from data backend
         material_props = self._fetch_material_properties(parameters["molten_salt"])
         parameters["material_properties"] = material_props
 
+        site_label = f" @ {site}" if site else ""
         if self._verbose:
-            print(f"[Director] Cycle {cycle_number} parameters: li6={parameters['li6_enrichment']:.2f}, "
+            print(f"[Director] Cycle {cycle_number} parameters{site_label}: li6={parameters['li6_enrichment']:.2f}, "
                   f"T={parameters['temperature_k']}K, Be={parameters['be_concentration']:.4f}")
 
         # Stage 1: Screening
-        print(f"[Director] Stage 1: Screening")
+        print(f"[Director] Stage 1: Screening{site_label}")
         if tracer:
             with tracer.start_as_current_span(f"beck.cycle.{cycle_number}.screening"):
                 stage_results["screening"] = await self._execute_beck_stage(
                     stage=1, stage_name="screening", parameters=parameters,
-                    campaign=campaign, cycle=cycle_number
+                    campaign=campaign, cycle=cycle_number, backends=backends
                 )
         else:
             stage_results["screening"] = await self._execute_beck_stage(
                 stage=1, stage_name="screening", parameters=parameters,
-                campaign=campaign, cycle=cycle_number
+                campaign=campaign, cycle=cycle_number, backends=backends
             )
 
         # Check screening threshold
@@ -1040,11 +1172,11 @@ class DirectorAgent(Agent):
             print(f"[Director] Screening TBR {screening_tbr} below threshold, but continuing")
 
         # Stage 2: HPC Chemistry
-        print(f"[Director] Stage 2: HPC Chemistry")
+        print(f"[Director] Stage 2: HPC Chemistry{site_label}")
         stage_results["chemistry"] = await self._execute_beck_stage(
             stage=2, stage_name="chemistry", parameters=parameters,
             prior_results=stage_results.get("screening", {}),
-            campaign=campaign, cycle=cycle_number
+            campaign=campaign, cycle=cycle_number, backends=backends
         )
 
         # Stage 3: Quantum (conditional)
@@ -1060,11 +1192,11 @@ class DirectorAgent(Agent):
                 reasons.append(f"accuracy {dft_accuracy:.2f} < {accuracy_threshold}")
             if dft_uncertainty > uncertainty_threshold:
                 reasons.append(f"uncertainty {dft_uncertainty:.2f} > {uncertainty_threshold}")
-            print(f"[Director] Stage 3: Quantum Corrections ({', '.join(reasons)})")
+            print(f"[Director] Stage 3: Quantum Corrections{site_label} ({', '.join(reasons)})")
             stage_results["quantum"] = await self._execute_beck_stage(
                 stage=3, stage_name="quantum", parameters=parameters,
                 prior_results=stage_results.get("chemistry", {}),
-                campaign=campaign, cycle=cycle_number
+                campaign=campaign, cycle=cycle_number, backends=backends
             )
         else:
             print(f"[Director] Stage 3: SKIPPED (DFT accuracy {dft_accuracy:.2f} >= {accuracy_threshold}, uncertainty {dft_uncertainty:.2f} <= {uncertainty_threshold})")
@@ -1072,25 +1204,25 @@ class DirectorAgent(Agent):
 
         # Stage 4: Quantum ML (conditional on Stage 3)
         if stage_results["quantum"].get("status") != "skipped":
-            print(f"[Director] Stage 4: Quantum-Enhanced ML")
+            print(f"[Director] Stage 4: Quantum-Enhanced ML{site_label}")
             stage_results["quantum_ml"] = await self._execute_beck_stage(
                 stage=4, stage_name="quantum_ml", parameters=parameters,
                 prior_results=stage_results.get("quantum", {}),
-                campaign=campaign, cycle=cycle_number
+                campaign=campaign, cycle=cycle_number, backends=backends
             )
         else:
             print(f"[Director] Stage 4: SKIPPED (Stage 3 was skipped)")
             stage_results["quantum_ml"] = {"status": "skipped", "reason": "Quantum stage skipped"}
 
         # Stage 5: T2 Optimization
-        print(f"[Director] Stage 5: T2 Optimization")
+        print(f"[Director] Stage 5: T2 Optimization{site_label}")
         stage_results["optimization"] = await self._execute_beck_stage(
             stage=5, stage_name="optimization", parameters=parameters,
             prior_results={
                 "chemistry": stage_results.get("chemistry", {}),
                 "quantum_ml": stage_results.get("quantum_ml", {}),
             },
-            campaign=campaign, cycle=cycle_number
+            campaign=campaign, cycle=cycle_number, backends=backends
         )
 
         # Check T2 yield for additives
@@ -1100,7 +1232,7 @@ class DirectorAgent(Agent):
             stage_results["additives"] = await self._execute_beck_stage(
                 stage=5, stage_name="additives", parameters=parameters,
                 prior_results=stage_results,  # Pass all results so we can access chemistry & quantum
-                campaign=campaign, cycle=cycle_number
+                campaign=campaign, cycle=cycle_number, backends=backends
             )
             # Log the improved T2 yield
             improved_t2 = stage_results["additives"].get("outputs", {}).get("improved_t2_yield", 0)
@@ -1138,13 +1270,44 @@ class DirectorAgent(Agent):
         """
         import random
 
-        # Key parameters to vary and their ranges (relative to base)
-        param_ranges = {
-            "li6_enrichment": (0.1, 0.9),  # Absolute range
-            "temperature_k": (750, 950),
-            "be_concentration": (0.001, 0.015),
-            "blanket_thickness_cm": (30, 70),
-        }
+        preset = base_constraints.get("preset", "default")
+
+        # Define parameter ranges based on preset
+        if preset == "AL":
+            # Atomic Landscape (AL) preset - explores FLiBe composition space:
+            # - Li-6 enrichment: 7% (natural) to 100%
+            # - Li atomic fraction: 25-35% (classic is 28%)
+            # - Be atomic fraction: 10-30% (classic is 15%)
+            # - Temperature: 800-950 K
+            param_ranges = {
+                "li6_enrichment": (0.07, 1.0),  # Natural Li to pure Li-6
+                "temperature_k": (800, 950),
+                "li_at_fraction": (0.25, 0.35),  # Al: Li 25-35 at%
+                "be_at_fraction": (0.10, 0.30),  # Al: Be 10-30 at%
+                "blanket_thickness_cm": (30, 70),
+            }
+            # Rounding config for AL parameters
+            rounding = {
+                "temperature_k": 0,  # Round to integer
+                "li6_enrichment": 2,  # 2 decimal places
+                "li_at_fraction": 2,
+                "be_at_fraction": 2,
+                "blanket_thickness_cm": 1,
+            }
+        else:
+            # Default preset: original Li2BeF4 with fixed composition
+            param_ranges = {
+                "li6_enrichment": (0.1, 0.9),  # 10-90% Li-6
+                "temperature_k": (750, 950),
+                "be_concentration": (0.001, 0.015),  # Be additive
+                "blanket_thickness_cm": (30, 70),
+            }
+            rounding = {
+                "temperature_k": 0,
+                "li6_enrichment": 2,
+                "be_concentration": 4,
+                "blanket_thickness_cm": 1,
+            }
 
         variations = []
 
@@ -1171,14 +1334,11 @@ class DirectorAgent(Agent):
                     var[param] = random.uniform(var_low, var_high)
 
                     # Round appropriately
-                    if param == "temperature_k":
+                    decimals = rounding.get(param, 2)
+                    if decimals == 0:
                         var[param] = round(var[param])
-                    elif param == "li6_enrichment":
-                        var[param] = round(var[param], 2)
-                    elif param == "be_concentration":
-                        var[param] = round(var[param], 4)
-                    elif param == "blanket_thickness_cm":
-                        var[param] = round(var[param], 1)
+                    else:
+                        var[param] = round(var[param], decimals)
 
             variations.append(var)
 
@@ -1192,15 +1352,30 @@ class DirectorAgent(Agent):
         prior_results: dict | None = None,
         campaign: "CampaignState | None" = None,
         cycle: int | None = None,
+        backends: dict | None = None,
     ) -> dict:
         """Execute a single Beck workflow stage using BeckPhysicsModel.
 
         Uses consistent physics model so optimization can converge to
         actual optima rather than random values.
+
+        Args:
+            stage: Stage number (1-6)
+            stage_name: Stage name (screening, chemistry, quantum, etc.)
+            parameters: Execution parameters
+            prior_results: Results from prior stages
+            campaign: Campaign state for tracing
+            cycle: Cycle number
+            backends: Optional dict with 'chemistry', 'quantum', 'neutronics' backends
+                     If not provided, uses self._*_backend defaults
         """
         import time
 
         start_time = time.time()
+
+        # Use provided backends or fall back to defaults
+        chemistry_backend = backends.get('chemistry', self._chemistry_backend) if backends else self._chemistry_backend
+        quantum_backend = backends.get('quantum', self._quantum_backend) if backends else self._quantum_backend
 
         # Log stage start
         if campaign:
@@ -1239,7 +1414,7 @@ class DirectorAgent(Agent):
             # Stage 2: HPC Chemistry / DFT - uses configurable backend
             screening_data = prior_results.get("screening", {}).get("outputs", {})
             material_props = parameters.get("material_properties", {})
-            chemistry_result = self._chemistry_backend.analyze_retention(
+            chemistry_result = chemistry_backend.analyze_retention(
                 material=parameters.get("molten_salt", "FLiBe"),
                 temperature_k=temperature_k,
                 screening_results=screening_data,
@@ -1261,7 +1436,7 @@ class DirectorAgent(Agent):
             # Stage 3: Quantum corrections - uses configurable backend
             chemistry_data = prior_results.get("chemistry", {}).get("outputs", {})
             accuracy_threshold = parameters.get("dft_accuracy_threshold", 0.95)
-            quantum_result = self._quantum_backend.compute_corrections(
+            quantum_result = quantum_backend.compute_corrections(
                 chemistry_results=chemistry_data,
                 accuracy_threshold=accuracy_threshold,
             )
