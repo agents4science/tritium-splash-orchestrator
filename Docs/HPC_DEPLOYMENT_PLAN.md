@@ -2,10 +2,14 @@
 
 ## Current State
 
-- Working prototype with dummy physics models
-- Academy multi-agent architecture (Director, Orchestrator, Data, Neutronics, Chemistry)
-- LLM-powered planning and autonomous campaigns
-- JSON Schema contracts defining interfaces
+- Working prototype with surrogate physics models (BeckPhysicsModel) and real backend stubs (OpenMC, MACE, PySCF, Materials Project)
+- Two-layer Academy multi-agent architecture:
+  - **Campaign coordination layer**: `CoordinatorAgent`, `ExpGenerationAgent`, `EvaluatorAgent` — drives the outer optimization loop, selects parameters, evaluates results, manages Pareto front
+  - **Inner loop**: `DirectorAgent`, `OrchestratorAgent`, domain agents (Neutronics, Chemistry, Quantum, Data) — executes the 6-stage Beck physics pipeline per parameter set
+- LLM-powered decisions in both layers (EvaluatorAgent: converge/continue/fail; ExpGenerationAgent: parameter selection via VISTA-Backend stub)
+- `LocalGenesisRunner` runs inner loops in-process; `MCPGenesisRunner` (pending MCP session wiring) submits to Slurm via Genesis Runner MCP server
+- Campaign REST API spec for VISTA-UI in `apis/orchestrator.openapi.yaml`
+- JSON Schema contracts defining inner-loop service interfaces
 
 ## Target State
 
@@ -93,9 +97,10 @@ Robust demo-ready system; documentation complete.
 
 ### Integration Milestone
 
-- Full demo: `--campaign "achieve TBR > 1.1"` runs autonomously, tries multiple materials, converges
+- Full BECK demo: `--beck --max-cycles 10` runs autonomously through the campaign coordination layer, launches parallel inner loops on Polaris via Genesis Runner, and converges on a Pareto-optimal parameter set
+- VISTA-UI can start, poll, and stop campaigns via `POST /campaigns` REST API
 - Demo rehearsal with all WG leads
-- System handles interruption and resumes gracefully
+- System handles interruption and resumes gracefully (campaign state persisted to JSON)
 
 ---
 
@@ -128,7 +133,9 @@ Week 1          Week 2              Week 3              Week 4
 
 ## Success Criteria
 
-1. **Autonomous campaign completes**: Director queries Data, plans workflow, submits Neutronics jobs, analyzes results, iterates
-2. **Real physics**: TBR values match published experimental data within 10%
-3. **Resilience**: System recovers from job failure or interruption
-4. **Provenance**: Every result traceable to input parameters and code versions
+1. **Autonomous campaign completes**: CoordinatorAgent drives multiple rounds; ExpGenerationAgent selects parameters via VISTA-Backend or LLM; EvaluatorAgent converges on a Pareto-optimal result
+2. **Parallel inner loops on HPC**: MCPGenesisRunner submits N concurrent Slurm jobs per round via Genesis Runner; results collected and evaluated as a batch
+3. **Real physics**: TBR values match published experimental data within 10%
+4. **VISTA-UI integration**: Campaign started via `POST /campaigns`, monitored via `GET /campaigns/{id}`, stopped via `POST /campaigns/{id}/stop`
+5. **Resilience**: System recovers from job failure or interruption; campaign state reloaded from JSON
+6. **Provenance**: Every result traceable to input parameters and code versions

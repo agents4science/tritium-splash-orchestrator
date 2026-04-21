@@ -9,8 +9,11 @@ from academy.manager import Manager
 
 from ..agents import (
     ChemistryAgent,
+    CoordinatorAgent,
     DataAgent,
     DirectorAgent,
+    EvaluatorAgent,
+    ExpGenerationAgent,
     NeutronicsAgent,
     OrchestratorAgent,
     QuantumAgent,
@@ -485,6 +488,200 @@ async def run_beck_workflow(
             )
 
             return result
+
+
+async def run_coordinator_campaign(
+    search_space: dict | None = None,
+    objectives: dict | None = None,
+    constraints: dict | None = None,
+    campaign_dir: str = "campaigns",
+    n_parallel: int = 1,
+    preset: str = "default",
+    verbose: bool = True,
+    log_llm: bool = False,
+    genesis_runner_type: str = "local",
+    vista_backend_type: str = "stub",
+    genesis_runner_kwargs: dict | None = None,
+    vista_backend_kwargs: dict | None = None,
+) -> dict:
+    """Run a campaign using the new CoordinatorAgent architecture.
+
+    Launches the full agent stack:
+      CoordinatorAgent → ExpGenerationAgent → DirectorAgent(s) → EvaluatorAgent
+
+    This is the primary entry point for the new campaign coordination layer.
+    The ``--beck`` CLI flag routes through this function.
+
+    Args:
+        search_space: Parameter ranges for the search.
+                      Defaults to the Beck default search space if not provided.
+                      Example: {"li6_enrichment": [0.07, 1.0], "temperature_k": [700, 1000]}
+        objectives: Multi-objective specification. Defaults to Beck's 3-objective spec.
+        constraints: Campaign limits (max_cycles, dft_accuracy_threshold, etc.)
+        campaign_dir: Directory for CampaignState JSON files
+        n_parallel: Number of parallel inner-loop flows per round
+        preset: Physics parameter preset ("default" or "AL")
+        verbose: Enable verbose output
+        log_llm: Log full LLM prompts/responses
+        genesis_runner_type: "local" (in-process) or "mcp" (Slurm via MCP)
+        vista_backend_type: "stub" (LLM-based) or "http" (real VISTA-Backend API)
+        genesis_runner_kwargs: Extra kwargs for the Genesis Runner constructor
+        vista_backend_kwargs: Extra kwargs for the VISTA-Backend constructor
+
+    Returns:
+        Campaign result dict compatible with print_beck_summary():
+        {campaign_id, campaign_status, summary, pareto_front, state_path, ...}
+    """
+    from ..backends.genesis_runner import create_genesis_runner
+    from ..backends.vista_backend import create_vista_backend
+    from ..llm_fallback import create_llm
+
+    # Default objectives (Beck's 3-objective spec)
+    if objectives is None:
+        objectives = {
+            "description": "Beck tritium breeding multi-objective optimization",
+            "aggregation": "weighted_sum",
+            "objectives": [
+                {
+                    "name": "tritium_production",
+                    "metric": "outputs.tbr",
+                    "direction": "maximize",
+                    "weight": 0.5,
+                    "threshold": 1.0,
+                    "constraint_type": "hard",
+                },
+                {
+                    "name": "heat_transport",
+                    "metric": "outputs.heat_transport_efficiency",
+                    "direction": "maximize",
+                    "weight": 0.3,
+                },
+                {
+                    "name": "neutron_shielding",
+                    "metric": "outputs.neutron_leakage",
+                    "direction": "minimize",
+                    "weight": 0.2,
+                },
+            ],
+        }
+
+    # Default search space (Beck default preset)
+    if search_space is None:
+        if preset == "AL":
+            search_space = {
+                "li6_enrichment": [0.07, 1.0],
+                "temperature_k": [800, 950],
+                "li_at_fraction": [0.25, 0.35],
+                "be_at_fraction": [0.10, 0.30],
+                "blanket_thickness_cm": [30, 70],
+            }
+        else:
+            search_space = {
+                "li6_enrichment": [0.1, 0.9],
+                "temperature_k": [750, 950],
+                "be_concentration": [0.001, 0.015],
+                "blanket_thickness_cm": [30, 70],
+            }
+
+    constraints = dict(constraints or {})
+    constraints.setdefault("max_cycles", 10)
+    constraints.setdefault("preset", preset)
+
+    print("\n" + "=" * 60)
+    print("SPLASH COORDINATOR CAMPAIGN")
+    print("=" * 60)
+    print(f"Preset: {preset}, parallel: {n_parallel}")
+    print(f"Genesis Runner: {genesis_runner_type}, VISTA Backend: {vista_backend_type}")
+    print(f"Max cycles: {constraints['max_cycles']}")
+    print("=" * 60 + "\n")
+
+    llm = create_llm(verbose=verbose)
+    runner = create_genesis_runner(
+        genesis_runner_type,
+        verbose=verbose,
+        log_llm=log_llm,
+        **(genesis_runner_kwargs or {}),
+    )
+    vista = create_vista_backend(
+        vista_backend_type,
+        llm=llm,
+        verbose=verbose,
+        **(vista_backend_kwargs or {}),
+    )
+
+    async with await Manager.from_exchange_factory(LocalExchangeFactory()) as manager:
+        if verbose:
+            print("[Runner] Launching coordinator stack agents…")
+
+        coordinator = wrap_handle(
+            await manager.launch(CoordinatorAgent(campaign_dir=campaign_dir, verbose=verbose)),
+            "coordinator",
+        )
+        exp_gen = wrap_handle(
+            await manager.launch(
+                ExpGenerationAgent(
+                    llm=llm,
+                    genesis_runner=runner,
+                    vista_backend=vista,
+                    verbose=verbose,
+                    log_llm=log_llm,
+                )
+            ),
+            "exp_generation",
+        )
+        evaluator = wrap_handle(
+            await manager.launch(
+                EvaluatorAgent(llm=llm, verbose=verbose, log_llm=log_llm)
+            ),
+            "evaluator",
+        )
+
+        # Wire up the coordinator
+        await coordinator.register_exp_generation(exp_gen)
+        await coordinator.register_evaluator(evaluator)
+
+        # Start the campaign (non-blocking — coordinator runs the loop internally)
+        start_result = await coordinator.start_campaign(
+            search_space=search_space,
+            objectives=objectives,
+            constraints=constraints,
+            n_parallel=n_parallel,
+            preset=preset,
+        )
+
+        if start_result.get("status") == "error":
+            return {"status": "error", "error": start_result.get("error")}
+
+        campaign_id = start_result["campaign_id"]
+        print(f"[Runner] Campaign {campaign_id[:8]} started, polling for completion…")
+
+        # Poll until campaign finishes (or is externally stopped)
+        import asyncio as _asyncio
+        while True:
+            await _asyncio.sleep(2)
+            status = await coordinator.get_status(campaign_id)
+            camp_status = status.get("status", "running")
+            if camp_status in ("converged", "completed", "failed", "paused"):
+                break
+            if verbose:
+                iteration = status.get("iteration", 0)
+                print(f"[Runner] Campaign {campaign_id[:8]}: cycle {iteration}, status={camp_status}")
+
+        final = await coordinator.get_status(campaign_id)
+        campaign_status = final.get("status", "unknown")
+        summary = final.get("summary", {})
+
+        # Build a result dict compatible with print_beck_summary()
+        from pathlib import Path as _Path
+        state_path = str(_Path(campaign_dir) / f"campaign-{campaign_id}.json")
+        return {
+            "status": "success",
+            "campaign_id": campaign_id,
+            "campaign_status": campaign_status,
+            "summary": summary,
+            "pareto_front": final.get("pareto_front", []),
+            "state_path": state_path,
+        }
 
 
 def print_beck_summary(result: dict) -> None:

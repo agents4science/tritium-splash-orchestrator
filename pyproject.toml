@@ -73,6 +73,13 @@ data = [
     "mp-api>=0.39.0",
     "pymatgen>=2024.1.0",
 ]
+campaign = [
+    "langchain>=0.3",
+    "langchain-anthropic>=0.3",
+    "langchain-openai>=0.3",
+    "mcp>=1.0",
+    "aiohttp>=3.9",
+]
 
 [project.scripts]
 splash = "src.main:cli"

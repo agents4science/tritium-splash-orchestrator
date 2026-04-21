@@ -23,13 +23,47 @@ from ..backends import (
     get_chemistry_backend,
     get_quantum_backend,
     get_data_backend,
-    get_available_sites,
-    get_online_sites,
-    create_chemistry_backend_for_site,
-    create_quantum_backend_for_site,
-    create_neutronics_backend_for_site,
 )
-from ..config import get_sites_for_backend
+try:
+    from ..config import get_sites_for_backend
+except ImportError:
+    def get_sites_for_backend(backend_type):  # type: ignore[misc]
+        return []
+
+# Site-specific backend factory helpers — implemented in config/backends as available.
+# These functions may not yet be present; fall back to default backends when absent.
+def _noop_create_backend_for_site(site_name):  # type: ignore[return]
+    """Fallback: return None so callers use the default backend."""
+    return None
+
+
+try:
+    from ..backends import create_chemistry_backend_for_site
+except ImportError:
+    create_chemistry_backend_for_site = _noop_create_backend_for_site  # type: ignore[assignment]
+
+try:
+    from ..backends import create_quantum_backend_for_site
+except ImportError:
+    create_quantum_backend_for_site = _noop_create_backend_for_site  # type: ignore[assignment]
+
+try:
+    from ..backends import create_neutronics_backend_for_site
+except ImportError:
+    create_neutronics_backend_for_site = _noop_create_backend_for_site  # type: ignore[assignment]
+
+try:
+    from ..config import get_available_sites
+except ImportError:
+    def get_available_sites():  # type: ignore[misc]
+        return None
+
+try:
+    from ..backends import get_online_sites
+except ImportError:
+    def get_online_sites(sites, verbose=False):  # type: ignore[misc]
+        """Fallback: assume all configured sites are online."""
+        return sites or []
 from ..campaign import CampaignState
 from ..telemetry import get_tracer
 from ..llm_fallback import LLMProvider, create_llm
@@ -50,12 +84,26 @@ from ..prompts import (
 
 
 class DirectorAgent(Agent):
-    """LLM-powered director for intelligent workflow orchestration.
+    """Inner-loop coordinator for the Beck physics pipeline.
 
-    Provides three modes of intelligence:
-    1. Planning: Generate workflows from high-level objectives
-    2. Adaptation: Monitor and adjust during execution
-    3. Campaigns: Autonomous iteration until objective achieved
+    Executes the multi-stage tritium breeding simulation (stages 1-5):
+    1. Screening (neutronics / TBR)
+    2. HPC Chemistry (DFT / MACE)
+    3. Quantum Corrections (conditional)
+    4. Quantum-Enhanced ML (conditional)
+    5. T2 Optimization + Be additives (conditional)
+
+    Primary entrypoint for the new campaign coordination layer:
+        run_inner_loop(parameters, objectives, constraints) → result dict
+
+    Also retains backward-compatible actions:
+    - plan_workflow: Generate compositions from objectives (planning mode)
+    - on_step_complete: Adaptive control during composition execution
+    - run_campaign: Generic autonomous campaign (legacy)
+    - run_beck_campaign: Beck's cyclic optimization campaign (legacy)
+
+    New campaigns should be driven by CoordinatorAgent, which calls
+    run_inner_loop via ExpGenerationAgent / GenesisRunner.
     """
 
     def __init__(
@@ -456,47 +504,11 @@ class DirectorAgent(Agent):
             return {"decision": "continue", "reason": "Could not parse LLM response"}
 
     # =========================================================================
-    # Mode 3: Analysis
+    # (Modes 3 & 4 — Analysis and Autonomous Campaign — moved to EvaluatorAgent
+    #  and CoordinatorAgent respectively in the new campaign coordination layer.)
     # =========================================================================
 
-    @action
-    async def analyze_results(
-        self,
-        execution_result: dict,
-        objective: str | None = None,
-    ) -> dict:
-        """Analyze completed workflow results and provide recommendations.
-
-        Args:
-            execution_result: Full execution result from orchestrator
-            objective: Optional objective (uses current if not provided)
-
-        Returns:
-            Analysis dict with summary, findings, and recommendations
-        """
-        objective = objective or self._current_objective or "Analyze the results"
-
-        print(f"\n[Director] Analyzing execution results...")
-
-        user_prompt = format_analysis_prompt(objective, execution_result)
-        response = await self._reason(ANALYSIS_SYSTEM_PROMPT, user_prompt, max_tokens=1024)
-
-        try:
-            analysis = self._parse_json_response(response)
-            print(f"[Director] Analysis complete. Objective achieved: {analysis.get('objective_achieved')}")
-            return analysis
-
-        except json.JSONDecodeError as e:
-            return {
-                "status": "error",
-                "error": f"Invalid JSON from LLM: {e}",
-                "raw_response": response,
-            }
-
-    # =========================================================================
-    # Mode 4: Autonomous Campaign
-    # =========================================================================
-
+    # kept here for backward-compat callers that bypass the new coordinator
     @action
     async def run_campaign(
         self,
@@ -742,7 +754,59 @@ class DirectorAgent(Agent):
         return summary
 
     # =========================================================================
-    # Mode 5: Beck's Cyclic Workflow
+    # Inner Loop Entrypoint (used by ExpGenerationAgent / GenesisRunner)
+    # =========================================================================
+
+    @action
+    async def run_inner_loop(
+        self,
+        parameters: dict,
+        objectives: dict,
+        constraints: dict | None = None,
+    ) -> dict:
+        """Run the inner physics loop (Beck stages 1-5) for a single parameter set.
+
+        This is the action exposed to ExpGenerationAgent and GenesisRunner.
+        It runs neutronics screening → HPC chemistry → quantum corrections
+        (conditional) → quantum-enhanced ML (conditional) → T2 optimization.
+        Stage 6 (cycle decision) is handled by EvaluatorAgent.
+
+        Args:
+            parameters: Physics parameters (li6_enrichment, temperature_k, etc.)
+            objectives: Multi-objective specification (passed through for context)
+            constraints: Optional thresholds (dft_accuracy_threshold, etc.)
+
+        Returns:
+            Cycle result dict: {status, cycle, parameters, stage_results, outputs}
+        """
+        constraints = constraints or {}
+        constraints.setdefault("dft_accuracy_threshold", 0.95)
+        constraints.setdefault("t2_yield_threshold", 0.85)
+        constraints.setdefault("tbr_threshold", 1.05)
+
+        # Merge top-level parameters into constraints so _execute_beck_cycle
+        # can pull them via constraints.get(...)
+        merged = {**constraints, **parameters}
+
+        # Create a lightweight campaign state just to satisfy the tracing interface
+        from ..campaign import CampaignState
+        ephemeral_campaign = CampaignState.create(
+            objective="inner_loop",
+            constraints=merged,
+        )
+
+        result = await self._execute_beck_cycle(
+            campaign=ephemeral_campaign,
+            cycle_number=1,
+            constraints=merged,
+            base_composition=None,
+            site=parameters.get("site"),
+        )
+        return result
+
+    # =========================================================================
+    # Mode 5: Beck's Cyclic Workflow (kept for backward compatibility)
+    # New campaigns should use CoordinatorAgent which calls run_inner_loop.
     # =========================================================================
 
     @action

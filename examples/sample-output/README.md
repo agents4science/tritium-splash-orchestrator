@@ -94,6 +94,35 @@ flowchart TB
 
 ---
 
+## Mode 5: BECK Campaign (Campaign Coordination Layer)
+
+**Command:** `python -m src.main --beck --max-cycles 10`
+
+The primary Splash demonstration. A three-agent campaign coordination layer drives parallel inner-loop runs of Beck's 6-stage tritium optimization pipeline. Unlike Mode 4 (single-threaded, generic), this mode uses the full campaign architecture: `CoordinatorAgent` manages overall state, `ExpGenerationAgent` selects parameter sets via VISTA-Backend or LLM sampling and launches them in parallel via Genesis Runner, and `EvaluatorAgent` scores results and decides whether to continue or converge.
+
+```mermaid
+flowchart TB
+    A[Search Space + Objectives] --> B[CoordinatorAgent]
+    B --> C[ExpGenerationAgent]
+    C --> D[VISTABackend / LLM Sampling]
+    D -->|N parameter sets| E[GenesisRunner]
+    E -->|parallel| F1[DirectorAgent: inner loop]
+    E -->|parallel| F2[DirectorAgent: inner loop]
+    E -->|parallel| F3[...]
+    F1 --> G[EvaluatorAgent]
+    F2 --> G
+    F3 --> G
+    G --> H{converge / continue / fail}
+    H -->|continue| C
+    H -->|converge| I[Campaign Complete + Pareto Front]
+```
+
+**Use when:** Running a full tritium breeding optimization campaign, especially with parallel parameter exploration or when integrating with VISTA-UI via the campaign REST API (`apis/orchestrator.openapi.yaml`).
+
+**Details:** [beck-campaign-report.md](beck-campaign-report.md)
+
+---
+
 ## Quick Reference
 
 ```bash
@@ -106,12 +135,16 @@ python -m src.main --plan "maximize TBR for Li4SiO4"
 # Mode 3: Analysis
 python -m src.main --analyze
 
-# Mode 4: Campaign
+# Mode 4: Generic campaign
 python -m src.main --campaign "achieve TBR > 1.1" --max-iterations 5
+
+# Mode 5: BECK campaign (full coordination layer)
+python -m src.main --beck --max-cycles 10
 ```
 
 ## Notes
 
 - Sample outputs are illustrative and may vary based on LLM provider and random simulation noise
-- The dummy agents simulate physics but don't run real simulations
+- The surrogate backends simulate physics but don't run real simulations
 - Campaign state files are saved to `campaigns/` directory
+- BECK campaign results include a Pareto front across all evaluated parameter sets

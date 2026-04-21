@@ -42,10 +42,11 @@ Contracts make integration failures visible at PR time, not production time.
 
 A working orchestration system built on [Academy](https://github.com/agents4science/academy), demonstrating:
 
+- **Campaign coordination layer** ([`src/agents/coordinator.py`](src/agents/coordinator.py), [`exp_generation.py`](src/agents/exp_generation.py), [`evaluator.py`](src/agents/evaluator.py)): Three new agents drive the outer optimization loop—Coordinator manages campaign state, ExpGeneration selects parameters and launches parallel inner-loop flows, Evaluator scores results and decides when to converge
 - **Multi-agent coordination** ([`src/agents/orchestrator.py`](src/agents/orchestrator.py)): Orchestrator dispatches to domain services ([`data.py`](src/agents/data.py), [`neutronics.py`](src/agents/neutronics.py), [`chemistry.py`](src/agents/chemistry.py), [`quantum.py`](src/agents/quantum.py))
-- **LLM-powered intelligence** ([`src/agents/director.py`](src/agents/director.py)): Planning, adaptive control, and autonomous optimization
+- **LLM-powered intelligence** ([`src/agents/director.py`](src/agents/director.py)): Inner-loop coordinator for the 6-stage Beck physics pipeline; LangChain-based LLM calls in Evaluator and ExpGenerationAgent drive intelligent decisions
 - **Campaign management** ([`src/campaign.py`](src/campaign.py)): Iterative experiments with state persistence
-- **Configurable backends** ([`src/backends/`](src/backends/)): Pluggable physics engines—use fast surrogates for development or real simulation codes (OpenMC, MACE, PySCF, Materials Project) for production
+- **Configurable backends** ([`src/backends/`](src/backends/)): Pluggable physics engines—use fast surrogates for development or real simulation codes (OpenMC, MACE, PySCF, Materials Project) for production; new `genesis_runner.py` and `vista_backend.py` provide interfaces to Genesis Runner (Slurm MCP server) and VISTA-Backend (parameter suggestion API)
 
 The reference implementation includes both surrogate physics models (fast, deterministic) and interfaces to production simulation codes for HPC deployment.
 
@@ -64,18 +65,24 @@ The patterns explored here—schema-driven composition, explicit provenance, LLM
 │   ├── evaluation.schema.json       # Evaluation bundle format
 │   └── provenance.schema.json       # Provenance tracking format
 ├── apis/
+│   ├── orchestrator.openapi.yaml    # Campaign API for VISTA-UI (new)
 │   ├── data.openapi.yaml            # Data service API (owned by Data WG)
 │   ├── chemistry.openapi.yaml       # Chemistry service API (owned by Chemistry WG)
 │   └── neutronics.openapi.yaml      # Neutronics service API (owned by Neutronics WG)
 ├── src/
 │   ├── agents/                      # Academy agent implementations
-│   │   ├── orchestrator.py          # Workflow orchestration hub
-│   │   ├── director.py              # LLM-powered intelligent controller
+│   │   ├── coordinator.py           # Outer campaign loop (new)
+│   │   ├── exp_generation.py        # Parameter generation + parallel flow launch (new)
+│   │   ├── evaluator.py             # Result scoring + LLM decision (new)
+│   │   ├── orchestrator.py          # Workflow orchestration hub (inner loop)
+│   │   ├── director.py              # Inner-loop executor: 6-stage Beck pipeline
 │   │   ├── data.py                  # Data WG service
 │   │   ├── neutronics.py            # Neutronics WG service
 │   │   ├── chemistry.py             # Chemistry WG service
 │   │   └── quantum.py               # Quantum WG service
 │   ├── backends/                    # Pluggable physics backends
+│   │   ├── vista_backend.py         # VISTA-Backend interface + LLM stub (new)
+│   │   ├── genesis_runner.py        # GenesisRunner: local + MCP→Slurm (new)
 │   │   ├── base.py                  # Neutronics backend interface
 │   │   ├── surrogate_backend.py     # BeckPhysicsModel wrapper
 │   │   ├── openmc_backend.py        # OpenMC Monte Carlo
@@ -89,7 +96,7 @@ The patterns explored here—schema-driven composition, explicit provenance, LLM
 │   │   ├── data_surrogate.py        # In-memory material catalog
 │   │   └── data_mp.py               # Materials Project API
 │   ├── workflows/                   # Workflow execution
-│   │   └── runner.py                # Agent launcher and campaign runner
+│   │   └── runner.py                # run_coordinator_campaign() + legacy run_beck_workflow()
 │   ├── physics_model.py             # BeckPhysicsModel (surrogate physics)
 │   ├── prompts.py                   # LLM system prompts
 │   ├── campaign.py                  # Campaign state persistence
@@ -123,7 +130,11 @@ python -m src.main --beck --max-cycles 5
 
 ## BECK: Bridging Energy, Computation, and Knowledge
 
-**BECK** (**B**ridging **E**nergy, **C**omputation, and **K**nowledge) is the primary demonstration of Splash—a sophisticated multi-stage optimization loop for tritium breeding. It coordinates four scientific domains (Neutronics, Chemistry, Quantum, Additive optimization) with an LLM director that analyzes results and adjusts parameters each cycle.
+**BECK** (**B**ridging **E**nergy, **C**omputation, and **K**nowledge) is the primary demonstration of Splash—a sophisticated multi-stage optimization loop for tritium breeding. It coordinates four scientific domains (Neutronics, Chemistry, Quantum, Additive optimization) across two architectural layers:
+
+**Campaign coordination layer** (new): A `CoordinatorAgent` receives a search space and objectives, calls `ExpGenerationAgent` to select the next batch of parameter points (via VISTA-Backend or LLM sampling), launches parallel inner-loop runs via Genesis Runner, and calls `EvaluatorAgent` to score results and decide whether to continue or converge.
+
+**Inner loop**: Each inner-loop run executes the 6-stage Beck physics pipeline through `DirectorAgent`—neutronics (TBR), chemistry (T species distribution), quantum corrections (binding energies), and additive optimization (Be → T₂ conversion)—for a single parameter set.
 
 ![Beck Workflow Diagram](Docs/beck-workflow-diagram.png)
 
@@ -132,7 +143,7 @@ python -m src.main --beck --max-cycles 5
 python -m src.main --beck --max-cycles 5
 ```
 
-**What happens**: Each cycle runs neutronics (TBR calculation), chemistry (tritium species distribution), quantum corrections (binding energies), and additive optimization (Be addition to convert TF→T2). The LLM director then decides whether to continue, converge, or fail—and recommends parameter changes for the next cycle.
+**What happens**: The coordinator requests parameter sets from VISTA-Backend (or falls back to LLM sampling), launches them in parallel through Genesis Runner, collects results, and passes them to the evaluator. The evaluator scores each result against weighted objectives, updates the Pareto front, and uses an LLM to decide whether to continue, converge, or fail—and to recommend parameter updates for the next round.
 
 ### Using a Real LLM
 
@@ -192,9 +203,11 @@ The current implementation is a working prototype. Key areas for development:
 - Switch from OpenAI to Argonne inference service for LLM calls
 
 **Architecture**
-- Introduce parallelism (concurrent stage execution where dependencies allow)
-- Align data sources and codes with broader Splash project components
+- Wire `--beck` CLI flag through `run_coordinator_campaign()` instead of the legacy `run_beck_workflow()` shim
+- Implement `MCPGenesisRunner` MCP session initialization for production Slurm submission
+- Implement `VISTABackendHTTPClient` when the real VISTA-Backend API is accessible
 - Add provenance tracking for full reproducibility
+- Align data sources and codes with broader Splash project components
 
 **Testing**
 - Validate physics outputs against known benchmarks
