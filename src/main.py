@@ -33,8 +33,7 @@ from .workflows.runner import (
     print_analysis,
     print_beck_summary,
     print_execution_summary,
-    run_beck_workflow,
-    run_campaign,
+    run_coordinator_campaign,
     run_composition_file,
     run_with_analysis,
 )
@@ -213,7 +212,7 @@ Examples:
     # LLM provider options
     parser.add_argument(
         "--provider", "-p",
-        choices=["openai", "anthropic", "argonne", "mock"],
+        choices=["openai", "anthropic", "argonne", "lmstudio", "mock"],
         help="Force specific LLM provider (overrides auto-detection)",
     )
     parser.add_argument(
@@ -484,14 +483,16 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
         print(f"[Main] Running with {parallel} parallel evaluations")
 
     try:
-        result = await run_beck_workflow(
-            multi_objective=multi_objective,
+        result = await run_coordinator_campaign(
+            objectives=multi_objective,
             constraints=constraints,
             campaign_dir=args.campaign_dir,
+            n_parallel=parallel,
+            preset=args.preset,
             verbose=verbose,
             log_llm=log_llm,
-            parallel=parallel,
-            preset=args.preset,
+            genesis_runner_type="local",
+            vista_backend_type="stub",
         )
 
         if args.json:
@@ -527,7 +528,8 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
 async def handle_campaign(args: argparse.Namespace, parameters: dict) -> int:
     """Handle --campaign mode: autonomous optimization."""
     constraints = {
-        "max_iterations": args.max_iterations,
+        "max_cycles": args.max_iterations,
+        "objective_description": args.campaign,
         **parameters,
     }
 
@@ -538,33 +540,20 @@ async def handle_campaign(args: argparse.Namespace, parameters: dict) -> int:
     log_llm = args.log_llm
 
     try:
-        # Use composition as base if provided and exists
-        base_path = None
-        composition_path = Path(args.composition)
-        if composition_path.exists():
-            base_path = str(composition_path)
-
-        result = await run_campaign(
-            objective=args.campaign,
+        result = await run_coordinator_campaign(
             constraints=constraints,
-            base_composition_path=base_path,
             campaign_dir=args.campaign_dir,
+            n_parallel=1,
             verbose=verbose,
             log_llm=log_llm,
+            genesis_runner_type="local",
+            vista_backend_type="stub",
         )
 
         if args.json:
             print(json.dumps(result, indent=2, default=str))
         else:
-            print("\n" + "=" * 60)
-            print("CAMPAIGN RESULT")
-            print("=" * 60)
-            summary = result.get("summary", {})
-            print(f"Status: {summary.get('status', 'unknown')}")
-            print(f"Iterations: {summary.get('iteration', 0)}")
-            print(f"Best TBR: {summary.get('best_tbr', 'N/A')}")
-            print(f"Best parameters: {summary.get('best_parameters', {})}")
-            print(f"State saved to: {result.get('state_path', 'N/A')}")
+            print_beck_summary(result)
 
         return 0 if result.get("campaign_status") in ("converged", "completed") else 1
 

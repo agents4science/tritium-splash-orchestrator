@@ -278,6 +278,12 @@ async def run_campaign(
 ) -> dict:
     """Run an autonomous optimization campaign.
 
+    .. deprecated::
+        The CLI no longer calls this function. Use run_coordinator_campaign() instead,
+        which routes through the new CoordinatorAgent → ExpGenerationAgent →
+        DirectorAgent.run_inner_loop() → EvaluatorAgent architecture.
+        This function remains for direct programmatic callers only.
+
     Iteratively plans, executes, and analyzes workflows until the
     objective is achieved or constraints are exhausted.
 
@@ -376,6 +382,12 @@ async def run_beck_workflow(
     preset: str = "default",
 ) -> dict:
     """Run Beck's cyclic tritium breeding optimization workflow.
+
+    .. deprecated::
+        The CLI no longer calls this function. Use run_coordinator_campaign() instead,
+        which routes through the new CoordinatorAgent → ExpGenerationAgent →
+        DirectorAgent.run_inner_loop() → EvaluatorAgent architecture.
+        This function remains for direct programmatic callers only.
 
     Implements the 6-stage cyclic workflow with multi-objective optimization:
     1. Screening (MSTDB/Vista query + neutronics)

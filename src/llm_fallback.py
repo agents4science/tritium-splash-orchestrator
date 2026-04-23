@@ -6,7 +6,8 @@ Tries providers in order:
 1. OpenAI (if OPENAI_API_KEY is set)
 2. Anthropic (if ANTHROPIC_API_KEY is set)
 3. Argonne ALCF (if ARGONNE_API_KEY or Globus tokens available)
-4. Mock (final fallback)
+4. LM Studio (if LMSTUDIO_BASE_URL is set, or server detected at localhost:1234)
+5. Mock (final fallback)
 
 Dependencies: pip install openai anthropic
 
@@ -136,6 +137,75 @@ class OpenAICompatibleLLM(LLMProvider):
         except Exception as e:
             # Wrap in serializable error for Academy/Redis compatibility
             raise LLMError(f"{type(e).__name__}: {e}", self.name) from None
+
+
+LMSTUDIO_DEFAULT_URL = "http://localhost:1234/v1"
+
+
+class LMStudioLLM(LLMProvider):
+    """LM Studio local inference provider (OpenAI-compatible API).
+
+    Defaults to http://localhost:1234/v1. Override with LMSTUDIO_BASE_URL.
+    Model defaults to the first loaded model reported by the server; override
+    with LMSTUDIO_MODEL or --model on the CLI.
+    """
+
+    def __init__(self, model: str | None = None, base_url: str | None = None):
+        self.base_url = base_url or os.getenv("LMSTUDIO_BASE_URL", LMSTUDIO_DEFAULT_URL)
+        self._model = model or os.getenv("LMSTUDIO_MODEL")
+        self._client = None
+
+    @property
+    def name(self) -> str:
+        return f"lmstudio/{self._model or 'auto'}"
+
+    @property
+    def client(self):
+        if self._client is None:
+            from openai import OpenAI
+            # LM Studio doesn't need a real key
+            self._client = OpenAI(base_url=self.base_url, api_key="lm-studio")
+        return self._client
+
+    def _resolve_model(self) -> str:
+        """Return model name, auto-detecting from server if not set."""
+        if self._model:
+            return self._model
+        try:
+            models = self.client.models.list()
+            first = next(iter(models), None)
+            if first:
+                self._model = first.id
+                return self._model
+        except Exception:
+            pass
+        return "local-model"
+
+    def complete(self, system: str, user: str, max_tokens: int = 1024) -> str:
+        try:
+            model = self._resolve_model()
+            response = self.client.chat.completions.create(
+                model=model,
+                max_tokens=max_tokens,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+            )
+            return response.choices[0].message.content
+        except Exception as e:
+            raise LLMError(f"{type(e).__name__}: {e}", self.name) from None
+
+
+def _detect_lmstudio(base_url: str = LMSTUDIO_DEFAULT_URL) -> bool:
+    """Return True if an LM Studio server is reachable at base_url."""
+    try:
+        from openai import OpenAI
+        client = OpenAI(base_url=base_url, api_key="lm-studio", timeout=3.0)
+        client.models.list()
+        return True
+    except Exception:
+        return False
 
 
 # --- Argonne ALCF helpers ---
@@ -318,11 +388,31 @@ def check_llm_status(test_connection: bool = True) -> dict:
         )
     status["argonne"] = argonne_status
 
+    # LM Studio
+    lmstudio_url = os.getenv("LMSTUDIO_BASE_URL", LMSTUDIO_DEFAULT_URL)
+    lmstudio_model = os.getenv("LMSTUDIO_MODEL")
+    lmstudio_status = {"configured": False, "working": False, "model": lmstudio_model, "endpoint": lmstudio_url}
+    if test_connection:
+        if _detect_lmstudio(lmstudio_url):
+            lmstudio_status["configured"] = True
+            lmstudio_status["working"] = True
+            lmstudio_status["source"] = "LMSTUDIO_BASE_URL" if os.getenv("LMSTUDIO_BASE_URL") else "auto-detected localhost:1234"
+        else:
+            lmstudio_status["reason"] = f"No LM Studio server reachable at {lmstudio_url}"
+    else:
+        configured = bool(os.getenv("LMSTUDIO_BASE_URL") or os.getenv("LMSTUDIO_MODEL"))
+        lmstudio_status["configured"] = configured
+        if configured:
+            lmstudio_status["source"] = "LMSTUDIO_BASE_URL / LMSTUDIO_MODEL env var"
+        else:
+            lmstudio_status["reason"] = f"Set LMSTUDIO_BASE_URL or run LM Studio at {lmstudio_url}"
+    status["lmstudio"] = lmstudio_status
+
     # Mock (always available)
     status["mock"] = {"configured": True, "working": True, "model": "mock"}
 
     # Summary
-    working = [name for name, s in status.items() if s.get("working")]
+    working = [name for name, s in status.items() if s.get("working") and name != "_summary"]
     status["_summary"] = {
         "available": working,
         "default": working[0] if working else "mock",
@@ -336,7 +426,7 @@ def print_llm_status():
     print("\n=== LLM Provider Status ===\n")
     status = check_llm_status(test_connection=True)
 
-    for provider in ["openai", "anthropic", "argonne", "mock"]:
+    for provider in ["openai", "anthropic", "argonne", "lmstudio", "mock"]:
         s = status[provider]
 
         if s["configured"]:
@@ -434,6 +524,12 @@ def create_llm(
                 base_url=ARGONNE_BASE_URL,
                 api_key=argonne_key,
             )
+        elif provider == "lmstudio":
+            lmstudio_url = os.getenv("LMSTUDIO_BASE_URL", LMSTUDIO_DEFAULT_URL)
+            lmstudio_model = model or os.getenv("LMSTUDIO_MODEL")
+            if verbose:
+                print(f"[LLM] Using LM Studio ({lmstudio_model or 'auto'}) at {lmstudio_url}")
+            return LMStudioLLM(model=lmstudio_model, base_url=lmstudio_url)
         elif provider == "mock":
             if verbose:
                 print("[LLM] Using Mock")
@@ -475,9 +571,16 @@ def create_llm(
             api_key=argonne_key,
         )
     else:
-        if verbose:
-            print("[LLM] Using Mock (no API keys found)")
-        return MockLLM(seed=42)
+        lmstudio_url = os.getenv("LMSTUDIO_BASE_URL", LMSTUDIO_DEFAULT_URL)
+        lmstudio_model = model or os.getenv("LMSTUDIO_MODEL")
+        if _detect_lmstudio(lmstudio_url):
+            if verbose:
+                print(f"[LLM] Using LM Studio ({lmstudio_model or 'auto'}) at {lmstudio_url}")
+            return LMStudioLLM(model=lmstudio_model, base_url=lmstudio_url)
+        else:
+            if verbose:
+                print("[LLM] Using Mock (no API keys or LM Studio server found)")
+            return MockLLM(seed=42)
 
 
 if __name__ == "__main__":
@@ -503,7 +606,7 @@ Examples:
     )
     parser.add_argument(
         "--provider", "-p",
-        choices=["openai", "anthropic", "argonne", "mock"],
+        choices=["openai", "anthropic", "argonne", "lmstudio", "mock"],
         help="Force specific LLM provider",
     )
     parser.add_argument(
