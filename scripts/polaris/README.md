@@ -60,12 +60,12 @@ ALCF_PROJECT=<your_project> qsub splash_job.pbs
 
 ## Architecture
 
-The campaign coordination layer runs locally and submits parallel inner-loop physics runs to Polaris via Genesis Runner (MCP → Slurm):
+The campaign coordination layer runs locally and can submit parallel inner-loop physics runs to Polaris through the configured execution backend. Globus Compute is the primary Academy remote-agent path; MCP Genesis remains available for whole-flow scheduler jobs.
 
 ```
-Local Machine                              Polaris (via Genesis Runner / Slurm)
+Local Machine                              Polaris
 ┌────────────────────────────────┐        ┌──────────────────────────────────────┐
-│  CoordinatorAgent              │        │  DirectorAgent (inner loop)           │
+│  CoordinatorAgent              │        │  OrchestratorAgent per flow           │
 │  ExpGenerationAgent            │        │  ├─ OpenMC neutronics (CPU)           │
 │  EvaluatorAgent                │ ─────► │  ├─ MACE chemistry (A100 GPU)        │
 │  VISTABackend stub / LLM calls │ ◄───── │  └─ PySCF quantum (CPU)              │
@@ -75,7 +75,7 @@ Local Machine                              Polaris (via Genesis Runner / Slurm)
 
 - **Local**: Campaign state, parameter selection, convergence decisions, LLM calls
 - **Polaris**: Physics computation (neutronics, chemistry, quantum) per parameter set
-- **Genesis Runner**: MCP server on Polaris that accepts `submit_flow` calls and manages Slurm job submission, polling, and result retrieval
+- **Flow runner**: `GlobusComputeAcademyFlowRunner` launches configured Academy agents on the Polaris endpoint; `MCPGenesisRunner` submits whole-flow jobs when using MCP/scheduler integration
 
 ## Environment Variables
 

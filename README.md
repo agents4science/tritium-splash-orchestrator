@@ -6,9 +6,9 @@
 
 <em>
          
-This repository provides **draft material** relevant to a SPLASH implementation that combines Data, Neutronics, Chemistry, Director, and Orchestrator agents:
+This repository provides **draft material** relevant to a SPLASH implementation that combines campaign, orchestration, and topical science agents:
 * **API Contracts** — JSON Schemas for workflow composition, evaluation, and provenance, plus OpenAPI specs for each domain service (Data, Neutronics, Chemistry), enabling independent teams to develop against stable interfaces
-* **Working Reference Implementation** — Academy-based multi-agent system with an Orchestrator (executes workflows), Director (LLM-powered planning and optimization), and domain service agents with dummy physics models
+* **Working Reference Implementation** — Academy-based multi-agent system with campaign agents (`CoordinatorAgent`, `ExpGenerationAgent`, `EvaluatorAgent`), an Orchestrator for inner workflows, topical science agents, and legacy Director planning compatibility
 * **Reference Implementations for Five Execution Modes** - Simple workflow execution, LLM-generated plans, post-hoc analysis, autonomous optimization campaigns that iterate until objectives are met, and [BECK: Bridging Energy, Computation, and Knowledge](#beck)
 
 </em>
@@ -44,9 +44,9 @@ A working orchestration system built on [Academy](https://github.com/agents4scie
 
 - **Campaign coordination layer** ([`src/agents/coordinator.py`](src/agents/coordinator.py), [`exp_generation.py`](src/agents/exp_generation.py), [`evaluator.py`](src/agents/evaluator.py)): Three new agents drive the outer optimization loop—Coordinator manages campaign state, ExpGeneration selects parameters and launches parallel inner-loop flows, Evaluator scores results and decides when to converge
 - **Multi-agent coordination** ([`src/agents/orchestrator.py`](src/agents/orchestrator.py)): Orchestrator dispatches to domain services ([`data.py`](src/agents/data.py), [`neutronics.py`](src/agents/neutronics.py), [`chemistry.py`](src/agents/chemistry.py), [`quantum.py`](src/agents/quantum.py))
-- **LLM-powered intelligence** ([`src/agents/director.py`](src/agents/director.py)): Inner-loop coordinator for the 6-stage Beck physics pipeline; LangChain-based LLM calls in Evaluator and ExpGenerationAgent drive intelligent decisions
+- **LLM-powered intelligence** ([`src/agents/evaluator.py`](src/agents/evaluator.py), [`src/agents/exp_generation.py`](src/agents/exp_generation.py)): Evaluator owns scoring, Pareto/frontier updates, analysis summaries, and continue/converge/fail decisions; ExpGeneration owns parameter suggestions and flow submission
 - **Campaign management** ([`src/campaign.py`](src/campaign.py)): Iterative experiments with state persistence
-- **Configurable backends** ([`src/backends/`](src/backends/)): Pluggable physics engines—use fast surrogates for development or real simulation codes (OpenMC, MACE, PySCF, Materials Project) for production; new `genesis_runner.py` and `vista_backend.py` provide interfaces to Genesis Runner (Slurm MCP server) and VISTA-Backend (parameter suggestion API)
+- **Configurable backends** ([`src/backends/`](src/backends/), [`src/flow_runner.py`](src/flow_runner.py)): Pluggable physics engines stay separate from execution backends; candidate flows can run locally, through Academy on Globus Compute, or through Genesis Runner MCP/Slurm
 
 The reference implementation includes both surrogate physics models (fast, deterministic) and interfaces to production simulation codes for HPC deployment.
 
@@ -75,14 +75,14 @@ The patterns explored here—schema-driven composition, explicit provenance, LLM
 │   │   ├── exp_generation.py        # Parameter generation + parallel flow launch (new)
 │   │   ├── evaluator.py             # Result scoring + LLM decision (new)
 │   │   ├── orchestrator.py          # Workflow orchestration hub (inner loop)
-│   │   ├── director.py              # Inner-loop executor: 6-stage Beck pipeline
+│   │   ├── director.py              # Legacy planning/adaptive-control compatibility
 │   │   ├── data.py                  # Data WG service
 │   │   ├── neutronics.py            # Neutronics WG service
 │   │   ├── chemistry.py             # Chemistry WG service
 │   │   └── quantum.py               # Quantum WG service
 │   ├── backends/                    # Pluggable physics backends
 │   │   ├── vista_backend.py         # VISTA-Backend interface + LLM stub (new)
-│   │   ├── genesis_runner.py        # GenesisRunner: local + MCP→Slurm (new)
+│   │   ├── genesis_runner.py        # Compatibility exports for flow_runner.py
 │   │   ├── base.py                  # Neutronics backend interface
 │   │   ├── surrogate_backend.py     # BeckPhysicsModel wrapper
 │   │   ├── openmc_backend.py        # OpenMC Monte Carlo
@@ -97,6 +97,9 @@ The patterns explored here—schema-driven composition, explicit provenance, LLM
 │   │   └── data_mp.py               # Materials Project API
 │   ├── workflows/                   # Workflow execution
 │   │   └── runner.py                # run_coordinator_campaign() + legacy run_beck_workflow()
+│   ├── flow_runner.py               # Local, Globus Compute, and MCP flow runners
+│   ├── inner_loop.py                 # Shared topical-agent Beck inner flow
+│   ├── runtime.py                    # Academy exchange/executor/placement factory
 │   ├── physics_model.py             # BeckPhysicsModel (surrogate physics)
 │   ├── prompts.py                   # LLM system prompts
 │   ├── campaign.py                  # Campaign state persistence
@@ -132,9 +135,9 @@ python -m src.main --beck --max-cycles 5
 
 **BECK** (**B**ridging **E**nergy, **C**omputation, and **K**nowledge) is the primary demonstration of Splash—a sophisticated multi-stage optimization loop for tritium breeding. It coordinates four scientific domains (Neutronics, Chemistry, Quantum, Additive optimization) across two architectural layers:
 
-**Campaign coordination layer** (new): A `CoordinatorAgent` receives a search space and objectives, calls `ExpGenerationAgent` to select the next batch of parameter points (via VISTA-Backend or LLM sampling), launches parallel inner-loop runs via Genesis Runner, and calls `EvaluatorAgent` to score results and decide whether to continue or converge.
+**Campaign coordination layer**: A `CoordinatorAgent` receives a search space and objectives, calls `ExpGenerationAgent` to select the next batch of parameter points (via VISTA-Backend or LLM sampling), launches parallel candidate flows through the configured flow runner, and calls `EvaluatorAgent` to score results and decide whether to continue or converge.
 
-**Inner loop**: Each inner-loop run executes the 6-stage Beck physics pipeline through `DirectorAgent`—neutronics (TBR), chemistry (T species distribution), quantum corrections (binding energies), and additive optimization (Be → T₂ conversion)—for a single parameter set.
+**Inner loop**: Each candidate flow launches `OrchestratorAgent` plus the topical agents (`DataAgent`, `NeutronicsAgent`, `ChemistryAgent`, `QuantumAgent`) and executes the Beck physics pipeline for a single parameter set. `DirectorAgent` is retained only for legacy planning/adaptive-control compatibility.
 
 ![Beck Workflow Diagram](Docs/beck-workflow-diagram.png)
 
@@ -143,7 +146,7 @@ python -m src.main --beck --max-cycles 5
 python -m src.main --beck --max-cycles 5
 ```
 
-**What happens**: The coordinator requests parameter sets from VISTA-Backend (or falls back to LLM sampling), launches them in parallel through Genesis Runner, collects results, and passes them to the evaluator. The evaluator scores each result against weighted objectives, updates the Pareto front, and uses an LLM to decide whether to continue, converge, or fail—and to recommend parameter updates for the next round.
+**What happens**: The coordinator requests parameter sets from VISTA-Backend (or falls back to LLM sampling), launches them in parallel through `FlowRunnerClient`, collects raw results including failures, and passes the full batch to the evaluator. The evaluator validates results, scores objectives, updates the Pareto front, and uses an LLM to decide whether to continue, converge, or fail.
 
 ### Using a Real LLM
 
@@ -203,7 +206,6 @@ The current implementation is a working prototype. Key areas for development:
 - Switch from OpenAI to Argonne inference service for LLM calls
 
 **Architecture**
-- Wire `--beck` CLI flag through `run_coordinator_campaign()` instead of the legacy `run_beck_workflow()` shim
 - Implement `MCPGenesisRunner` MCP session initialization for production Slurm submission
 - Implement `VISTABackendHTTPClient` when the real VISTA-Backend API is accessible
 - Add provenance tracking for full reproducibility
@@ -356,7 +358,7 @@ If a production backend is requested but not available (missing dependencies or 
 Splash supports distributed execution where agents run on different machines and communicate via a shared message exchange. This enables:
 
 - **Physics agents on HPC**: Run compute-intensive neutronics, chemistry, and quantum agents on HPC systems with GPU access
-- **Director locally**: Keep the LLM-powered director on your workstation for easy debugging and API access
+- **Campaign agents locally**: Keep coordination, parameter generation, and evaluation on your workstation for easy debugging and API access
 - **Scalable architecture**: Add more physics agents or run on multiple HPC systems
 
 ### Architecture Overview
@@ -375,9 +377,10 @@ Splash supports distributed execution where agents run on different machines and
 │    Runner     │      │    Worker     │      │    Worker     │
 │  (Terminal 1) │      │  (Terminal 2) │      │   (Optional)  │
 ├───────────────┤      ├───────────────┤      ├───────────────┤
-│ • Director    │      │ • Neutronics  │      │ • More agents │
-│ • Orchestrator│      │ • Chemistry   │      │   on other    │
-│ • Data        │      │ • Quantum     │      │   nodes       │
+│ • Coordinator │      │ • Neutronics  │      │ • More agents │
+│ • ExpGen/Eval │      │ • Chemistry   │      │   on other    │
+│ • Orchestrator│      │ • Quantum     │      │   nodes       │
+│ • Data        │      │               │      │               │
 └───────────────┘      └───────────────┘      └───────────────┘
      Local                  HPC                    HPC
 ```
@@ -386,7 +389,7 @@ Splash supports distributed execution where agents run on different machines and
 
 1. **Exchange**: A Redis server that all agents connect to for message passing. Agents don't communicate directly—they send messages through the exchange.
 
-2. **Runner**: Starts the "control" agents (Director, Orchestrator, Data) and initiates workflows. The Director uses LLM for intelligent decisions.
+2. **Runner**: Starts the campaign and orchestration agents (`CoordinatorAgent`, `ExpGenerationAgent`, `EvaluatorAgent`, `OrchestratorAgent`, `DataAgent`) and initiates workflows. The evaluator uses LLM support for analysis and continuation decisions when a real provider is configured.
 
 3. **Worker**: Starts "compute" agents (Neutronics, Chemistry, Quantum) that perform physics calculations. These can run on HPC nodes with access to GPUs and simulation codes.
 
@@ -396,7 +399,7 @@ Splash supports distributed execution where agents run on different machines and
 
 **Prerequisites:**
 - SSH access to Sophia login node
-- OpenAI API key for Director LLM calls
+- OpenAI, Anthropic, or Argonne credentials for evaluator and parameter-generation LLM calls, unless using the mock provider
 
 **Step 1: Start Redis on the login node**
 
@@ -411,7 +414,7 @@ cd /path/to/tritium-splash-orchestrator
 **Step 2: Run in two terminals (same login node)**
 
 ```bash
-# Terminal 1 - Start the Runner (Director + Orchestrator + Data)
+# Terminal 1 - Start the Runner (campaign + orchestration + data agents)
 export SPLASH_CONFIG=configs/distributed.yaml
 export OPENAI_API_KEY="sk-..."
 python -m src.distributed_main --beck
@@ -435,12 +438,14 @@ The distributed config (`configs/distributed.yaml`) specifies:
 ```yaml
 # Where agents run as processes
 agents:
-  director: local       # Runs in the Runner process
-  orchestrator: local   # Runs in the Runner process
-  data: local          # Runs in the Runner process
-  neutronics: sophia   # Runs in the Worker process on HPC
-  chemistry: sophia    # Runs in the Worker process on HPC
-  quantum: sophia      # Runs in the Worker process on HPC
+  coordinator: local      # Runs in the Runner process
+  exp_generation: local   # Runs in the Runner process
+  evaluator: local        # Runs in the Runner process
+  orchestrator: local     # Runs in the Runner process
+  data: local             # Runs in the Runner process
+  neutronics: sophia      # Runs in the Worker process on HPC
+  chemistry: sophia       # Runs in the Worker process on HPC
+  quantum: sophia         # Runs in the Worker process on HPC
 
 # Message exchange (all agents connect here)
 exchange:
@@ -454,7 +459,7 @@ exchange:
 Understanding the startup order helps with debugging:
 
 1. **Redis starts** - The message exchange must be running first
-2. **Runner starts** - Launches Director, Orchestrator, Data agents
+2. **Runner starts** - Launches campaign, Orchestrator, and Data agents
 3. **Runner registers Orchestrator** - Stores orchestrator's ID in Redis so workers can find it
 4. **Runner waits** - "Waiting for remote agents to register..."
 5. **Worker starts** - Launches Neutronics, Chemistry, Quantum agents
@@ -653,7 +658,7 @@ This workflow crosses WG boundaries seamlessly because all services speak the sa
 - **[Architecture](Docs/architecture.md)**: System architecture, agent components, methods, and production vs surrogate implementations
 - **[Beck Workflow Narrative](Docs/beck-workflow-narrative.md)**: Detailed explanation of each stage in the BECK cyclic optimization workflow
 - **[Beck Physics Model](Docs/beck-physics-model.md)**: Detailed documentation of the surrogate physics model
-- **[Backend Comparison Report](BACKEND_COMPARISON_REPORT.md)**: Systematic comparison of physics backends and LLM directors with results
+- **[Backend Comparison Report](BACKEND_COMPARISON_REPORT.md)**: Historical comparison of physics backends and LLM evaluation paths with results
 - **[Example Campaign Report](examples/sample-output/beck-campaign-report.md)**: Generated via `python -m src.report -a`
 - **[HPC Deployment Plan](Docs/HPC_DEPLOYMENT_PLAN.md)**: 4-week implementation plan for production deployment
 - **[Governance](Docs/GOVERNANCE.md)**: Schema ownership, change processes, and versioning

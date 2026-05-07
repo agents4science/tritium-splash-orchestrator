@@ -249,11 +249,19 @@ The LLM receives the current-round objective scores, the full campaign history, 
 
 Before each round, the **ExpGenerationAgent** calls VISTA-Backend (a future external model) to select the next parameter points. In development, a **VISTABackendStub** uses an LLM with `CAMPAIGN_SYSTEM_PROMPT` to generate suggestions. Latin Hypercube-style perturbations around the current best fill out the batch for parallel exploration.
 
-### DirectorAgent — Inner-Loop Adaptive Control
+### Topical Inner Flow — Per-Candidate Execution
 
-Within each inner-loop run, the **DirectorAgent** uses an LLM for:
-- Viability assessment at the screening gate (should we proceed or retry?)
-- Cycle decision within the inner loop (quantum corrections needed?)
+Within each inner-loop run, the configured **FlowRunnerClient** launches an isolated
+`OrchestratorAgent` plus the topical agents:
+
+- `DataAgent` provides material records and provenance
+- `NeutronicsAgent` computes tritium production and heat metrics
+- `ChemistryAgent` computes tritium speciation and retention
+- `QuantumAgent` computes or approximates binding-energy corrections
+
+The inner flow returns raw outputs, per-step outputs, status, errors, timing,
+parameters, and provenance. It does not score objectives or make convergence
+decisions; that responsibility belongs to `EvaluatorAgent`.
 
 ### Parameter Recommendations
 
@@ -271,4 +279,5 @@ When continuing to another round, the EvaluatorAgent LLM recommends parameter ad
 - **[Source: prompts.py](../src/prompts.py)**: LLM prompt templates
 - **[Source: evaluator.py](../src/agents/evaluator.py)**: EvaluatorAgent LLM decision logic
 - **[Source: exp_generation.py](../src/agents/exp_generation.py)**: ExpGenerationAgent parameter selection
-- **[Source: director.py](../src/agents/director.py)**: DirectorAgent inner-loop implementation
+- **[Source: inner_loop.py](../src/inner_loop.py)**: Shared topical-agent inner-flow implementation
+- **[Source: flow_runner.py](../src/flow_runner.py)**: Local, Globus Compute, and MCP Genesis flow runners

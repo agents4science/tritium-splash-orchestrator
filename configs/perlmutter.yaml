@@ -1,0 +1,61 @@
+# Perlmutter @ NERSC config - real physics on HPC.
+# Usage: python -m src.main -c configs/perlmutter.yaml --beck --execution-backend globus-compute
+
+workflow:
+  always_run_quantum: true
+  dft_accuracy_threshold: 0.95
+
+execution:
+  backend: globus_compute
+  default_site: perlmutter
+  flow_timeout_s: 7200
+  poll_interval_s: 30
+  max_parallel_flows: 4
+
+backends:
+  neutronics:
+    type: real
+    site: perlmutter
+  chemistry:
+    type: real
+    site: perlmutter
+  quantum:
+    type: real
+    site: perlmutter
+  data:
+    type: real
+    site: local
+
+exchange:
+  type: cloud
+  url: https://exchange.academy-agents.org
+  auth: globus
+
+agents:
+  coordinator: local
+  exp_generation: local
+  evaluator: local
+  orchestrator: perlmutter
+  data: perlmutter
+  neutronics: perlmutter
+  chemistry: perlmutter
+  quantum: perlmutter
+
+sites:
+  perlmutter:
+    kind: globus_compute
+    facility: NERSC
+    system: perlmutter
+    scheduler: slurm
+    endpoint: ${PERLMUTTER_GLOBUS_ENDPOINT:-9cd5e058-4ded-4f68-bb34-7e9df7efccee}
+    account: ${NERSC_ACCOUNT:-m2845}
+    partition: gpu
+    constraint: gpu
+    workdir: ${PSCRATCH:-/pscratch/sd}/splash
+    python: python
+    config_key: "module load conda; conda activate splash"
+    user_endpoint_config:
+      account: ${NERSC_ACCOUNT:-m2845}
+      partition: gpu
+      constraint: gpu
+      config_key: "module load conda; conda activate splash"

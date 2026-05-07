@@ -1,18 +1,17 @@
 # Autonomous Campaign
 
-Fully autonomous optimization loop. The Director queries available materials, plans a workflow, executes it, analyzes results, and decides what to try next—repeating until the objective is achieved or iteration limit reached. Campaign state is persisted for resumption.
+Fully autonomous optimization loop. `CoordinatorAgent` manages the campaign, `ExpGenerationAgent` proposes parameters and launches flows, and `EvaluatorAgent` analyzes results and decides whether to continue, converge, or fail. Campaign state is persisted for resumption.
 
 ```mermaid
 flowchart TB
-    A[Objective] --> B[Director]
-    B --> C[Query Data Service]
-    C --> D[Plan Iteration]
-    D --> E[Execute via Orchestrator]
-    E --> F[Analyze Results]
-    F --> G{Objective Met?}
-    G -->|No| H[Adjust Parameters]
-    H --> D
-    G -->|Yes| I[Campaign Complete]
+    A[Objective] --> B[CoordinatorAgent]
+    B --> C[ExpGenerationAgent]
+    C --> D[FlowRunnerClient]
+    D --> E[Orchestrator + Topical Agents]
+    E --> F[EvaluatorAgent]
+    F --> G{continue / converge / fail}
+    G -->|continue| C
+    G -->|converge| I[Campaign Complete]
 ```
 
 **Command:**
@@ -27,22 +26,16 @@ python -m src.main --campaign "achieve TBR > 1.1" --max-iterations 5
 [Main] Constraints: {'max_iterations': 5}
 [Runner] Launching agents for campaign...
 Using Anthropic provider
-[Director] Data service registered
 
 ============================================================
-[Director] Starting campaign: a3f7b2c1
-[Director] Objective: achieve TBR > 1.1
-[Director] Max iterations: 5
+[Coordinator] Starting campaign: a3f7b2c1
+[Coordinator] Objective: achieve TBR > 1.1
+[Coordinator] Max iterations: 5
 ============================================================
 
-[Director] === Iteration 1 ===
-[Director] Querying data service for available materials...
-[Data] Querying materials with constraints: {}
-[Data] Found 4 matching materials
-[Director] Found 4 materials in catalog
-[Director] Calling anthropic/claude-3-haiku-20240307...
-[Director] Response received (423 chars)
-[Director] Executing with parameters: {'temperature_kelvin': 773.0, 'blanket_material': 'Li4SiO4'}
+[Coordinator] === Iteration 1 ===
+[ExpGeneration] Generating candidate parameter sets...
+[ExpGeneration] Launching flow with parameters: {'temperature_kelvin': 773.0, 'blanket_material': 'Li4SiO4'}
 
 ============================================================
 [Orchestrator] Starting execution: iter1-9a8b7c6d...
@@ -53,18 +46,18 @@ Using Anthropic provider
 
 [Orchestrator] Execution completed: iter1-9a8b7c6d...
 
-[Director] Analyzing execution results...
-[Director] Analysis complete. Objective achieved: False
+[Evaluator] Analyzing execution results...
+[Evaluator] Analysis complete. Objective achieved: False
 
-[Director] === Iteration 2 ===
-[Director] Calling anthropic/claude-3-haiku-20240307...
-[Director] Response received (512 chars)
+[Coordinator] === Iteration 2 ===
+[Evaluator] Calling anthropic/claude-3-haiku-20240307...
+[Evaluator] Response received (512 chars)
 
 Decision: plan
 Reason: TBR 1.047 is below target 1.1. Increasing temperature should reduce retention.
 Next parameters: {'temperature_kelvin': 873}
 
-[Director] Executing with parameters: {'temperature_kelvin': 873}
+[ExpGeneration] Launching flow with parameters: {'temperature_kelvin': 873}
 
 ============================================================
 [Orchestrator] Starting execution: iter2-2d3e4f5g...
@@ -77,30 +70,30 @@ Next parameters: {'temperature_kelvin': 873}
 
 [Orchestrator] Execution completed: iter2-2d3e4f5g...
 
-[Director] Analyzing execution results...
-[Director] Analysis complete. Objective achieved: False
+[Evaluator] Analyzing execution results...
+[Evaluator] Analysis complete. Objective achieved: False
 TBR: 1.078
 
-[Director] === Iteration 3 ===
-[Director] Calling anthropic/claude-3-haiku-20240307...
+[Coordinator] === Iteration 3 ===
+[Evaluator] Calling anthropic/claude-3-haiku-20240307...
 
 Decision: plan
 Reason: TBR improving (1.047 → 1.078). Continue increasing temperature and try Li-6 enrichment.
 Next parameters: {'temperature_kelvin': 923, 'li6_enrichment': 0.30}
 Convergence metric: 0.78
 
-[Director] Executing with parameters: {'temperature_kelvin': 923, 'li6_enrichment': 0.30}
+[ExpGeneration] Launching flow with parameters: {'temperature_kelvin': 923, 'li6_enrichment': 0.30}
 
 [... workflow execution ...]
 
 [Neutronics] TBR: 1.342 +/- 0.1%
 [Chemistry] Retention fraction: 0.0654
 
-[Director] Analysis complete. Objective achieved: True
+[Evaluator] Analysis complete. Objective achieved: True
 TBR: 1.254
 
-[Director] === Iteration 4 ===
-[Director] Calling anthropic/claude-3-haiku-20240307...
+[Coordinator] === Iteration 4 ===
+[Evaluator] Calling anthropic/claude-3-haiku-20240307...
 
 Decision: converged
 Reason: TBR of 1.254 exceeds target of 1.1 with comfortable margin. Objective achieved.
@@ -108,11 +101,11 @@ Convergence metric: 1.0
 Iteration notes: Li-6 enrichment to 30% combined with 923K temperature yields optimal TBR.
 
 ============================================================
-[Director] Campaign complete: converged
-[Director] Iterations: 3
-[Director] Best TBR: 1.254
-[Director] Best parameters: {'temperature_kelvin': 923, 'li6_enrichment': 0.30}
-[Director] State saved to: campaigns/campaign-a3f7b2c1.json
+[Coordinator] Campaign complete: converged
+[Coordinator] Iterations: 3
+[Coordinator] Best TBR: 1.254
+[Coordinator] Best parameters: {'temperature_kelvin': 923, 'li6_enrichment': 0.30}
+[Coordinator] State saved to: campaigns/campaign-a3f7b2c1.json
 ============================================================
 
 ============================================================
@@ -164,16 +157,16 @@ The campaign state is persisted to `campaigns/campaign-a3f7b2c1.json`:
 }
 ```
 
-## What the Director Did
+## What the Campaign Agents Did
 
-1. **Queried the Data service** at the start of the campaign to get available materials
-2. **Received catalog**: Li4SiO4, Li2TiO3, Li2O, FLiBe with properties (lithium density, melting points)
-3. **Used catalog context** when deciding which materials and parameters to try
-4. **Iteratively optimized** based on results and available options
+1. **ExpGenerationAgent** proposed parameter sets from the objective and prior results
+2. **FlowRunnerClient** launched candidate flows through the selected execution backend
+3. **OrchestratorAgent** executed topical-agent physics steps for each parameter set
+4. **EvaluatorAgent** scored raw results, updated campaign state, and recommended continuation or convergence
 
-## What the Director Learned
+## What the Evaluator Learned
 
-Across iterations, the Director discovered:
+Across iterations, the Evaluator discovered:
 
 | Iteration | Temperature | Li-6 Enrichment | TBR | Action |
 |-----------|-------------|-----------------|-----|--------|

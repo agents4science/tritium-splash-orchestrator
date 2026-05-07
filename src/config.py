@@ -1,163 +1,165 @@
 """Configuration management for SPLASH.
 
-Supports configuration via:
-1. Config file (splash.yaml or ~/.splash/config.yaml)
-2. Environment variables (override config file)
+The configuration separates physics backends from flow execution backends:
 
-Config File Structure:
-    backends:
-      neutronics:
-        type: real      # surrogate | real | openmc
-        site: sophia    # local | sophia | polaris
-      chemistry:
-        type: real      # surrogate | real | mace
-        site: sophia
-      quantum:
-        type: real      # surrogate | real | pyscf
-        site: sophia
-      data:
-        type: real      # surrogate | real | mp
-        site: local
+- physics backends: surrogate, real, openmc, mace, pyscf, mp
+- execution backends: local, globus_compute, mcp_genesis
 
-    sites:
-      sophia:
-        endpoint: <uuid>
-        account: APSDataAnalysis
-        queue: by-gpu
-        config_key: null  # optional
-      polaris:
-        endpoint: <uuid>
-        account: <account>
-
-Environment Variables (override config file):
-    SPLASH_NEUTRONICS_TYPE: surrogate | real
-    SPLASH_NEUTRONICS_SITE: local | sophia
-    SPLASH_CHEMISTRY_TYPE: surrogate | real
-    SPLASH_CHEMISTRY_SITE: local | sophia
-    SPLASH_QUANTUM_TYPE: surrogate | real
-    SPLASH_QUANTUM_SITE: local | sophia
-    SPLASH_DATA_TYPE: surrogate | real
-    SPLASH_CONFIG: path to config file
-
-    # Legacy (still supported, maps to type=real, site=globus endpoint)
-    SPLASH_NEUTRONICS_BACKEND: surrogate | globus
-    GLOBUS_COMPUTE_ENDPOINT: endpoint UUID
-    GLOBUS_COMPUTE_ACCOUNT: PBS account
+Remote execution is opt-in. A missing config file yields a fully local
+configuration suitable for development and CI.
 """
 
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-# Optional YAML support
 try:
     import yaml
+
     YAML_AVAILABLE = True
 except ImportError:
     YAML_AVAILABLE = False
 
 
 BackendType = Literal["surrogate", "real", "openmc", "mace", "pyscf", "mp"]
-SiteName = Literal["local", "sophia", "polaris"]
+ExecutionBackend = Literal["local", "globus_compute", "mcp_genesis"]
+ExchangeType = Literal["local", "redis", "http", "cloud"]
+SiteKind = Literal["local", "globus_compute", "mcp_genesis"]
 
 
 @dataclass
 class SiteConfig:
-    """Configuration for a remote execution site."""
+    """Configuration for an execution site."""
+
     name: str
-    endpoint: str
+    kind: SiteKind = "globus_compute"
+    facility: str = "other"
+    system: str | None = None
+    endpoint: str | None = None
+    mcp_server_url: str | None = None
+    scheduler: str = "local"
     account: str | None = None
-    queue: str = "by-gpu"
+    queue: str | None = None
+    partition: str | None = None
+    constraint: str | None = None
     config_key: str | None = None
+    worker_init: str | None = None
+    workdir: str | None = None
+    python: str = "python"
+    env: dict[str, str] = field(default_factory=dict)
+    user_endpoint_config: dict[str, Any] = field(default_factory=dict)
+    submit_kwargs: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def display_label(self) -> str:
+        system = (self.system or self.name).capitalize()
+        facility = self.facility.upper() if self.facility else "other"
+        return f"{system} @ {facility}" if facility != "OTHER" else system
 
 
 @dataclass
 class BackendConfig:
-    """Configuration for a single backend."""
+    """Configuration for a physics backend."""
+
     type: BackendType = "surrogate"
-    site: SiteName = "local"
+    site: str = "local"
 
 
 @dataclass
 class WorkflowConfig:
     """Configuration for workflow behavior."""
+
     dft_accuracy_threshold: float = 0.95
     uncertainty_threshold: float = 0.02
-    always_run_quantum: bool = False  # If True, skip threshold checks
+    always_run_quantum: bool = False
 
 
-ExchangeType = Literal["local", "redis", "http", "cloud"]
+@dataclass
+class ExecutionConfig:
+    """Configuration for candidate flow execution."""
+
+    backend: ExecutionBackend = "local"
+    default_site: str = "local"
+    flow_timeout_s: float = 3600.0
+    poll_interval_s: float = 30.0
+    max_parallel_flows: int = 1
 
 
 @dataclass
 class ExchangeConfig:
-    """Configuration for distributed agent exchange."""
+    """Configuration for Academy agent exchange."""
+
     type: ExchangeType = "local"
     host: str = "localhost"
     port: int = 6379
-    # Cloud exchange settings
     url: str = "https://exchange.academy-agents.org"
     auth: str = "globus"
 
 
 @dataclass
 class AgentPlacementConfig:
-    """Configuration for where each agent runs."""
-    director: SiteName = "local"
-    orchestrator: SiteName = "local"
-    data: SiteName = "local"
-    neutronics: SiteName = "local"
-    chemistry: SiteName = "local"
-    quantum: SiteName = "local"
+    """Configuration for where each Academy agent runs."""
+
+    coordinator: str = "local"
+    exp_generation: str = "local"
+    evaluator: str = "local"
+    director: str = "local"
+    orchestrator: str = "local"
+    data: str = "local"
+    neutronics: str = "local"
+    chemistry: str = "local"
+    quantum: str = "local"
 
 
 @dataclass
 class SplashConfig:
     """Complete SPLASH configuration."""
 
-    # Backend configurations
     neutronics: BackendConfig = field(default_factory=BackendConfig)
     chemistry: BackendConfig = field(default_factory=BackendConfig)
     quantum: BackendConfig = field(default_factory=BackendConfig)
     data: BackendConfig = field(default_factory=BackendConfig)
 
-    # Workflow settings
     workflow: WorkflowConfig = field(default_factory=WorkflowConfig)
-
-    # Distributed execution settings
+    execution: ExecutionConfig = field(default_factory=ExecutionConfig)
     exchange: ExchangeConfig = field(default_factory=ExchangeConfig)
     agents: AgentPlacementConfig = field(default_factory=AgentPlacementConfig)
-
-    # Site configurations
     sites: dict[str, SiteConfig] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        self.sites.setdefault(
+            "local",
+            SiteConfig(
+                name="local",
+                kind="local",
+                facility="local",
+                system="local",
+                scheduler="local",
+            ),
+        )
+
     def get_site(self, name: str) -> SiteConfig | None:
-        """Get site configuration by name."""
         return self.sites.get(name)
 
 
-# Global config instance
 _config: SplashConfig | None = None
 
 
 def _find_config_file() -> Path | None:
-    """Find config file in standard locations."""
-    # Check environment variable first
     env_path = os.environ.get("SPLASH_CONFIG")
     if env_path:
         path = Path(env_path)
         if path.exists():
             return path
 
-    # Check current directory
     local_path = Path("splash.yaml")
     if local_path.exists():
         return local_path
 
-    # Check home directory
     home_path = Path.home() / ".splash" / "config.yaml"
     if home_path.exists():
         return home_path
@@ -166,7 +168,6 @@ def _find_config_file() -> Path | None:
 
 
 def _load_yaml_config(path: Path) -> dict:
-    """Load configuration from YAML file."""
     if not YAML_AVAILABLE:
         print(f"[Config] Warning: PyYAML not installed, cannot load {path}")
         return {}
@@ -175,8 +176,38 @@ def _load_yaml_config(path: Path) -> dict:
         return yaml.safe_load(f) or {}
 
 
+_ENV_REF = re.compile(r"\$\{([^}:]+)(?::-(.*?))?\}")
+
+
+def _expand_env(value: Any, *, strict: bool = False) -> Any:
+    """Expand ${VAR} and ${VAR:-default} references in config values."""
+
+    if isinstance(value, str):
+
+        def replace(match: re.Match[str]) -> str:
+            name = match.group(1)
+            default = match.group(2)
+            env_value = os.environ.get(name)
+            if env_value is not None:
+                return env_value
+            if default is not None:
+                return default
+            if strict:
+                raise ValueError(f"Missing required environment variable: {name}")
+            return match.group(0)
+
+        return _ENV_REF.sub(replace, value)
+
+    if isinstance(value, dict):
+        return {k: _expand_env(v, strict=strict) for k, v in value.items()}
+
+    if isinstance(value, list):
+        return [_expand_env(v, strict=strict) for v in value]
+
+    return value
+
+
 def _parse_backend_config(data: dict, name: str) -> BackendConfig:
-    """Parse backend configuration from dict."""
     backend_data = data.get("backends", {}).get(name, {})
     return BackendConfig(
         type=backend_data.get("type", "surrogate"),
@@ -185,7 +216,6 @@ def _parse_backend_config(data: dict, name: str) -> BackendConfig:
 
 
 def _parse_workflow_config(data: dict) -> WorkflowConfig:
-    """Parse workflow configuration from dict."""
     workflow_data = data.get("workflow", {})
     return WorkflowConfig(
         dft_accuracy_threshold=workflow_data.get("dft_accuracy_threshold", 0.95),
@@ -194,38 +224,103 @@ def _parse_workflow_config(data: dict) -> WorkflowConfig:
     )
 
 
-def _parse_sites(data: dict) -> dict[str, SiteConfig]:
-    """Parse site configurations from dict."""
-    sites = {}
-    sites_data = data.get("sites", {})
+def _normalise_backend(name: str) -> ExecutionBackend:
+    value = name.replace("-", "_")
+    if value == "mcp":
+        value = "mcp_genesis"
+    if value not in {"local", "globus_compute", "mcp_genesis"}:
+        raise ValueError(
+            f"Unknown execution backend {name!r}; expected local, globus_compute, or mcp_genesis"
+        )
+    return value  # type: ignore[return-value]
 
-    for name, site_data in sites_data.items():
-        if isinstance(site_data, dict):
-            sites[name] = SiteConfig(
-                name=name,
-                endpoint=site_data.get("endpoint", ""),
-                account=site_data.get("account"),
-                queue=site_data.get("queue", "by-gpu"),
-                config_key=site_data.get("config_key"),
-            )
+
+def _parse_execution_config(data: dict) -> ExecutionConfig:
+    execution_data = data.get("execution", {})
+    return ExecutionConfig(
+        backend=_normalise_backend(execution_data.get("backend", "local")),
+        default_site=execution_data.get("default_site", "local"),
+        flow_timeout_s=float(execution_data.get("flow_timeout_s", 3600.0)),
+        poll_interval_s=float(execution_data.get("poll_interval_s", 30.0)),
+        max_parallel_flows=int(execution_data.get("max_parallel_flows", 1)),
+    )
+
+
+def _infer_site_kind(name: str, site_data: dict) -> SiteKind:
+    if name == "local":
+        return "local"
+    if site_data.get("kind"):
+        return _normalise_backend(str(site_data["kind"]))  # type: ignore[return-value]
+    if site_data.get("mcp_server_url"):
+        return "mcp_genesis"
+    return "globus_compute"
+
+
+def _parse_sites(data: dict) -> dict[str, SiteConfig]:
+    sites = {
+        "local": SiteConfig(
+            name="local",
+            kind="local",
+            facility="local",
+            system="local",
+            scheduler="local",
+        )
+    }
+
+    for name, raw_site_data in data.get("sites", {}).items():
+        if not isinstance(raw_site_data, dict):
+            continue
+        site_data = _expand_env(raw_site_data)
+        kind = _infer_site_kind(name, site_data)
+        user_endpoint_config = dict(site_data.get("user_endpoint_config", {}) or {})
+        submit_kwargs = dict(site_data.get("submit_kwargs", {}) or {})
+
+        # Preserve legacy top-level fields for Globus endpoint config.
+        for key in ("account", "queue", "partition", "constraint", "config_key"):
+            if site_data.get(key) is not None and key not in user_endpoint_config:
+                user_endpoint_config[key] = site_data[key]
+
+        sites[name] = SiteConfig(
+            name=name,
+            kind=kind,
+            facility=site_data.get("facility", "other"),
+            system=site_data.get("system", name),
+            endpoint=site_data.get("endpoint"),
+            mcp_server_url=site_data.get("mcp_server_url"),
+            scheduler=site_data.get("scheduler", "local" if kind == "local" else "slurm"),
+            account=site_data.get("account"),
+            queue=site_data.get("queue"),
+            partition=site_data.get("partition"),
+            constraint=site_data.get("constraint"),
+            config_key=site_data.get("config_key"),
+            worker_init=site_data.get("worker_init"),
+            workdir=site_data.get("workdir"),
+            python=site_data.get("python", "python"),
+            env=dict(site_data.get("env", {}) or {}),
+            user_endpoint_config=user_endpoint_config,
+            submit_kwargs=submit_kwargs,
+        )
 
     return sites
 
 
 def _parse_exchange_config(data: dict) -> ExchangeConfig:
-    """Parse exchange configuration from dict."""
     exchange_data = data.get("exchange", {})
     return ExchangeConfig(
         type=exchange_data.get("type", "local"),
         host=exchange_data.get("host", "localhost"),
-        port=exchange_data.get("port", 6379),
+        port=int(exchange_data.get("port", 6379)),
+        url=exchange_data.get("url", "https://exchange.academy-agents.org"),
+        auth=exchange_data.get("auth", "globus"),
     )
 
 
 def _parse_agents_config(data: dict) -> AgentPlacementConfig:
-    """Parse agent placement configuration from dict."""
     agents_data = data.get("agents", {})
     return AgentPlacementConfig(
+        coordinator=agents_data.get("coordinator", "local"),
+        exp_generation=agents_data.get("exp_generation", "local"),
+        evaluator=agents_data.get("evaluator", "local"),
         director=agents_data.get("director", "local"),
         orchestrator=agents_data.get("orchestrator", "local"),
         data=agents_data.get("data", "local"),
@@ -236,70 +331,81 @@ def _parse_agents_config(data: dict) -> AgentPlacementConfig:
 
 
 def _apply_env_overrides(config: SplashConfig) -> None:
-    """Apply environment variable overrides to config."""
-
-    # Backend type overrides
     for backend_name in ["neutronics", "chemistry", "quantum", "data"]:
         backend = getattr(config, backend_name)
 
-        # New-style env vars: SPLASH_NEUTRONICS_TYPE, SPLASH_NEUTRONICS_SITE
         type_env = os.environ.get(f"SPLASH_{backend_name.upper()}_TYPE")
         site_env = os.environ.get(f"SPLASH_{backend_name.upper()}_SITE")
+        legacy_env = os.environ.get(f"SPLASH_{backend_name.upper()}_BACKEND")
 
         if type_env:
             backend.type = type_env.lower()
         if site_env:
             backend.site = site_env.lower()
-
-        # Legacy env vars: SPLASH_NEUTRONICS_BACKEND=globus
-        legacy_env = os.environ.get(f"SPLASH_{backend_name.upper()}_BACKEND")
         if legacy_env:
             if legacy_env.lower() == "globus":
                 backend.type = "real"
-                backend.site = "sophia"  # Default remote site
+                backend.site = config.execution.default_site
             elif legacy_env.lower() == "surrogate":
                 backend.type = "surrogate"
                 backend.site = "local"
             else:
-                # Specific backend name (openmc, mace, pyscf, mp)
                 backend.type = legacy_env.lower()
 
-    # Site overrides from legacy env vars
+    backend_env = os.environ.get("SPLASH_EXECUTION_BACKEND")
+    site_env = os.environ.get("SPLASH_SITE")
+    if backend_env:
+        config.execution.backend = _normalise_backend(backend_env)
+    if site_env:
+        config.execution.default_site = site_env
+
     endpoint = os.environ.get("GLOBUS_COMPUTE_ENDPOINT")
     account = os.environ.get("GLOBUS_COMPUTE_ACCOUNT")
-    queue = os.environ.get("GLOBUS_COMPUTE_QUEUE", "by-gpu")
+    queue = os.environ.get("GLOBUS_COMPUTE_QUEUE")
     config_key = os.environ.get("GLOBUS_COMPUTE_CONFIG_KEY")
-
     if endpoint:
-        # Create/update sophia site from env vars
-        config.sites["sophia"] = SiteConfig(
-            name="sophia",
+        site_name = config.execution.default_site
+        config.sites[site_name] = SiteConfig(
+            name=site_name,
+            kind="globus_compute",
+            facility="other",
+            system=site_name,
             endpoint=endpoint,
             account=account,
             queue=queue,
             config_key=config_key,
+            user_endpoint_config={
+                k: v
+                for k, v in {
+                    "account": account,
+                    "queue": queue,
+                    "config_key": config_key,
+                }.items()
+                if v
+            },
+        )
+
+    mcp_url = os.environ.get("SPLASH_MCP_SERVER_URL")
+    if mcp_url:
+        site_name = config.execution.default_site
+        existing = config.sites.get(site_name)
+        config.sites[site_name] = SiteConfig(
+            name=site_name,
+            kind="mcp_genesis",
+            facility=existing.facility if existing else "other",
+            system=existing.system if existing else site_name,
+            mcp_server_url=mcp_url,
         )
 
 
 def load_config(reload: bool = False) -> SplashConfig:
-    """Load and return the SPLASH configuration.
+    """Load and cache the SPLASH configuration."""
 
-    Configuration is loaded once and cached. Use reload=True to force reload.
-
-    Priority (highest to lowest):
-    1. Environment variables
-    2. Config file (splash.yaml or ~/.splash/config.yaml)
-    3. Defaults (surrogate, local)
-    """
     global _config
-
     if _config is not None and not reload:
         return _config
 
-    # Start with defaults
     config = SplashConfig()
-
-    # Load from config file if available
     config_path = _find_config_file()
     if config_path:
         print(f"[Config] Loading from {config_path}")
@@ -310,78 +416,67 @@ def load_config(reload: bool = False) -> SplashConfig:
         config.quantum = _parse_backend_config(data, "quantum")
         config.data = _parse_backend_config(data, "data")
         config.workflow = _parse_workflow_config(data)
+        config.execution = _parse_execution_config(data)
         config.exchange = _parse_exchange_config(data)
         config.agents = _parse_agents_config(data)
         config.sites = _parse_sites(data)
 
-    # Apply environment variable overrides
     _apply_env_overrides(config)
-
     _config = config
     return config
 
 
 def get_config() -> SplashConfig:
-    """Get the current configuration (loads if not already loaded)."""
     return load_config()
 
 
 def reset_config() -> None:
-    """Reset configuration to force reload on next access."""
     global _config
     _config = None
 
 
 def get_backend_config(backend_name: str) -> BackendConfig:
-    """Get configuration for a specific backend."""
-    config = get_config()
-    return getattr(config, backend_name, BackendConfig())
+    return getattr(get_config(), backend_name, BackendConfig())
 
 
 def get_site_config(site_name: str) -> SiteConfig | None:
-    """Get configuration for a specific site."""
-    config = get_config()
-    return config.get_site(site_name)
+    return get_config().get_site(site_name)
 
 
 def get_workflow_config() -> WorkflowConfig:
-    """Get workflow configuration."""
-    config = get_config()
-    return config.workflow
+    return get_config().workflow
+
+
+def get_execution_config() -> ExecutionConfig:
+    return get_config().execution
 
 
 def is_remote(backend_name: str) -> bool:
-    """Check if a backend is configured to run remotely."""
-    backend = get_backend_config(backend_name)
-    return backend.site != "local"
+    return get_backend_config(backend_name).site != "local"
 
 
 def get_endpoint_for_backend(backend_name: str) -> str | None:
-    """Get the Globus Compute endpoint for a backend."""
     backend = get_backend_config(backend_name)
     if backend.site == "local":
         return None
-
     site = get_site_config(backend.site)
     return site.endpoint if site else None
 
 
 def get_exchange_config() -> ExchangeConfig:
-    """Get exchange configuration for distributed execution."""
-    config = get_config()
-    return config.exchange
+    return get_config().exchange
 
 
 def get_agent_placement() -> AgentPlacementConfig:
-    """Get agent placement configuration."""
-    config = get_config()
-    return config.agents
+    return get_config().agents
 
 
 def get_agent_placement_dict() -> dict[str, str]:
-    """Get agent placement as simple dict."""
     placement = get_agent_placement()
     return {
+        "coordinator": placement.coordinator,
+        "exp_generation": placement.exp_generation,
+        "evaluator": placement.evaluator,
         "director": placement.director,
         "orchestrator": placement.orchestrator,
         "data": placement.data,
@@ -391,64 +486,196 @@ def get_agent_placement_dict() -> dict[str, str]:
     }
 
 
-# Site availability tracking
+def get_sites_for_backend(backend_name: str) -> list[str]:
+    site = get_backend_config(backend_name).site
+    return [] if site == "local" else [site]
+
+
+def update_config_from_cli(args: Any) -> SplashConfig:
+    """Apply CLI overrides to the cached config and return it."""
+
+    config = load_config(reload=True)
+
+    backend = getattr(args, "execution_backend", None)
+    if backend:
+        config.execution.backend = _normalise_backend(backend)
+
+    site = getattr(args, "site", None)
+    if site:
+        config.execution.default_site = site
+
+    if getattr(args, "globus_endpoint", None):
+        site_name = config.execution.default_site
+        site_config = config.sites.get(site_name) or SiteConfig(name=site_name)
+        site_config.kind = "globus_compute"
+        site_config.endpoint = args.globus_endpoint
+        config.sites[site_name] = site_config
+
+    if getattr(args, "mcp_server_url", None):
+        site_name = config.execution.default_site
+        site_config = config.sites.get(site_name) or SiteConfig(name=site_name, kind="mcp_genesis")
+        site_config.kind = "mcp_genesis"
+        site_config.mcp_server_url = args.mcp_server_url
+        config.sites[site_name] = site_config
+
+    for attr, field_name in [
+        ("account", "account"),
+        ("queue", "queue"),
+        ("partition", "partition"),
+        ("config_key", "config_key"),
+    ]:
+        value = getattr(args, attr, None)
+        if value:
+            site_config = config.sites.setdefault(
+                config.execution.default_site,
+                SiteConfig(name=config.execution.default_site),
+            )
+            setattr(site_config, field_name, value)
+            site_config.user_endpoint_config[field_name] = value
+
+    exchange_type = getattr(args, "exchange", None)
+    if exchange_type:
+        config.exchange.type = exchange_type
+    exchange_url = getattr(args, "exchange_url", None)
+    if exchange_url:
+        config.exchange.url = exchange_url
+
+    for placement in getattr(args, "agent_placement", None) or []:
+        if "=" not in placement:
+            raise ValueError(f"Invalid --agent-placement {placement!r}; expected AGENT=SITE")
+        agent, placement_site = placement.split("=", 1)
+        if not hasattr(config.agents, agent):
+            raise ValueError(f"Unknown agent in --agent-placement: {agent}")
+        setattr(config.agents, agent, placement_site)
+
+    remote_agents = getattr(args, "remote_agents", None)
+    if remote_agents:
+        for agent in [a.strip() for a in remote_agents.split(",") if a.strip()]:
+            if not hasattr(config.agents, agent):
+                raise ValueError(f"Unknown agent in --remote-agents: {agent}")
+            setattr(config.agents, agent, config.execution.default_site)
+
+    validate_config(config)
+    global _config
+    _config = config
+    return config
+
+
+def validate_config(config: SplashConfig | None = None) -> None:
+    """Validate selected execution settings."""
+
+    config = config or get_config()
+    selected_site = config.sites.get(config.execution.default_site)
+
+    if config.execution.backend == "local":
+        return
+
+    if selected_site is None:
+        raise ValueError(f"Execution site {config.execution.default_site!r} is not defined")
+
+    if config.execution.backend == "globus_compute":
+        if selected_site.kind != "globus_compute":
+            raise ValueError(
+                f"Site {selected_site.name!r} is kind={selected_site.kind}, not globus_compute"
+            )
+        if not selected_site.endpoint:
+            raise ValueError(
+                f"Globus Compute execution requires an endpoint for site {selected_site.name!r}"
+            )
+        _ensure_no_unexpanded_env(
+            selected_site.endpoint,
+            f"sites.{selected_site.name}.endpoint",
+        )
+
+    if config.execution.backend == "mcp_genesis":
+        if selected_site.kind != "mcp_genesis":
+            raise ValueError(
+                f"Site {selected_site.name!r} is kind={selected_site.kind}, not mcp_genesis"
+            )
+        if not selected_site.mcp_server_url:
+            raise ValueError(
+                f"MCP Genesis execution requires mcp_server_url for site {selected_site.name!r}"
+            )
+        _ensure_no_unexpanded_env(
+            selected_site.mcp_server_url,
+            f"sites.{selected_site.name}.mcp_server_url",
+        )
+
+    placement = config.agents
+    placement_dict = {
+        "coordinator": placement.coordinator,
+        "exp_generation": placement.exp_generation,
+        "evaluator": placement.evaluator,
+        "director": placement.director,
+        "orchestrator": placement.orchestrator,
+        "data": placement.data,
+        "neutronics": placement.neutronics,
+        "chemistry": placement.chemistry,
+        "quantum": placement.quantum,
+    }
+    remote_globus_agents = [
+        agent
+        for agent, site_name in placement_dict.items()
+        if (site := config.sites.get(site_name)) and site.kind == "globus_compute"
+    ]
+    if remote_globus_agents and config.exchange.type == "local":
+        raise ValueError(
+            "Remote Globus Compute agent placement requires exchange.type to be cloud, "
+            "http, or redis; local exchange cannot cross processes/sites"
+        )
+
+
+def _ensure_no_unexpanded_env(value: str, field_name: str) -> None:
+    match = _ENV_REF.search(value)
+    if match:
+        raise ValueError(
+            f"{field_name} references unset environment variable {match.group(1)!r}"
+        )
+
+
 _available_sites: dict[str, bool] | None = None
 
 
 def _ping_function() -> str:
-    """Simple function to test endpoint connectivity."""
     return "pong"
 
 
 def check_site_availability(timeout: float = 30.0, verbose: bool = True) -> dict[str, dict]:
-    """Probe all configured sites to check availability.
+    """Probe configured Globus Compute sites."""
 
-    Submits a simple ping function to each Globus Compute endpoint and
-    waits for a response. Sites that don't respond within the timeout
-    are marked as unavailable.
-
-    Args:
-        timeout: Maximum seconds to wait for each site (default: 30)
-        verbose: Print status messages during probing
-
-    Returns:
-        Dict mapping site name to status:
-        {
-            "polaris": {"available": True, "latency_ms": 1234, "endpoint": "..."},
-            "sophia": {"available": False, "error": "timeout", "endpoint": "..."},
-        }
-    """
     global _available_sites
-
     config = get_config()
-    results = {}
+    results: dict[str, dict] = {}
+    globus_sites = {
+        name: site
+        for name, site in config.sites.items()
+        if name != "local" and site.kind == "globus_compute"
+    }
 
-    if not config.sites:
+    if not globus_sites:
         if verbose:
-            print("[Sites] No remote sites configured")
+            print("[Sites] No Globus Compute sites configured")
         return results
 
     try:
-        from globus_compute_sdk import Executor
-        from globus_compute_sdk.serialize import ComputeSerializer, CombinedCode
         from concurrent.futures import TimeoutError as FuturesTimeoutError
         import time
         import warnings
+
+        from globus_compute_sdk import Executor
+        from globus_compute_sdk.serialize import CombinedCode, ComputeSerializer
     except ImportError:
         if verbose:
             print("[Sites] Globus Compute SDK not installed, skipping site checks")
         return results
 
-    # Suppress Globus SDK warnings about Python/Dill version mismatches
     warnings.filterwarnings("ignore", module="globus_compute_sdk")
-
-    # Create serializer matching what the backends use
     serializer = ComputeSerializer(strategy_code=CombinedCode())
 
     if verbose:
-        print(f"[Sites] Probing {len(config.sites)} site(s) with {timeout}s timeout...")
+        print(f"[Sites] Probing {len(globus_sites)} Globus Compute site(s)...")
 
-    for site_name, site_config in config.sites.items():
+    for site_name, site_config in globus_sites.items():
         if not site_config.endpoint:
             results[site_name] = {
                 "available": False,
@@ -463,23 +690,13 @@ def check_site_availability(timeout: float = 30.0, verbose: bool = True) -> dict
 
         start_time = time.time()
         try:
-            # Build user_endpoint_config from site settings
-            user_endpoint_config = {}
-            if site_config.account:
-                user_endpoint_config["account"] = site_config.account
-            if site_config.queue:
-                user_endpoint_config["queue"] = site_config.queue
-            if site_config.config_key:
-                user_endpoint_config["config_key"] = site_config.config_key
-
             with Executor(
                 endpoint_id=site_config.endpoint,
-                user_endpoint_config=user_endpoint_config if user_endpoint_config else None,
+                user_endpoint_config=site_config.user_endpoint_config or None,
                 serializer=serializer,
             ) as executor:
                 future = executor.submit(_ping_function)
                 result = future.result(timeout=timeout)
-
                 latency_ms = (time.time() - start_time) * 1000
                 results[site_name] = {
                     "available": result == "pong",
@@ -488,7 +705,6 @@ def check_site_availability(timeout: float = 30.0, verbose: bool = True) -> dict
                 }
                 if verbose:
                     print(f"OK ({latency_ms:.0f}ms)")
-
         except FuturesTimeoutError:
             results[site_name] = {
                 "available": False,
@@ -496,15 +712,11 @@ def check_site_availability(timeout: float = 30.0, verbose: bool = True) -> dict
                 "endpoint": site_config.endpoint,
             }
             if verbose:
-                print(f"TIMEOUT")
-
-        except Exception as e:
-            # Classify common errors for cleaner display
-            error_str = str(e).lower()
+                print("TIMEOUT")
+        except Exception as exc:
+            error_str = str(exc).lower()
             if "timeout" in error_str:
                 error_msg = "timeout"
-            elif "connection" in error_str and "refused" in error_str:
-                error_msg = "connection refused"
             elif "unauthorized" in error_str or "401" in error_str:
                 error_msg = "auth failed"
             elif "not found" in error_str or "404" in error_str:
@@ -512,8 +724,7 @@ def check_site_availability(timeout: float = 30.0, verbose: bool = True) -> dict
             elif "offline" in error_str:
                 error_msg = "endpoint offline"
             else:
-                # Extract just the exception type for unknown errors
-                error_msg = type(e).__name__
+                error_msg = type(exc).__name__
             results[site_name] = {
                 "available": False,
                 "error": error_msg,
@@ -522,53 +733,25 @@ def check_site_availability(timeout: float = 30.0, verbose: bool = True) -> dict
             if verbose:
                 print(f"ERROR: {error_msg}")
 
-    # Cache results
     _available_sites = {name: r["available"] for name, r in results.items()}
-
     return results
 
 
 def get_available_sites() -> dict[str, bool] | None:
-    """Get cached site availability results.
-
-    Returns None if check_site_availability() hasn't been called yet.
-    """
     return _available_sites
 
 
 def is_site_available(site_name: str) -> bool:
-    """Check if a specific site is available.
-
-    Returns True if:
-    - Site availability hasn't been checked yet (optimistic)
-    - Site was checked and is available
-
-    Returns False only if site was checked and found unavailable.
-    """
     if _available_sites is None:
-        return True  # Optimistic if not checked
+        return True
     return _available_sites.get(site_name, True)
 
 
 def get_fallback_site(preferred_site: str) -> str:
-    """Get the best available site, falling back if preferred is unavailable.
-
-    Args:
-        preferred_site: The site to use if available
-
-    Returns:
-        preferred_site if available, otherwise first available site,
-        otherwise "local" as final fallback.
-    """
-    if _available_sites is None:
-        return preferred_site  # Not checked, use preferred
-
-    if _available_sites.get(preferred_site, False):
+    if is_site_available(preferred_site):
         return preferred_site
-
-    # Find first available site
-    for site_name, available in _available_sites.items():
-        if available:
-            return site_name
-
-    return "local"  # Final fallback
+    if _available_sites:
+        for site, available in _available_sites.items():
+            if available:
+                return site
+    return "local"

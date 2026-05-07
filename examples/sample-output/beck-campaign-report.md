@@ -24,13 +24,13 @@ This executes Beck's cyclic tritium optimization workflow with:
 
 - **MACE neural network chemistry**: Uses the mace-mp-0 foundation model for accurate binding energy calculations (~95% DFT accuracy)
 - **Materials Project data**: Real computed properties for FLiBe from MP (LiF: mp-1138, BeF2: mp-1778)
-- **GPT-4 LLM director**: Sophisticated multi-objective reasoning for parameter optimization
+- **GPT-4 LLM evaluator**: Sophisticated multi-objective reasoning for result analysis and continuation decisions
 - **4 optimization cycles**: Converged successfully before the 5-cycle limit
 
 The campaign demonstrates:
 
 - **Multi-stage execution**: Each cycle runs through all six stages (screening, chemistry, quantum, quantum_ml, optimization, additives)
-- **LLM-driven decisions**: The DirectorAgent (GPT-4) analyzes results after each cycle and decides whether to continue, converge, or fail
+- **LLM-driven decisions**: The EvaluatorAgent (GPT-4) analyzes results after each cycle and decides whether to continue, converge, or fail
 - **Parameter adaptation**: The LLM intelligently adjusts Li-6 enrichment, temperature, and Be concentration
 - **Real materials data**: Properties from Materials Project flow into physics calculations
 
@@ -80,7 +80,7 @@ Shows how parameters evolved across cycles and the resulting metrics. Each row r
 | 3 | 35.0% | 875K | 0.75% | 93.1% | 1.161 | continue_cycle |
 | 4 | 36.0% | 875K | 0.85% | 93.1% | 1.168 | converged |
 
-**Interpretation**: GPT-4 recognized that initial parameters were producing acceptable but sub-optimal TBR. It increased Li-6 enrichment (30% → 36%) and temperature (850K → 875K) to improve TBR while raising Be concentration to maintain high T2 yield. The optimization converged at cycle 4 with TBR=1.168 (above the 1.05 threshold).
+**Interpretation**: The evaluator recognized that initial parameters were producing acceptable but sub-optimal TBR. It recommended increasing Li-6 enrichment (30% -> 36%) and temperature (850K -> 875K) to improve TBR while raising Be concentration to maintain high T2 yield. The optimization converged at cycle 4 with TBR=1.168 (above the 1.05 threshold).
 
 ---
 
@@ -132,7 +132,7 @@ T0: [#.......................................] 2.0%
 
 ## LLM Reasoning (per cycle)
 
-The DirectorAgent's decision after each cycle: whether to continue, converge, or fail. Includes GPT-4's reasoning and recommended parameter changes.
+The EvaluatorAgent's decision after each cycle: whether to continue, converge, or fail. Includes GPT-4's reasoning and recommended parameter changes.
 
 ### Cycle 1
 

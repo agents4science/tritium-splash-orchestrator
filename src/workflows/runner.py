@@ -241,14 +241,14 @@ async def run_with_analysis(
         neutronics = wrap_handle(await manager.launch(NeutronicsAgent), "neutronics")
         chemistry = wrap_handle(await manager.launch(ChemistryAgent), "chemistry")
         data = wrap_handle(await manager.launch(DataAgent), "data")
-        director = wrap_handle(await manager.launch(DirectorAgent), "director")
+        evaluator = wrap_handle(
+            await manager.launch(EvaluatorAgent(verbose=verbose, log_llm=log_llm)),
+            "evaluator",
+        )
 
-        # Configure director and register services
-        await director.configure(verbose=verbose, log_llm=log_llm)
         await orchestrator.register_service("neutronics", neutronics)
         await orchestrator.register_service("chemistry", chemistry)
         await orchestrator.register_service("data", data)
-        await director.set_data_service(data)
 
         # Execute composition
         execution_result = await orchestrator.execute_composition(
@@ -256,8 +256,7 @@ async def run_with_analysis(
             parameters=parameters,
         )
 
-        # Analyze results
-        analysis = await director.analyze_results(
+        analysis = await evaluator.analyze_results(
             execution_result=execution_result,
             objective=objective,
         )
@@ -276,67 +275,18 @@ async def run_campaign(
     verbose: bool = True,
     log_llm: bool = True,
 ) -> dict:
-    """Run an autonomous optimization campaign.
-
-    .. deprecated::
-        The CLI no longer calls this function. Use run_coordinator_campaign() instead,
-        which routes through the new CoordinatorAgent → ExpGenerationAgent →
-        DirectorAgent.run_inner_loop() → EvaluatorAgent architecture.
-        This function remains for direct programmatic callers only.
-
-    Iteratively plans, executes, and analyzes workflows until the
-    objective is achieved or constraints are exhausted.
-
-    Args:
-        objective: Goal to achieve (e.g., "achieve TBR > 1.1")
-        constraints: Limits (max_iterations, parameter ranges, etc.)
-        base_composition_path: Optional starting composition to modify
-        campaign_dir: Directory for campaign state persistence
-        verbose: Enable verbose output
-        log_llm: Log full LLM prompts and responses
-
-    Returns:
-        Campaign result with final state and best parameters
-    """
-    async with await Manager.from_exchange_factory(
-        factory=LocalExchangeFactory(),
-    ) as manager:
-        # Wrap entire campaign in a parent trace span
-        async with trace_workflow(
-            f"campaign.{objective[:30]}",
-            {
-                "campaign.objective": objective,
-                "campaign.max_iterations": constraints.get("max_iterations", 10) if constraints else 10,
-            },
-        ):
-            # Launch all agents
-            if verbose:
-                print("[Runner] Launching agents for campaign...")
-            orchestrator = wrap_handle(await manager.launch(OrchestratorAgent), "orchestrator")
-            neutronics = wrap_handle(await manager.launch(NeutronicsAgent), "neutronics")
-            chemistry = wrap_handle(await manager.launch(ChemistryAgent), "chemistry")
-            data = wrap_handle(await manager.launch(DataAgent), "data")
-            director = wrap_handle(await manager.launch(DirectorAgent), "director")
-
-            # Configure director and register services
-            await director.configure(verbose=verbose, log_llm=log_llm)
-            await orchestrator.register_service("neutronics", neutronics)
-            await orchestrator.register_service("chemistry", chemistry)
-            await orchestrator.register_service("data", data)
-
-            # Register orchestrator and data service with director
-            await director.set_orchestrator(orchestrator)
-            await director.set_data_service(data)
-
-            # Run the campaign
-            result = await director.run_campaign(
-                objective=objective,
-                constraints=constraints,
-                campaign_dir=campaign_dir,
-                base_composition_path=base_composition_path,
-            )
-
-            return result
+    """Compatibility wrapper for the coordinator/evaluator campaign path."""
+    constraints = dict(constraints or {})
+    constraints.setdefault("objective_description", objective)
+    if "max_iterations" in constraints and "max_cycles" not in constraints:
+        constraints["max_cycles"] = constraints["max_iterations"]
+    return await run_coordinator_campaign(
+        constraints=constraints,
+        campaign_dir=campaign_dir,
+        n_parallel=1,
+        verbose=verbose,
+        log_llm=log_llm,
+    )
 
 
 def print_analysis(analysis: dict) -> None:
@@ -385,8 +335,8 @@ async def run_beck_workflow(
 
     .. deprecated::
         The CLI no longer calls this function. Use run_coordinator_campaign() instead,
-        which routes through the new CoordinatorAgent → ExpGenerationAgent →
-        DirectorAgent.run_inner_loop() → EvaluatorAgent architecture.
+        which routes through CoordinatorAgent → ExpGenerationAgent →
+        topical inner flows → EvaluatorAgent.
         This function remains for direct programmatic callers only.
 
     Implements the 6-stage cyclic workflow with multi-objective optimization:
@@ -411,96 +361,15 @@ async def run_beck_workflow(
     Returns:
         Campaign result with Pareto front and best configuration
     """
-    # Default multi-objective specification from Beck's document
-    if multi_objective is None:
-        multi_objective = {
-            "objectives": [
-                {
-                    "name": "tritium_production",
-                    "metric": "outputs.tbr",
-                    "direction": "maximize",
-                    "weight": 0.5,
-                    "threshold": 1.0,
-                    "constraint_type": "hard",
-                },
-                {
-                    "name": "heat_transport",
-                    "metric": "outputs.heat_transport_efficiency",
-                    "direction": "maximize",
-                    "weight": 0.3,
-                },
-                {
-                    "name": "neutron_shielding",
-                    "metric": "outputs.neutron_leakage",
-                    "direction": "minimize",
-                    "weight": 0.2,
-                },
-            ],
-            "aggregation": "weighted_sum",
-        }
-
-    constraints = constraints or {}
-    constraints.setdefault("max_cycles", 10)
-
-    print("\n" + "=" * 60)
-    print("BECK'S CYCLIC TRITIUM BREEDING OPTIMIZATION")
-    print("=" * 60)
-    print(f"Preset: {preset}")
-    if preset == "AL":
-        print("  Atomic Landscape - exploring FLiBe composition space:")
-        print("  - Variable Li (25-35 at%), Be (10-30 at%), F (balance)")
-        print("  - Li-6 enrichment: 7% (natural) to 100%")
-        print("  - Models Li-7 + n (14 MeV) threshold reaction contributions")
-    print(f"Objectives: {len(multi_objective.get('objectives', []))} weighted objectives")
-    print(f"Max cycles: {constraints.get('max_cycles')}")
-    print("=" * 60 + "\n")
-
-    async with await Manager.from_exchange_factory(
-        factory=LocalExchangeFactory(),
-    ) as manager:
-        # Wrap campaign in trace span
-        async with trace_workflow(
-            "beck.cyclic_optimization",
-            {
-                "beck.max_cycles": constraints.get("max_cycles", 10),
-                "beck.objectives": str([o["name"] for o in multi_objective.get("objectives", [])]),
-            },
-        ):
-            # Launch all agents including quantum
-            if verbose:
-                print("[Runner] Launching agents for Beck workflow...")
-            orchestrator = wrap_handle(await manager.launch(OrchestratorAgent), "orchestrator")
-            neutronics = wrap_handle(await manager.launch(NeutronicsAgent), "neutronics")
-            chemistry = wrap_handle(await manager.launch(ChemistryAgent), "chemistry")
-            quantum = wrap_handle(await manager.launch(QuantumAgent), "quantum")
-            data = wrap_handle(await manager.launch(DataAgent), "data")
-            director = wrap_handle(await manager.launch(DirectorAgent), "director")
-
-            # Configure director logging
-            await director.configure(verbose=verbose, log_llm=log_llm)
-
-            # Register services with orchestrator
-            print("[Runner] Registering services...")
-            await orchestrator.register_service("neutronics", neutronics)
-            await orchestrator.register_service("chemistry", chemistry)
-            await orchestrator.register_service("quantum", quantum)
-            await orchestrator.register_service("data", data)
-
-            # Configure director
-            await director.set_orchestrator(orchestrator)
-            await director.set_data_service(data)
-
-            # Run Beck campaign
-            result = await director.run_beck_campaign(
-                multi_objective=multi_objective,
-                constraints=constraints,
-                campaign_dir=campaign_dir,
-                parallel=parallel,
-                preset=preset,
-            )
-
-            return result
-
+    return await run_coordinator_campaign(
+        objectives=multi_objective,
+        constraints=constraints,
+        campaign_dir=campaign_dir,
+        n_parallel=parallel,
+        preset=preset,
+        verbose=verbose,
+        log_llm=log_llm,
+    )
 
 async def run_coordinator_campaign(
     search_space: dict | None = None,
@@ -511,7 +380,8 @@ async def run_coordinator_campaign(
     preset: str = "default",
     verbose: bool = True,
     log_llm: bool = False,
-    genesis_runner_type: str = "local",
+    execution_backend: str | None = None,
+    genesis_runner_type: str | None = None,
     vista_backend_type: str = "stub",
     genesis_runner_kwargs: dict | None = None,
     vista_backend_kwargs: dict | None = None,
@@ -519,7 +389,7 @@ async def run_coordinator_campaign(
     """Run a campaign using the new CoordinatorAgent architecture.
 
     Launches the full agent stack:
-      CoordinatorAgent → ExpGenerationAgent → DirectorAgent(s) → EvaluatorAgent
+      CoordinatorAgent → ExpGenerationAgent → topical inner flows → EvaluatorAgent
 
     This is the primary entry point for the new campaign coordination layer.
     The ``--beck`` CLI flag routes through this function.
@@ -535,7 +405,7 @@ async def run_coordinator_campaign(
         preset: Physics parameter preset ("default" or "AL")
         verbose: Enable verbose output
         log_llm: Log full LLM prompts/responses
-        genesis_runner_type: "local" (in-process) or "mcp" (Slurm via MCP)
+        execution_backend: "local", "globus_compute", or "mcp_genesis"
         vista_backend_type: "stub" (LLM-based) or "http" (real VISTA-Backend API)
         genesis_runner_kwargs: Extra kwargs for the Genesis Runner constructor
         vista_backend_kwargs: Extra kwargs for the VISTA-Backend constructor
@@ -544,7 +414,8 @@ async def run_coordinator_campaign(
         Campaign result dict compatible with print_beck_summary():
         {campaign_id, campaign_status, summary, pareto_front, state_path, ...}
     """
-    from ..backends.genesis_runner import create_genesis_runner
+    from ..config import get_config
+    from ..flow_runner import create_flow_runner
     from ..backends.vista_backend import create_vista_backend
     from ..llm_fallback import create_llm
 
@@ -603,13 +474,16 @@ async def run_coordinator_campaign(
     print("SPLASH COORDINATOR CAMPAIGN")
     print("=" * 60)
     print(f"Preset: {preset}, parallel: {n_parallel}")
-    print(f"Genesis Runner: {genesis_runner_type}, VISTA Backend: {vista_backend_type}")
+    config = get_config()
+    backend = execution_backend or genesis_runner_type or config.execution.backend
+    print(f"Execution backend: {backend}, VISTA Backend: {vista_backend_type}")
     print(f"Max cycles: {constraints['max_cycles']}")
     print("=" * 60 + "\n")
 
     llm = create_llm(verbose=verbose)
-    runner = create_genesis_runner(
-        genesis_runner_type,
+    runner = create_flow_runner(
+        backend,
+        config=config,
         verbose=verbose,
         log_llm=log_llm,
         **(genesis_runner_kwargs or {}),
@@ -633,7 +507,7 @@ async def run_coordinator_campaign(
             await manager.launch(
                 ExpGenerationAgent(
                     llm=llm,
-                    genesis_runner=runner,
+                    flow_runner=runner,
                     vista_backend=vista,
                     verbose=verbose,
                     log_llm=log_llm,

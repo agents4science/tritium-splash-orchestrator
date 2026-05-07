@@ -10,6 +10,13 @@ workflow:
   always_run_quantum: true
   dft_accuracy_threshold: 0.95
 
+execution:
+  backend: globus_compute
+  default_site: polaris
+  flow_timeout_s: 7200
+  poll_interval_s: 30
+  max_parallel_flows: 4
+
 backends:
   neutronics:
     type: real
@@ -26,8 +33,30 @@ backends:
 
 sites:
   polaris:
-    endpoint: "9a947ba5-f537-4681-acf3-cc66485aadec"
-    account: "APSDataAnalysis"    # Update with your allocation
-    queue: "debug"                 # or "prod", "preemptable"
-    # Load conda environment with MACE, PySCF, compatible Python
+    kind: globus_compute
+    facility: ALCF
+    system: polaris
+    scheduler: pbspro
+    endpoint: ${POLARIS_GLOBUS_ENDPOINT:-9a947ba5-f537-4681-acf3-cc66485aadec}
+    account: ${ALCF_PROJECT:-APSDataAnalysis}
+    queue: debug
     config_key: "module load conda; conda activate gc_test"
+    user_endpoint_config:
+      account: ${ALCF_PROJECT:-APSDataAnalysis}
+      queue: debug
+      config_key: "module load conda; conda activate gc_test"
+
+exchange:
+  type: cloud
+  url: https://exchange.academy-agents.org
+  auth: globus
+
+agents:
+  coordinator: local
+  exp_generation: local
+  evaluator: local
+  orchestrator: polaris
+  data: polaris
+  neutronics: polaris
+  chemistry: polaris
+  quantum: polaris

@@ -83,6 +83,42 @@ Examples:
         help="Path to config file (default: splash.yaml or ~/.splash/config.yaml)",
     )
 
+    # Execution backend options
+    parser.add_argument(
+        "--execution-backend",
+        choices=["local", "globus-compute", "mcp-genesis"],
+        help="Candidate flow execution backend",
+    )
+    parser.add_argument("--site", help="Execution site name from config")
+    parser.add_argument("--globus-endpoint", metavar="UUID", help="Globus Compute endpoint UUID")
+    parser.add_argument("--mcp-server-url", metavar="URL", help="Genesis Runner MCP server URL")
+    parser.add_argument(
+        "--agent-placement",
+        action="append",
+        metavar="AGENT=SITE",
+        help="Place an Academy agent on a site (repeatable)",
+    )
+    parser.add_argument(
+        "--remote-agents",
+        metavar="AGENT[,AGENT...]",
+        help="Place listed agents on --site",
+    )
+    parser.add_argument(
+        "--exchange",
+        choices=["local", "redis", "http", "cloud"],
+        help="Academy exchange type override",
+    )
+    parser.add_argument("--exchange-url", metavar="URL", help="Academy HTTP/cloud exchange URL")
+    parser.add_argument("--account", help="Remote allocation/account override")
+    parser.add_argument("--queue", help="Remote queue override")
+    parser.add_argument("--partition", help="Remote partition override")
+    parser.add_argument("--config-key", help="Remote worker initialization/config key override")
+
+    parser.add_argument(
+        "--inner-loop-json",
+        help=argparse.SUPPRESS,
+    )
+
     # Basic options
     parser.add_argument(
         "--param",
@@ -261,6 +297,22 @@ async def main() -> int:
     if args.model:
         os.environ["SPLASH_LLM_MODEL"] = args.model
 
+    # Hidden remote job entrypoint. It must print one JSON object to stdout.
+    if args.inner_loop_json:
+        from .inner_loop import execute_inner_flow_json
+
+        result = await execute_inner_flow_json(args.inner_loop_json)
+        print(json.dumps(result, default=str))
+        return 0 if result.get("status") == "completed" else 1
+
+    try:
+        from .config import update_config_from_cli
+
+        update_config_from_cli(args)
+    except Exception as e:
+        print(f"Configuration error: {e}")
+        return 1
+
     # Configure telemetry if requested
     from . import telemetry
     if args.telemetry or telemetry.should_enable_from_env():
@@ -359,6 +411,7 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
 
     # Print config file and parameters at startup
     config_path = _find_config_file()
+    config = load_config()
     print("\n" + "=" * 60)
     print("SPLASH: Self-driving Plasma Laboratory for Accelerated Scientific Hypotheses")
     print("BECK:   Bridging Energy, Computation, and Knowledge")
@@ -374,11 +427,12 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
     print(f"  --quiet: {args.quiet}")
     print(f"  --log-llm: {args.log_llm}")
     print(f"  --campaign-dir: {args.campaign_dir}")
+    print(f"  --execution-backend: {config.execution.backend}")
+    print(f"  --site: {config.execution.default_site}")
     if parameters:
         print(f"  --param overrides: {parameters}")
 
-    # Load and display config settings
-    config = load_config()
+    # Display config settings
     print(f"\nBackend settings:")
     print(f"  neutronics: type={config.neutronics.type}, site={config.neutronics.site}")
     print(f"  chemistry: type={config.chemistry.type}, site={config.chemistry.site}")
@@ -491,7 +545,7 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
             preset=args.preset,
             verbose=verbose,
             log_llm=log_llm,
-            genesis_runner_type="local",
+            execution_backend=config.execution.backend,
             vista_backend_type="stub",
         )
 
@@ -546,7 +600,7 @@ async def handle_campaign(args: argparse.Namespace, parameters: dict) -> int:
             n_parallel=1,
             verbose=verbose,
             log_llm=log_llm,
-            genesis_runner_type="local",
+            execution_backend=args.execution_backend,
             vista_backend_type="stub",
         )
 
@@ -579,12 +633,17 @@ async def handle_resume(args: argparse.Namespace) -> int:
         print(f"[Main] Objective: {campaign.objective}")
         print(f"[Main] Current iteration: {campaign.iteration}")
 
-        # TODO: Implement actual resume logic
-        # For now, start a new campaign with same objective
-        result = await run_campaign(
-            objective=campaign.objective,
-            constraints=campaign.constraints,
+        constraints = dict(campaign.constraints)
+        constraints.setdefault("max_cycles", constraints.get("max_iterations", 10))
+        result = await run_coordinator_campaign(
+            objectives=campaign.multi_objective,
+            constraints=constraints,
             campaign_dir=args.campaign_dir,
+            n_parallel=getattr(args, "parallel", 1),
+            preset=constraints.get("preset", "default"),
+            verbose=not args.quiet,
+            log_llm=args.log_llm,
+            execution_backend=args.execution_backend,
         )
 
         return 0 if result.get("campaign_status") == "converged" else 1

@@ -25,7 +25,6 @@ from typing import Any
 
 from academy.agent import Agent, action
 
-from ..campaign import CampaignState
 from ..llm_fallback import LLMProvider, create_llm
 from ..prompts import (
     BECK_CYCLE_DECISION_PROMPT,
@@ -89,7 +88,7 @@ class EvaluatorAgent(Agent):
         Returns:
             Evaluation dict:
             {
-              decision: "continue" | "converge" | "fail",
+              decision: "running" | "converged" | "failed" | "paused",
               reason: str,
               best_result: dict,
               best_parameters: dict,
@@ -104,7 +103,7 @@ class EvaluatorAgent(Agent):
 
         if not new_results:
             return {
-                "decision": "fail",
+                "decision": "failed",
                 "reason": "No results provided",
                 "best_result": {},
                 "best_parameters": {},
@@ -113,25 +112,40 @@ class EvaluatorAgent(Agent):
                 "next_cycle_parameters": {},
                 "summary": "No results to evaluate.",
                 "pareto_front_size": 0,
+                "state_patch": {"status": "failed", "convergence_reason": "No results provided"},
             }
 
-        # 1. Score all results
+        classified = [self._classify_result(r, objectives) for r in new_results]
+        usable_results = [r for r, c in zip(new_results, classified) if c["usable"]]
+        if not usable_results:
+            failures = [c.get("reason", "unknown failure") for c in classified]
+            reason = f"All {len(new_results)} inner flows failed or were unusable: {failures}"
+            return {
+                "decision": "failed",
+                "reason": reason,
+                "best_result": {},
+                "best_parameters": {},
+                "objective_scores": {},
+                "all_scores": classified,
+                "next_cycle_parameters": {},
+                "summary": reason,
+                "pareto_front_size": 0,
+                "state_patch": {"status": "failed", "convergence_reason": reason},
+            }
+
         all_scores = [
-            self._extract_objective_scores(r, objectives) for r in new_results
+            self._extract_objective_scores(r, objectives) for r in usable_results
         ]
 
-        # 2. Select best result
         best_idx = self._select_best(all_scores, objectives)
-        best_result = new_results[best_idx]
+        best_result = usable_results[best_idx]
         best_scores = all_scores[best_idx]
         best_params = best_result.get("parameters", {})
 
-        # 3. Build parallel-evaluation summary for LLM context
         parallel_summary = self._build_parallel_summary(
-            new_results, all_scores, best_idx, objectives
+            usable_results, all_scores, best_idx, objectives
         )
 
-        # 4. LLM cycle decision
         llm_decision = await self._llm_evaluate(
             cycle_number=cycle_number,
             best_result=best_result,
@@ -146,27 +160,104 @@ class EvaluatorAgent(Agent):
         reason = llm_decision.get("reason", "")
         next_params = llm_decision.get("next_cycle_parameters", {})
 
-        # Map legacy "continue_cycle" → "continue"
-        if decision == "continue_cycle":
-            decision = "continue"
+        max_cycles = int(constraints.get("max_cycles", constraints.get("max_iterations", 10)))
+        if decision in {"continue", "continue_cycle", "running"}:
+            decision = "converged" if cycle_number >= max_cycles else "running"
+            if cycle_number >= max_cycles and not reason:
+                reason = "Maximum cycle count reached"
+        elif decision in {"converge", "converged"}:
+            decision = "converged"
+        elif decision in {"fail", "failed"}:
+            decision = "failed"
+        elif decision == "paused":
+            decision = "paused"
+        else:
+            decision = "running"
 
         if self._verbose:
             print(
                 f"[Evaluator] Cycle {cycle_number}: {decision} — {reason[:80]}"
-                + (f"  (best weighted score across {len(new_results)} evals)" if len(new_results) > 1 else "")
+                + (f"  (best score across {len(usable_results)} usable evals)" if len(usable_results) > 1 else "")
             )
+
+        historical_results = [
+            h.get("result", {})
+            for h in campaign_history
+            if isinstance(h.get("result"), dict) and h.get("result")
+        ]
+        historical_parameters = [
+            h.get("parameters", {})
+            for h in campaign_history
+            if isinstance(h.get("result"), dict) and h.get("result")
+        ]
+        prior_pairs = list(zip(historical_results, historical_parameters))
+        current_pairs = [(r, r.get("parameters", {})) for r in usable_results]
+        best_overall_result, best_overall_params, best_overall_scores = self._select_best_overall(
+            prior_pairs + current_pairs,
+            objectives,
+            fallback=(best_result, best_params, best_scores),
+        )
+        pareto_front = self._build_pareto_front(prior_pairs + current_pairs, objectives)
+        weighted_score = self._weighted_sum(best_overall_scores, objectives.get("objectives", []))
+        summary = reason or llm_decision.get("summary") or "Evaluation completed."
+        state_patch = {
+            "status": decision,
+            "best_result": best_overall_result,
+            "best_parameters": best_overall_params,
+            "pareto_front": pareto_front,
+            "convergence_reason": summary if decision in {"converged", "failed", "paused"} else None,
+        }
 
         return {
             "decision": decision,
-            "reason": reason,
-            "best_result": best_result,
-            "best_parameters": best_params,
-            "objective_scores": best_scores,
-            "all_scores": all_scores,
+            "reason": summary,
+            "best_result": best_overall_result,
+            "best_parameters": best_overall_params,
+            "objective_scores": best_overall_scores,
+            "all_scores": [
+                {
+                    **c,
+                    "scores": self._extract_objective_scores(r, objectives) if c["usable"] else {},
+                }
+                for r, c in zip(new_results, classified)
+            ],
             "next_cycle_parameters": next_params,
-            "summary": reason,
-            "pareto_front_size": 0,  # CoordinatorAgent maintains the Pareto front
+            "summary": summary,
+            "pareto_front_size": len(pareto_front),
+            "pareto_front": pareto_front,
+            "weighted_score": weighted_score,
+            "state_patch": state_patch,
         }
+
+    @action
+    async def analyze_results(
+        self,
+        execution_result: dict,
+        objective: str | None = None,
+    ) -> dict:
+        """Analyze a completed composition execution."""
+        objective = objective or "Analyze the workflow results"
+        response = await self._reason(
+            ANALYSIS_SYSTEM_PROMPT,
+            format_analysis_prompt(objective, execution_result),
+            max_tokens=1024,
+        )
+        try:
+            return _parse_json_response(response)
+        except (json.JSONDecodeError, ValueError):
+            outputs = {}
+            for step_result in execution_result.get("step_results", {}).values():
+                outputs.update(step_result.get("outputs", {}))
+            tbr = outputs.get("tbr") or outputs.get("tritium_production_rate")
+            achieved = bool(tbr is not None and float(tbr) >= 1.0)
+            return {
+                "summary": "Workflow completed; structured LLM analysis was unavailable.",
+                "objective_achieved": achieved,
+                "confidence": 0.5,
+                "key_findings": [f"TBR={tbr}" if tbr is not None else "No TBR output found"],
+                "recommendations": [],
+                "suggested_parameters": {},
+            }
 
     @action
     async def health(self) -> dict:
@@ -179,8 +270,33 @@ class EvaluatorAgent(Agent):
         }
 
     # ------------------------------------------------------------------
-    # Scoring helpers  (migrated from DirectorAgent._extract_beck_objective_scores)
+    # Evaluation helpers
     # ------------------------------------------------------------------
+
+    def _classify_result(self, result: dict, objectives: dict) -> dict:
+        status = result.get("status", "unknown")
+        if status in {"error", "failed"}:
+            return {
+                "usable": False,
+                "status": status,
+                "reason": result.get("error") or result.get("errors") or "flow failed",
+                "flow_id": result.get("flow_id") or result.get("job_id"),
+            }
+        try:
+            self._extract_objective_scores(result, objectives)
+        except Exception as exc:
+            return {
+                "usable": False,
+                "status": status,
+                "reason": f"objective extraction failed: {exc}",
+                "flow_id": result.get("flow_id") or result.get("job_id"),
+            }
+        return {
+            "usable": True,
+            "status": status,
+            "reason": "usable",
+            "flow_id": result.get("flow_id") or result.get("job_id"),
+        }
 
     def _extract_objective_scores(
         self,
@@ -196,13 +312,13 @@ class EvaluatorAgent(Agent):
             metric_path = obj.get("metric", "")
 
             # Resolve metric path (e.g. "outputs.tbr" or shorthand names)
-            value = self._resolve_metric(outputs, metric_path, name)
+            value = self._resolve_metric(result, outputs, metric_path, name)
             scores[name] = value
 
         return scores
 
     def _resolve_metric(
-        self, outputs: dict, metric_path: str, obj_name: str
+        self, result: dict, outputs: dict, metric_path: str, obj_name: str
     ) -> float:
         """Resolve a dotted metric path or well-known objective name."""
         # Well-known shorthand names
@@ -215,7 +331,12 @@ class EvaluatorAgent(Agent):
         # Try dotted path (e.g. "outputs.tbr")
         if metric_path:
             parts = metric_path.split(".")
-            node: Any = {"outputs": outputs}
+            execution_steps = result.get("execution", {}).get("step_results", {})
+            node: Any = {
+                **result,
+                "outputs": outputs,
+                "steps": execution_steps or result.get("stage_results", {}),
+            }
             for part in parts:
                 if isinstance(node, dict):
                     node = node.get(part, None)
@@ -232,29 +353,150 @@ class EvaluatorAgent(Agent):
     def _select_best(
         self, all_scores: list[dict[str, float]], objectives: dict
     ) -> int:
-        """Return the index of the result with the highest weighted aggregate score."""
+        """Return the best result index for the configured aggregation."""
         obj_list = objectives.get("objectives", [])
         if not obj_list:
             return 0
+
+        aggregation = objectives.get("aggregation", "weighted_sum")
+        if aggregation == "pareto":
+            return self._select_pareto_representative(all_scores, obj_list)
+        if aggregation == "lexicographic":
+            return self._select_lexicographic(all_scores, obj_list)
 
         best_idx = 0
         best_weighted = float("-inf")
 
         for idx, scores in enumerate(all_scores):
-            weighted = 0.0
-            for obj in obj_list:
-                name = obj["name"]
-                weight = float(obj.get("weight", 1.0))
-                direction = obj.get("direction", "maximize")
-                raw = scores.get(name, 0.0)
-                # Negate for minimisation objectives
-                contrib = raw if direction == "maximize" else -raw
-                weighted += weight * contrib
+            weighted = self._weighted_sum(scores, obj_list)
             if weighted > best_weighted:
                 best_weighted = weighted
                 best_idx = idx
 
         return best_idx
+
+    def _weighted_sum(self, scores: dict[str, float], obj_list: list[dict]) -> float:
+        weighted = 0.0
+        for obj in obj_list:
+            name = obj["name"]
+            weight = float(obj.get("weight", 1.0))
+            direction = obj.get("direction", "maximize")
+            raw = scores.get(name, 0.0)
+            weighted += weight * (raw if direction == "maximize" else -raw)
+        return weighted
+
+    def _select_lexicographic(self, all_scores: list[dict[str, float]], obj_list: list[dict]) -> int:
+        best_idx = 0
+        for idx in range(1, len(all_scores)):
+            if self._lexicographic_better(all_scores[idx], all_scores[best_idx], obj_list):
+                best_idx = idx
+        return best_idx
+
+    def _select_pareto_representative(
+        self,
+        all_scores: list[dict[str, float]],
+        obj_list: list[dict],
+    ) -> int:
+        non_dominated = []
+        for idx, scores in enumerate(all_scores):
+            dominated = any(
+                other_idx != idx and self._pareto_dominates(other, scores, obj_list)
+                for other_idx, other in enumerate(all_scores)
+            )
+            if not dominated:
+                non_dominated.append(idx)
+        if not non_dominated:
+            return 0
+        return max(non_dominated, key=lambda i: self._weighted_sum(all_scores[i], obj_list))
+
+    def _pareto_dominates(
+        self,
+        left: dict[str, float],
+        right: dict[str, float],
+        obj_list: list[dict],
+    ) -> bool:
+        strictly_better = False
+        for obj in obj_list:
+            name = obj["name"]
+            lval = left.get(name, 0.0)
+            rval = right.get(name, 0.0)
+            if obj.get("direction") == "minimize":
+                if lval > rval:
+                    return False
+                if lval < rval:
+                    strictly_better = True
+            else:
+                if lval < rval:
+                    return False
+                if lval > rval:
+                    strictly_better = True
+        return strictly_better
+
+    def _lexicographic_better(
+        self,
+        left: dict[str, float],
+        right: dict[str, float],
+        obj_list: list[dict],
+    ) -> bool:
+        for obj in obj_list:
+            name = obj["name"]
+            lval = left.get(name, 0.0)
+            rval = right.get(name, 0.0)
+            if obj.get("direction") == "minimize":
+                lval, rval = -lval, -rval
+            if lval > rval:
+                return True
+            if lval < rval:
+                return False
+        return False
+
+    def _select_best_overall(
+        self,
+        pairs: list[tuple[dict, dict]],
+        objectives: dict,
+        fallback: tuple[dict, dict, dict[str, float]],
+    ) -> tuple[dict, dict, dict[str, float]]:
+        valid = []
+        for result, params in pairs:
+            if result.get("status") in {"error", "failed"}:
+                continue
+            scores = self._extract_objective_scores(result, objectives)
+            valid.append((result, params, scores))
+        if not valid:
+            return fallback
+        idx = self._select_best([scores for _, _, scores in valid], objectives)
+        return valid[idx]
+
+    def _build_pareto_front(
+        self,
+        pairs: list[tuple[dict, dict]],
+        objectives: dict,
+    ) -> list[dict]:
+        obj_list = objectives.get("objectives", [])
+        if not obj_list:
+            return []
+
+        candidates = []
+        for result, params in pairs:
+            if result.get("status") in {"error", "failed"}:
+                continue
+            scores = self._extract_objective_scores(result, objectives)
+            candidates.append({"result": result, "parameters": params, "scores": scores})
+
+        front = []
+        for idx, candidate in enumerate(candidates):
+            dominated = any(
+                other_idx != idx
+                and self._pareto_dominates(other["scores"], candidate["scores"], obj_list)
+                for other_idx, other in enumerate(candidates)
+            )
+            if not dominated:
+                front.append({
+                    "scores": candidate["scores"],
+                    "parameters": candidate["parameters"],
+                    "flow_id": candidate["result"].get("flow_id"),
+                })
+        return front
 
     def _build_parallel_summary(
         self,
@@ -270,10 +512,7 @@ class EvaluatorAgent(Agent):
         obj_list = objectives.get("objectives", [])
         summary = []
         for idx, (result, scores) in enumerate(zip(results, all_scores)):
-            weighted = sum(
-                scores.get(obj["name"], 0.0) * float(obj.get("weight", 1.0))
-                for obj in obj_list
-            )
+            weighted = self._weighted_sum(scores, obj_list)
             summary.append({
                 "variation": idx + 1,
                 "parameters": result.get("parameters", {}),

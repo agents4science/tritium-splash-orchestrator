@@ -15,7 +15,7 @@ Architecture position:
               (generate + launch)│
                     │            │
                     ▼            │
-              Inner loops (DirectorAgent × N)
+              Inner flows (topical agents × N)
                          results ┘
                     ▼
               EvaluatorAgent
@@ -128,6 +128,8 @@ class CoordinatorAgent(Agent):
         constraints.setdefault("t2_yield_threshold", 0.85)
         constraints.setdefault("tbr_threshold", 1.05)
         constraints.setdefault("flow_timeout_s", 3600)
+
+        constraints.setdefault("max_iterations", constraints["max_cycles"])
 
         campaign = CampaignState.create(
             objective=objectives.get("description", "multi-objective tritium breeding optimization"),
@@ -261,17 +263,10 @@ class CoordinatorAgent(Agent):
                 campaign.mark_failed(f"ExpGeneration error: {exc}")
                 break
 
-            # Filter out errored flows (still log them)
-            ok_results = [r for r in batch_results if r.get("status") != "error"]
-            if not ok_results:
-                print(f"[Coordinator] All {len(batch_results)} flows failed — stopping")
-                campaign.mark_failed("All inner-loop flows failed")
-                break
-
             # ----- Step 2: evaluate -----
             try:
                 evaluation: dict = await self._evaluator.evaluate(
-                    new_results=ok_results,
+                    new_results=batch_results,
                     campaign_history=campaign.history,
                     objectives=objectives,
                     constraints=constraints,
@@ -283,29 +278,31 @@ class CoordinatorAgent(Agent):
                 break
 
             # ----- Step 3: record iteration -----
-            best_result = evaluation.get("best_result", {})
-            best_params = evaluation.get("best_parameters", {})
+            evaluation_record = dict(evaluation)
+            evaluation_record["raw_results"] = batch_results
             campaign.add_iteration(
-                parameters=best_params,
+                parameters=evaluation.get("best_parameters", {}),
                 composition_id=f"coordinator-cycle-{cycle}",
                 execution_id=str(uuid.uuid4()),
-                result=best_result,
-                analysis=evaluation,
+                result=evaluation.get("best_result", {}),
+                analysis=evaluation_record,
             )
+            self._apply_evaluation_patch(campaign, evaluation.get("state_patch", {}))
 
             # Persist after every cycle
             campaign.save(self._campaign_dir)
 
             # ----- Step 4: act on decision -----
-            decision = evaluation.get("decision", "continue")
+            decision = evaluation.get("decision", "running")
 
-            if decision == "converge":
-                campaign.mark_converged(evaluation.get("reason", "Objectives achieved"))
+            if decision == "converged":
                 print(f"[Coordinator] Campaign converged: {campaign.best_parameters}")
                 break
-            elif decision == "fail":
-                campaign.mark_failed(evaluation.get("reason", "Cannot achieve objectives"))
+            elif decision == "failed":
                 print(f"[Coordinator] Campaign failed: {evaluation.get('reason')}")
+                break
+            elif decision == "paused":
+                print(f"[Coordinator] Campaign paused: {evaluation.get('reason')}")
                 break
 
             # Update constraints with LLM-suggested parameter adjustments
@@ -318,9 +315,20 @@ class CoordinatorAgent(Agent):
         else:
             # Exited while loop without break → max_cycles reached
             if campaign.status == "running":
-                campaign.mark_converged("Max cycles reached")
+                campaign.status = "paused"
+                campaign.convergence_reason = "Coordinator stopped after scheduled cycles"
 
         # Final save
         final_path = campaign.save(self._campaign_dir)
         print(f"\n[Coordinator] Campaign {campaign.id[:8]} done: {campaign.status}")
         print(f"[Coordinator] Iterations: {campaign.iteration}, state: {final_path}")
+
+    def _apply_evaluation_patch(self, campaign: CampaignState, patch: dict) -> None:
+        """Apply evaluator-owned campaign state updates."""
+        if not patch:
+            return
+        for key, value in patch.items():
+            if key == "status" and value == "running":
+                campaign.status = "running"
+            elif hasattr(campaign, key):
+                setattr(campaign, key, value)

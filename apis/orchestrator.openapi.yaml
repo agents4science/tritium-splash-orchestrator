@@ -13,10 +13,11 @@ info:
     4. POST `/campaigns/{campaign_id}/stop` to pause early
 
     The orchestrator internally runs:
-    `CoordinatorAgent → ExpGenerationAgent → DirectorAgent (physics) → EvaluatorAgent`
+    `CoordinatorAgent → ExpGenerationAgent → FlowRunnerClient → OrchestratorAgent/topical agents → EvaluatorAgent`
 
-    Inner-loop physics flows are submitted via Genesis Runner (Slurm MCP server).
-    Parameter suggestions come from VISTA-Backend (or LLM stub during development).
+    Inner-loop physics flows run through a selectable execution backend:
+    local Academy execution, Academy on Globus Compute, or Genesis Runner MCP/Slurm.
+    Parameter suggestions come from VISTA-Backend or the development fallback.
   version: "1.0.0"
   contact:
     name: SPLASH Team

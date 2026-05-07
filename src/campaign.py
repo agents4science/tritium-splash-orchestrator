@@ -143,14 +143,8 @@ class CampaignState:
 
         self.history.append(record.to_dict())
 
-        # Update best if this is better
-        if self._is_better(result):
-            self.best_result = result
-            self.best_parameters = parameters
-
-        # Update Pareto front for multi-objective campaigns
-        if self.multi_objective:
-            self.update_pareto_front(result, parameters)
+        # Best-result and Pareto updates are evaluator-owned in the new
+        # architecture. Coordinator applies evaluator-returned state patches.
 
     def _is_better(self, result: dict) -> bool:
         """Check if result is better than current best.

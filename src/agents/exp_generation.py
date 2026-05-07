@@ -6,7 +6,7 @@ search space and campaign history it:
 1. Queries VISTABackendClient for parameter suggestions
    (falls back to LLM-based Latin-hypercube sampling when unavailable)
 2. Generates N parallel parameter sets
-3. Submits each as an independent flow via GenesisRunnerClient
+3. Submits each as an independent flow via FlowRunnerClient
 4. Collects and returns all flow results
 
 Architecture position:
@@ -17,10 +17,10 @@ Architecture position:
     ExpGenerationAgent ──► VISTABackendClient (or LLM fallback)
          │ submit_flow(params) × N
          ▼
-    GenesisRunnerClient (LocalGenesisRunner or MCPGenesisRunner)
-         │ run_inner_loop
+    FlowRunnerClient (LocalAcademy, GlobusComputeAcademy, or MCPGenesis)
+         │ execute_inner_flow
          ▼
-    DirectorAgent (inner physics loop, stages 1-5)
+    OrchestratorAgent + topical agents (inner physics flow)
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from typing import Any
 
 from academy.agent import Agent, Handle, action
 
-from ..backends.genesis_runner import GenesisRunnerClient, create_genesis_runner
+from ..flow_runner import FlowRunnerClient, create_flow_runner
 from ..backends.vista_backend import VISTABackendClient, create_vista_backend
 from ..llm_fallback import LLMProvider, create_llm
 
@@ -47,9 +47,9 @@ class ExpGenerationAgent(Agent):
     Or use the convenience action:
         generate_and_launch(search_space, history, n_experiments) → list of results
 
-    Genesis Runner integration:
-        By default uses LocalGenesisRunner (in-process) for development.
-        Set runner_type="mcp" and provide server_url for HPC / Slurm execution.
+    Flow runner integration:
+        By default uses LocalAcademyFlowRunner (in-process) for development.
+        Configure execution.backend for local, Globus Compute, or MCP Genesis execution.
 
     VISTA-Backend integration:
         By default uses VISTABackendStub (LLM-based) as a stand-in.
@@ -59,14 +59,15 @@ class ExpGenerationAgent(Agent):
     def __init__(
         self,
         llm: LLMProvider | None = None,
-        genesis_runner: GenesisRunnerClient | None = None,
+        flow_runner: FlowRunnerClient | None = None,
+        genesis_runner: FlowRunnerClient | None = None,
         vista_backend: VISTABackendClient | None = None,
         verbose: bool = True,
         log_llm: bool = False,
     ) -> None:
         super().__init__()
         self._llm = llm or create_llm(verbose=verbose)
-        self._runner: GenesisRunnerClient = genesis_runner or create_genesis_runner("local")
+        self._runner: FlowRunnerClient = flow_runner or genesis_runner or create_flow_runner("local")
         self._vista: VISTABackendClient = vista_backend or create_vista_backend("stub", llm=self._llm)
         self._verbose = verbose
         self._log_llm = log_llm
@@ -120,6 +121,7 @@ class ExpGenerationAgent(Agent):
             parameter_sets=param_sets,
             objectives=objectives,
             constraints=constraints,
+            cycle_number=cycle_number,
         )
 
         # Step 3: Collect results
@@ -210,8 +212,9 @@ class ExpGenerationAgent(Agent):
         parameter_sets: list[dict[str, Any]],
         objectives: dict[str, Any],
         constraints: dict[str, Any] | None = None,
+        cycle_number: int = 1,
     ) -> list[str]:
-        """Submit all parameter sets as parallel flows via Genesis Runner.
+        """Submit all parameter sets as parallel inner flows.
 
         Args:
             parameter_sets: List of parameter dicts to evaluate
@@ -224,7 +227,7 @@ class ExpGenerationAgent(Agent):
         constraints = constraints or {}
 
         if self._verbose:
-            print(f"[ExpGen] Launching {len(parameter_sets)} flow(s) via Genesis Runner…")
+            print(f"[ExpGen] Launching {len(parameter_sets)} flow(s) via flow runner…")
 
         # Submit all flows concurrently
         job_ids = await asyncio.gather(*[
@@ -232,8 +235,9 @@ class ExpGenerationAgent(Agent):
                 parameters=params,
                 objectives=objectives,
                 constraints=constraints,
+                metadata={"flow_index": idx + 1, "cycle_number": cycle_number},
             )
-            for params in parameter_sets
+            for idx, params in enumerate(parameter_sets)
         ])
 
         return list(job_ids)

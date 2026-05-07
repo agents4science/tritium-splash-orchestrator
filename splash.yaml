@@ -1,57 +1,49 @@
-# SPLASH Configuration
-# Backend type: surrogate (fast) or real (actual physics codes)
-# Site: local or remote HPC (polaris, polaris)
+# SPLASH local default configuration.
+# Remote DOE execution is opt-in via configs/*.yaml or explicit CLI flags.
 
-# Workflow behavior
 workflow:
-  # Set to true to always run quantum corrections (ignore accuracy threshold)
-  always_run_quantum: true
-  # Or adjust thresholds:
-  # dft_accuracy_threshold: 0.98
-  # uncertainty_threshold: 0.02
+  always_run_quantum: false
+  dft_accuracy_threshold: 0.95
+  uncertainty_threshold: 0.02
+
+execution:
+  backend: local
+  default_site: local
+  flow_timeout_s: 3600
+  poll_interval_s: 30
+  max_parallel_flows: 1
 
 backends:
   neutronics:
-    type: real
-    site: polaris
-
+    type: surrogate
+    site: local
   chemistry:
-    type: real
-    site: polaris
-
+    type: surrogate
+    site: local
   quantum:
-    type: real
-    site: polaris
-
+    type: surrogate
+    site: local
   data:
-    type: real        # Use Materials Project API
+    type: surrogate
     site: local
 
-# Remote execution sites
-sites:
-  sophia:
-    endpoint: "fad4d968-8c9a-45ce-9fb4-60a9ab90be60"
-    account: "APSDataAnalysis"
-    queue: "by-gpu"
-    config_key: "module use /soft/modulefiles; module load conda; conda activate gc_test"
-
-  polaris:
-    endpoint: "9a947ba5-f537-4681-acf3-cc66485aadec"
-    account: "APSDataAnalysis"
-    queue: "debug"
-    config_key: "module use /soft/modulefiles; module load conda; conda activate gc_test"
-
-# Exchange for distributed agents
 exchange:
-  type: redis
-  host: polaris-login-01.pub.alcf.anl.gov
-  port: 6379
+  type: local
 
-# Agent placement
 agents:
+  coordinator: local
+  exp_generation: local
+  evaluator: local
   director: local
   orchestrator: local
   data: local
-  neutronics: polaris
-  chemistry: polaris
-  quantum: polaris
+  neutronics: local
+  chemistry: local
+  quantum: local
+
+sites:
+  local:
+    kind: local
+    facility: local
+    system: local
+    scheduler: local

@@ -20,7 +20,7 @@ VISTA-UI
 │                   Campaign Coordination Layer                     │
 │  CoordinatorAgent → ExpGenerationAgent → EvaluatorAgent          │
 │                            │                                      │
-│                    GenesisRunner (MCP → Slurm)                   │
+│    FlowRunnerClient: local | Globus Compute | MCP Genesis         │
 └──────────────────────────────┬───────────────────────────────────┘
                                │  (one inner-loop run per parameter set)
                                ▼
@@ -36,8 +36,8 @@ VISTA-UI
                │              │              │
                ▼              ▼              ▼
         ┌──────────┐   ┌──────────┐   ┌──────────┐
-        │Chemistry │   │Neutronics│   │Materials │
-        │    WG    │   │    WG    │   │    WG    │
+        │Chemistry │   │Neutronics│   │Data /    │
+        │    WG    │   │    WG    │   │Quantum WG│
         └──────────┘   └──────────┘   └──────────┘
 ```
 

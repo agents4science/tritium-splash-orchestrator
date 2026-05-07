@@ -1,10 +1,10 @@
 # Planning Mode
 
-Describe your objective in natural language and let the LLM design the workflow. The Director queries the Data service for available materials, then generates a composition JSON tailored to your goal.
+Describe your objective in natural language and let the legacy Director planning path design the workflow. This compatibility mode queries the Data service for available materials, then generates a composition JSON tailored to your goal.
 
 ```mermaid
 flowchart LR
-    A[Objective] --> B[Director]
+    A[Objective] --> B[Legacy Director planner]
     B --> C[Data Service]
     C -->|Available Materials| B
     B --> D[LLM Reasoning]
@@ -141,7 +141,7 @@ Full composition:
 }
 ```
 
-## What the Director Did
+## What the Legacy Planner Did
 
 1. **Queried the Data service** for available materials in the catalog
 2. **Received material options**: Li4SiO4, Li2TiO3, Li2O, FLiBe (with properties like lithium density, melting point)

@@ -57,6 +57,9 @@ jobs:
       - name: Lint Neutronics API
         run: spectral lint apis/neutronics.openapi.yaml --ruleset https://unpkg.com/@stoplight/spectral-owasp-ruleset
 
+      - name: Lint Orchestrator API
+        run: spectral lint apis/orchestrator.openapi.yaml --ruleset https://unpkg.com/@stoplight/spectral-owasp-ruleset
+
   check-consistency:
     name: Check Cross-file Consistency
     runs-on: ubuntu-latest

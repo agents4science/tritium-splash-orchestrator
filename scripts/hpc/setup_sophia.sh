@@ -121,7 +121,7 @@ update_config() {
 # KNOWN ISSUES:
 # - Using full hostname instead of localhost can cause Academy+Redis to hang
 # - Always clear stale keys before starting: ./setup_sophia.sh clean
-# - Ensure OPENAI_API_KEY is set for Director LLM calls
+# - Ensure OPENAI_API_KEY is set for evaluator/parameter-generation LLM calls
 
 workflow:
   always_run_quantum: true
@@ -441,7 +441,7 @@ run_workflow() {
     echo "=== Starting Distributed Workflow ==="
     echo ""
     echo "This will run:"
-    echo "  1. Runner (Director + Orchestrator + Data agents)"
+    echo "  1. Runner (Coordinator + ExpGeneration + Evaluator + Orchestrator + Data agents)"
     echo "  2. Worker (Neutronics + Chemistry + Quantum agents)"
     echo ""
     echo "Config: $SPLASH_CONFIG"

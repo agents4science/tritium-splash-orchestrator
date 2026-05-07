@@ -66,30 +66,16 @@ echo "=============================================="
 
 cd ${PBS_O_WORKDIR}
 
-# Run the optimization
-python -c "
-import asyncio
-from src.workflows.beck_workflow import run_beck_workflow
-
-async def main():
-    result = await run_beck_workflow(
-        constraints={
-            'max_cycles': ${MAX_CYCLES},
-            'li6_enrichment_range': (0.20, 0.50),
-            'temperature_range': (800.0, 950.0),
-            'be_concentration_range': (0.001, 0.02),
-        },
-        initial_params={
-            'li6_enrichment': ${LI6_ENRICHMENT},
-            'temperature_k': ${TEMPERATURE_K},
-            'be_concentration': ${BE_CONCENTRATION},
-        }
-    )
-    print('Campaign completed:', result.get('campaign_id', 'N/A'))
-    print('Converged:', result.get('final_recommendation', {}).get('converged', False))
-
-asyncio.run(main())
-"
+# Run the optimization through the unified Coordinator/FlowRunner CLI path.
+python -m src.main \
+  --config configs/polaris.yaml \
+  --beck \
+  --execution-backend globus-compute \
+  --site polaris \
+  --max-cycles "${MAX_CYCLES}" \
+  --param "li6_enrichment=${LI6_ENRICHMENT}" \
+  --param "temperature_k=${TEMPERATURE_K}" \
+  --param "be_concentration=${BE_CONCENTRATION}"
 
 echo ""
 echo "Job completed at $(date)"

@@ -11,16 +11,16 @@ This document describes the architecture of the Splash autonomous science orches
   - [CoordinatorAgent](#coordinatoragent)
   - [ExpGenerationAgent](#expgenerationagent)
   - [EvaluatorAgent](#evaluatoragent)
-- [Backends](#backends)
+- [Flow Runners and Backends](#flow-runners-and-backends)
   - [VISTABackend](#vistabackend)
-  - [GenesisRunner](#genesisrunner)
+  - [FlowRunnerClient](#flowrunnerclient)
 - [Inner Loop: Physics Agents](#inner-loop-physics-agents)
-  - [1. DirectorAgent (Inner Loop)](#1-directoragent-inner-loop)
-  - [2. OrchestratorAgent](#2-orchestratoragent)
-  - [3. NeutronicsAgent](#3-neutronicsagent)
-  - [4. ChemistryAgent](#4-chemistryagent)
-  - [5. QuantumAgent](#5-quantumagent)
-  - [6. DataAgent](#6-dataagent)
+  - [1. OrchestratorAgent](#1-orchestratoragent)
+  - [2. NeutronicsAgent](#2-neutronicsagent)
+  - [3. ChemistryAgent](#3-chemistryagent)
+  - [4. QuantumAgent](#4-quantumagent)
+  - [5. DataAgent](#5-dataagent)
+  - [6. DirectorAgent](#6-directoragent)
 - [BeckPhysicsModel](#beckphysicsmodel)
 - [Beck's Cyclic Workflow](#becks-cyclic-workflow)
 - [Production Readiness Summary](#production-readiness-summary)
@@ -36,7 +36,7 @@ Splash uses the **Academy agent framework** in a two-layer architecture:
 
 1. **Campaign Coordination Layer** — drives the outer optimization loop, interfaces with VISTA-UI and VISTA-Backend, launches batches of parallel inner-loop runs, and evaluates results to decide when to continue or converge.
 
-2. **Inner Loop** — executes the 6-stage Beck physics pipeline (neutronics → chemistry → quantum → T₂ optimization → additives → cycle decision) for a single parameter set.
+2. **Inner Loop** — launches topical Academy agents and executes the Beck physics composition (data → neutronics → chemistry → quantum → T2/additive analysis) for a single parameter set.
 
 ```
 VISTA-UI ──── POST /campaigns ────► CoordinatorAgent
@@ -49,13 +49,13 @@ VISTA-UI ──── POST /campaigns ────► CoordinatorAgent
                VISTABackendStub     VISTA-UI (monitoring)
                        │
                        ▼ (submit N flows in parallel)
-              GenesisRunnerClient (MCP → Slurm  |  local in-process)
+              FlowRunnerClient
+              (local | Globus Compute Academy | MCP Genesis)
                        │
             ┌──────────┴──────────┐
             ▼                     ▼  (parallel)
-      DirectorAgent         DirectorAgent ...
-      (inner loop)          (inner loop)
-      stages 1-5            stages 1-5
+      Orchestrator +       Orchestrator + ...
+      topical agents       topical agents
             │                     │
             └──────────┬──────────┘
                        ▼
@@ -69,14 +69,10 @@ VISTA-UI ──── POST /campaigns ────► CoordinatorAgent
 
 ### Inner-Loop Hub-and-Spoke
 
-Within a single inner-loop run, DirectorAgent orchestrates the physics agents in a hub-and-spoke pattern:
+Within a single inner-loop run, `OrchestratorAgent` dispatches to topical agents in a hub-and-spoke pattern:
 
 ```
                     ┌─────────────┐
-                    │   Director  │  inner-loop coordinator (stages 1-5)
-                    └──────┬──────┘
-                           │
-                    ┌──────▼──────┐
                     │ Orchestrator│  workflow execution engine
                     └──────┬──────┘
            ┌───────────────┼───────────────┐
@@ -124,14 +120,14 @@ Within a single inner-loop run, DirectorAgent orchestrates the physics agents in
 
 **Location**: `src/agents/exp_generation.py`
 
-**Purpose**: Generates the next batch of parameter sets to evaluate and launches parallel inner-loop flows via GenesisRunner.
+**Purpose**: Generates the next batch of parameter sets to evaluate and launches parallel candidate flows through the configured `FlowRunnerClient`.
 
 #### Actions
 
 | Action | Description |
 |--------|-------------|
 | `generate_experiments(search_space, campaign_history, n_experiments, preset, cycle_number)` | Return `list[dict]` of parameter sets to evaluate next |
-| `launch_flows(parameter_sets, objectives, constraints)` | Submit each parameter set to GenesisRunner; return `list[job_id]` |
+| `launch_flows(parameter_sets, objectives, constraints)` | Submit each parameter set to the configured flow runner; return `list[job_id]` |
 | `get_flow_results(job_ids, timeout_s)` | Await all job results; return `list[dict]` |
 | `generate_and_launch(search_space, campaign_history, objectives, constraints, n_experiments, preset, cycle_number)` | Convenience: generate → launch → collect (one round) |
 
@@ -182,7 +178,7 @@ After scoring, the LLM receives the current-round scores, campaign history, and 
 
 ---
 
-## Backends
+## Flow Runners and Backends
 
 ### VISTABackend
 
@@ -200,61 +196,33 @@ VISTABackendClient (Protocol)
 
 ---
 
-### GenesisRunner
+### FlowRunnerClient
 
-**Location**: `src/backends/genesis_runner.py`
+**Location**: `src/flow_runner.py`
 
-**Purpose**: Interface for launching inner-loop physics flows, either in-process (local dev) or via MCP → Slurm (production on DOE HPC).
+**Purpose**: Neutral interface for launching candidate inner flows. The Genesis Runner names remain as compatibility aliases, but the primary contract is `FlowRunnerClient`.
 
 ```
-GenesisRunnerClient (Protocol)
-├── LocalGenesisRunner   — runs DirectorAgent in-process via Academy Manager
-└── MCPGenesisRunner     — submits Slurm jobs via Genesis Runner MCP server
+FlowRunnerClient (Protocol)
+├── LocalAcademyFlowRunner          — launches topical agents locally
+├── GlobusComputeAcademyFlowRunner  — launches configured agents via Academy + Globus Compute
+└── MCPGenesisRunner                — submits whole-flow Slurm jobs via Genesis Runner MCP
 ```
 
 | Method | Description |
 |--------|-------------|
-| `submit_flow(parameters, objectives, constraints)` | Submit a single inner-loop run; returns `job_id` |
+| `submit_flow(parameters, objectives, constraints, metadata)` | Submit a single candidate flow; returns `job_id` |
 | `get_result(job_id, timeout_s)` | Await and return the result dict |
+| `cancel(job_id)` | Best-effort cancellation |
+| `health()` | Runner health/status |
 
-`LocalGenesisRunner` uses `asyncio.create_task()` so multiple flows run concurrently. `MCPGenesisRunner` polls the MCP server's `get_job_status` tool until the job completes or times out.
-
-`create_genesis_runner(runner_type="local", **kwargs)` returns the appropriate implementation.
+`LocalAcademyFlowRunner` uses `asyncio.create_task()` so multiple flows run concurrently. `GlobusComputeAcademyFlowRunner` uses Academy `Manager(..., executors=...)` with Globus Compute executors for YAML-selected agent placements. `MCPGenesisRunner` invokes `python -m src.main --inner-loop-json '<payload>'` in the submitted Slurm job.
 
 ---
 
 ## Inner Loop: Physics Agents
 
-### 1. DirectorAgent (Inner Loop)
-
-**Location**: `src/agents/director.py`
-
-**Purpose**: Coordinates the 6-stage Beck physics pipeline for a single parameter set. Formerly the monolithic campaign controller; now the inner-loop executor exposed via the `run_inner_loop` action.
-
-#### Key Actions
-
-| Action | Description |
-|--------|-------------|
-| `run_inner_loop(parameters, objectives, constraints)` | Execute stages 1-5 of the Beck cycle for a single parameter set; return result dict |
-| `plan_workflow(objective, constraints)` | LLM-generated workflow composition (legacy) |
-| `on_step_complete(step, result, context)` | Adaptive control callback (legacy) |
-| `run_beck_campaign(multi_objective, constraints)` | Legacy outer-loop entry point (preserved for backward compat) |
-
-#### Inner-Loop Stages
-
-| Stage | Description |
-|-------|-------------|
-| 1. screening | Neutronics: TBR calculation, viability gate |
-| 2. chemistry | HPC chemistry: T species distribution, DFT accuracy |
-| 3. quantum_corrections | Quantum: binding energy corrections (if DFT accuracy < threshold) |
-| 4. quantum_ml | Quantum-enhanced ML parameter optimization |
-| 5. optimization / additives | T₂ yield optimization with Be additives |
-
-`run_inner_loop()` creates an ephemeral `CampaignState`, runs `_execute_beck_cycle()`, and returns the result dict. The outer campaign state is managed by `CoordinatorAgent`.
-
----
-
-### 2. OrchestratorAgent
+### 1. OrchestratorAgent
 
 **Location**: `src/agents/orchestrator.py`
 
@@ -272,6 +240,22 @@ GenesisRunnerClient (Protocol)
 
 - **Dependency Resolution**: Topological sort of workflow steps based on `depends_on` declarations
 - **Template Resolution**: Substitutes `{{ parameters.x }}` and `{{ steps.y.outputs.z }}` expressions
+- **Provenance**: Records step activities and agent boundaries for every candidate flow
+
+### 6. DirectorAgent
+
+**Location**: `src/agents/director.py`
+
+**Purpose**: Retained for legacy planning and adaptive-control compatibility. It does not own Beck campaign evaluation or scoring.
+
+#### Key Actions
+
+| Action | Description |
+|--------|-------------|
+| `run_inner_loop(parameters, objectives, constraints)` | Compatibility wrapper around the shared topical-agent inner flow |
+| `plan_workflow(objective, constraints)` | LLM-generated workflow composition (legacy) |
+| `on_step_complete(step, result, context)` | Adaptive control callback (legacy) |
+| `run_beck_campaign(multi_objective, constraints)` | Deprecated notice; use CoordinatorAgent |
 - **Conditional Execution**: Evaluates step conditions to skip unnecessary computations
 - **Adaptive Control**: Optional director callbacks for runtime workflow modification
 - **Provenance Tracking**: Records all activities with timestamps and agent attributions
@@ -413,7 +397,7 @@ For a detailed explanation of each stage and the data flow between domains, see:
 - **[Beck Workflow Narrative](beck-workflow-narrative.md)** — Comprehensive explanation of the workflow diagram
 - **[Beck Workflow Diagram](beck-workflow-diagram.png)** — Visual representation
 
-The inner-loop pipeline is implemented in `DirectorAgent._execute_beck_cycle()` and exposed via the `run_inner_loop` action. The outer optimization campaign is driven by `CoordinatorAgent`.
+The inner-loop pipeline is implemented in `src/inner_loop.py` and executed by `OrchestratorAgent` plus topical agents. The outer optimization campaign is driven by `CoordinatorAgent`.
 
 ---
 
@@ -427,7 +411,8 @@ The inner-loop pipeline is implemented in `DirectorAgent._execute_beck_cycle()` 
 | ExpGenerationAgent | **Production-ready** | LHS sampling, parallel flow launch, VISTA-Backend stub |
 | EvaluatorAgent | **Production-ready** | Pareto scoring, LLM decisions |
 | VISTABackendStub | Development stub | Replace with `VISTABackendHTTPClient` when API is available |
-| LocalGenesisRunner | **Production-ready** | In-process flow launch for development/testing |
+| LocalAcademyFlowRunner | **Production-ready** | In-process topical-agent flow launch for development/testing |
+| GlobusComputeAcademyFlowRunner | Dry-run ready | Academy remote-agent placement through Globus Compute executors |
 | MCPGenesisRunner | Partial | MCP session wiring pending; Slurm polling logic complete |
 | OpenAPI spec | **Complete** | `apis/orchestrator.openapi.yaml` — VISTA-UI contract |
 
@@ -435,8 +420,8 @@ The inner-loop pipeline is implemented in `DirectorAgent._execute_beck_cycle()` 
 
 | Component | Status | Notes |
 |-----------|--------|-------|
-| DirectorAgent (inner loop) | **Production-ready** | `run_inner_loop` action, real LLM integration |
 | OrchestratorAgent | **Production-ready** | Full workflow execution engine |
+| DirectorAgent | Compatibility | Legacy planning/adaptive-control wrapper only |
 | NeutronicsAgent | Surrogate | Needs OpenMC/MCNP integration |
 | ChemistryAgent | Surrogate | Needs VASP/MACE integration |
 | QuantumAgent | Surrogate | Needs IBM Quantum/IonQ integration |
@@ -505,7 +490,7 @@ src/
 │   ├── coordinator.py    # Outer campaign loop (new)
 │   ├── exp_generation.py # Parameter generation + flow launch (new)
 │   ├── evaluator.py      # Scoring + LLM decision (new)
-│   ├── director.py       # Inner-loop executor (6-stage Beck pipeline)
+│   ├── director.py       # Legacy planning/adaptive-control compatibility
 │   ├── orchestrator.py   # Workflow execution engine
 │   ├── neutronics.py     # TBR calculations
 │   ├── chemistry.py      # Tritium chemistry
@@ -513,7 +498,7 @@ src/
 │   └── data.py           # Material catalogs
 ├── backends/
 │   ├── vista_backend.py  # VISTA-Backend interface + stub (new)
-│   ├── genesis_runner.py # GenesisRunner interface + local/MCP impls (new)
+│   ├── genesis_runner.py # Compatibility exports for flow_runner.py
 │   ├── base.py           # Neutronics backend interface
 │   ├── surrogate_backend.py
 │   ├── openmc_backend.py
@@ -526,6 +511,9 @@ src/
 │   ├── data_base.py
 │   ├── data_surrogate.py
 │   └── data_mp.py
+├── flow_runner.py        # Local, Globus Compute, and MCP flow runners
+├── inner_loop.py         # Shared topical-agent Beck inner flow
+├── runtime.py            # Academy exchange/executor/placement helper
 ├── workflows/
 │   └── runner.py         # run_coordinator_campaign() + legacy run_beck_workflow()
 ├── physics_model.py      # BeckPhysicsModel (surrogate physics)
