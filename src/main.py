@@ -184,24 +184,49 @@ Examples:
         help="Run Beck's cyclic tritium breeding optimization workflow",
     )
 
+    # max-cycles/preset/parallel default to None so an explicitly passed
+    # flag is distinguishable from the built-in default: explicit CLI value
+    # > campaign-config value > built-in default.
     parser.add_argument(
         "--max-cycles",
         type=int,
-        default=10,
+        default=None,
         help="Maximum cycles for Beck workflow (default: 10)",
     )
 
     parser.add_argument(
         "--preset",
         choices=["default", "AL"],
-        default="default",
+        default=None,
         help="Beck workflow preset: 'default' (original Li2BeF4) or 'AL' (Atomic Landscape - variable FLiBe composition study)",
+    )
+
+    parser.add_argument(
+        "--inner-composition",
+        choices=["beck", "mlp"],
+        dest="inner_composition",
+        help=(
+            "Inner-loop composition: 'beck' (heuristic surrogate flow) or 'mlp' "
+            "(collaborator-code pipeline: SHIFT neutronics, MACE fine-tuning with "
+            "active learning, MD transport). Default: workflow.composition from config"
+        ),
+    )
+
+    parser.add_argument(
+        "--campaign-config",
+        metavar="FILE",
+        dest="campaign_config",
+        help=(
+            "JSON/YAML campaign config submitted by the scientist (typically the "
+            "search space derived from VISTA exploration): search_space, objectives, "
+            "constraints, composition, preset, max_cycles, parallel"
+        ),
     )
 
     parser.add_argument(
         "--parallel", "-j",
         type=int,
-        default=1,
+        default=None,
         metavar="N",
         help="Number of parallel evaluations to run (default: 1)",
     )
@@ -257,6 +282,41 @@ Examples:
     )
 
     return parser.parse_args()
+
+
+def load_campaign_config(path: str | Path) -> dict:
+    """Load a scientist-submitted campaign config (JSON or YAML).
+
+    This is the campaign entry point for VISTA-derived search spaces: the
+    scientist explores compositions in VISTA and submits the resulting
+    search space here. Recognized keys: search_space, objectives,
+    constraints, composition, preset, max_cycles, parallel.
+    """
+    config_path = Path(path)
+    if not config_path.exists():
+        raise FileNotFoundError(f"Campaign config not found: {config_path}")
+
+    text = config_path.read_text()
+    if config_path.suffix.lower() in (".yaml", ".yml"):
+        import yaml
+
+        data = yaml.safe_load(text) or {}
+    else:
+        data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError(f"Campaign config must be a mapping, got {type(data).__name__}")
+    return data
+
+
+def resolve_campaign_setting(cli_value, campaign_config: dict, key: str, default):
+    """Resolve a campaign setting: explicit CLI flag > campaign-config > default.
+
+    CLI flags using this helper must declare ``default=None`` in argparse so
+    "explicitly passed" is detectable.
+    """
+    if cli_value is not None:
+        return cli_value
+    return campaign_config.get(key, default)
 
 
 def parse_parameters(param_args: list[str] | None) -> dict:
@@ -419,9 +479,11 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
     print(f"Config file: {config_path or '(none - using defaults)'}")
     print(f"Arguments:")
     print(f"  --beck: True")
-    print(f"  --parallel: {args.parallel}")
-    print(f"  --max-cycles: {args.max_cycles}")
-    print(f"  --preset: {args.preset}")
+    print(f"  --parallel: {args.parallel if args.parallel is not None else '(campaign-config or 1)'}")
+    print(f"  --max-cycles: {args.max_cycles if args.max_cycles is not None else '(campaign-config or 10)'}")
+    print(f"  --preset: {args.preset if args.preset is not None else '(campaign-config or default)'}")
+    print(f"  --inner-composition: {args.inner_composition or config.workflow.composition}")
+    print(f"  --campaign-config: {args.campaign_config or '(none)'}")
     print(f"  --check-sites: {args.check_sites}")
     print(f"  --plot: {args.plot}")
     print(f"  --quiet: {args.quiet}")
@@ -514,39 +576,51 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
 
     print("=" * 60)
 
-    print("\n[Main] Starting Beck's cyclic tritium breeding optimization")
+    print("\n[Main] Starting cyclic tritium breeding optimization")
+
+    # Scientist-submitted campaign config (VISTA-derived search space etc.)
+    campaign_config = {}
+    if args.campaign_config:
+        try:
+            campaign_config = load_campaign_config(args.campaign_config)
+        except (OSError, ValueError) as e:
+            print(f"Error loading campaign config: {e}")
+            return 1
+        print(f"[Main] Campaign config: {args.campaign_config}")
 
     # Build multi-objective specification from parameters if provided
-    multi_objective = None
+    multi_objective = campaign_config.get("objectives")
     if "objectives" in parameters:
         multi_objective = {"objectives": parameters.pop("objectives")}
         if "aggregation" in parameters:
             multi_objective["aggregation"] = parameters.pop("aggregation")
 
     constraints = {
-        "max_cycles": args.max_cycles,
+        "max_cycles": resolve_campaign_setting(args.max_cycles, campaign_config, "max_cycles", 10),
+        **campaign_config.get("constraints", {}),
         **parameters,
     }
 
     # Determine logging settings
     verbose = not args.quiet
     log_llm = args.log_llm
-    parallel = args.parallel
+    parallel = resolve_campaign_setting(args.parallel, campaign_config, "parallel", 1)
 
     if parallel > 1:
         print(f"[Main] Running with {parallel} parallel evaluations")
 
     try:
         result = await run_coordinator_campaign(
+            search_space=campaign_config.get("search_space"),
             objectives=multi_objective,
             constraints=constraints,
             campaign_dir=args.campaign_dir,
             n_parallel=parallel,
-            preset=args.preset,
+            preset=resolve_campaign_setting(args.preset, campaign_config, "preset", "default"),
+            composition=args.inner_composition or campaign_config.get("composition"),
             verbose=verbose,
             log_llm=log_llm,
             execution_backend=config.execution.backend,
-            vista_backend_type="stub",
         )
 
         if args.json:
@@ -598,10 +672,10 @@ async def handle_campaign(args: argparse.Namespace, parameters: dict) -> int:
             constraints=constraints,
             campaign_dir=args.campaign_dir,
             n_parallel=1,
+            composition=args.inner_composition,
             verbose=verbose,
             log_llm=log_llm,
             execution_backend=args.execution_backend,
-            vista_backend_type="stub",
         )
 
         if args.json:

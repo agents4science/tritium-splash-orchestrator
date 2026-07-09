@@ -79,10 +79,18 @@ async def run_composition(
             print("[Runner] Launching Chemistry agent...")
             chemistry = wrap_handle(await manager.launch(ChemistryAgent), "chemistry")
 
+            print("[Runner] Launching Data agent...")
+            data = wrap_handle(await manager.launch(DataAgent), "data")
+
+            print("[Runner] Launching Quantum agent...")
+            quantum = wrap_handle(await manager.launch(QuantumAgent), "quantum")
+
             # Register services with orchestrator
             print("[Runner] Registering services with orchestrator...")
             await orchestrator.register_service("neutronics", neutronics)
             await orchestrator.register_service("chemistry", chemistry)
+            await orchestrator.register_service("data", data)
+            await orchestrator.register_service("quantum", quantum)
 
             # Check health of all services
             print("\n[Runner] Health check...")
@@ -371,6 +379,50 @@ async def run_beck_workflow(
         log_llm=log_llm,
     )
 
+#: Objectives for the MLP (collaborator-code) inner composition — adds the
+#: tritium transport objective the MD pipeline can actually measure.
+DEFAULT_MLP_OBJECTIVES = {
+    "description": "MLP pipeline multi-objective tritium breeding optimization",
+    "aggregation": "weighted_sum",
+    "objectives": [
+        {
+            "name": "tritium_production",
+            "metric": "outputs.tbr",
+            "direction": "maximize",
+            "weight": 0.4,
+            "threshold": 1.0,
+            "constraint_type": "hard",
+        },
+        {
+            "name": "tritium_transport",
+            "metric": "outputs.tritium_diffusivity_cm2_s",
+            "direction": "maximize",
+            "weight": 0.2,
+        },
+        {
+            "name": "heat_transport",
+            "metric": "outputs.heat_transport_efficiency",
+            "direction": "maximize",
+            "weight": 0.2,
+        },
+        {
+            "name": "neutron_shielding",
+            "metric": "outputs.neutron_leakage",
+            "direction": "minimize",
+            "weight": 0.2,
+        },
+    ],
+}
+
+#: Fallback search space for the MLP composition (used when the scientist
+#: has not submitted a VISTA-derived campaign config).
+DEFAULT_MLP_SEARCH_SPACE = {
+    "li6_enrichment": [0.1, 0.9],
+    "temperature_k": [800, 1000],
+    "blanket_thickness_cm": [30, 70],
+}
+
+
 async def run_coordinator_campaign(
     search_space: dict | None = None,
     objectives: dict | None = None,
@@ -378,11 +430,12 @@ async def run_coordinator_campaign(
     campaign_dir: str = "campaigns",
     n_parallel: int = 1,
     preset: str = "default",
+    composition: str | None = None,
     verbose: bool = True,
     log_llm: bool = False,
     execution_backend: str | None = None,
     genesis_runner_type: str | None = None,
-    vista_backend_type: str = "stub",
+    vista_backend_type: str | None = None,
     genesis_runner_kwargs: dict | None = None,
     vista_backend_kwargs: dict | None = None,
 ) -> dict:
@@ -395,18 +448,24 @@ async def run_coordinator_campaign(
     The ``--beck`` CLI flag routes through this function.
 
     Args:
-        search_space: Parameter ranges for the search.
-                      Defaults to the Beck default search space if not provided.
+        search_space: Parameter ranges for the search — typically the
+                      scientist-submitted, VISTA-derived campaign config
+                      (``--campaign-config``). Falls back to built-in defaults.
                       Example: {"li6_enrichment": [0.07, 1.0], "temperature_k": [700, 1000]}
-        objectives: Multi-objective specification. Defaults to Beck's 3-objective spec.
+        objectives: Multi-objective specification. Defaults to Beck's
+                    3-objective spec (or the MLP spec for composition="mlp").
         constraints: Campaign limits (max_cycles, dft_accuracy_threshold, etc.)
         campaign_dir: Directory for CampaignState JSON files
-        n_parallel: Number of parallel inner-loop flows per round
+        n_parallel: Number of parallel inner-loop flows per round (also sizes
+                    the persistent agent-stack pool)
         preset: Physics parameter preset ("default" or "AL")
+        composition: Inner-loop composition ("beck" or "mlp"); None →
+                     workflow.composition from config
         verbose: Enable verbose output
         log_llm: Log full LLM prompts/responses
         execution_backend: "local", "globus_compute", or "mcp_genesis"
-        vista_backend_type: "stub" (LLM-based) or "http" (real VISTA-Backend API)
+        vista_backend_type: "stub" (LLM-based) or "responses" (OpenAI-compliant
+                            VISTA responses API); None → vista.mode from config
         genesis_runner_kwargs: Extra kwargs for the Genesis Runner constructor
         vista_backend_kwargs: Extra kwargs for the VISTA-Backend constructor
 
@@ -419,8 +478,15 @@ async def run_coordinator_campaign(
     from ..backends.vista_backend import create_vista_backend
     from ..llm_fallback import create_llm
 
-    # Default objectives (Beck's 3-objective spec)
-    if objectives is None:
+    config = get_config()
+    composition = composition or config.workflow.composition
+    if vista_backend_type is None:
+        vista_backend_type = config.vista.mode
+
+    # Default objectives
+    if objectives is None and composition == "mlp":
+        objectives = DEFAULT_MLP_OBJECTIVES
+    elif objectives is None:
         objectives = {
             "description": "Beck tritium breeding multi-objective optimization",
             "aggregation": "weighted_sum",
@@ -448,9 +514,11 @@ async def run_coordinator_campaign(
             ],
         }
 
-    # Default search space (Beck default preset)
+    # Fallback search space when no scientist-submitted config is given
     if search_space is None:
-        if preset == "AL":
+        if composition == "mlp":
+            search_space = dict(DEFAULT_MLP_SEARCH_SPACE)
+        elif preset == "AL":
             search_space = {
                 "li6_enrichment": [0.07, 1.0],
                 "temperature_k": [800, 950],
@@ -469,12 +537,13 @@ async def run_coordinator_campaign(
     constraints = dict(constraints or {})
     constraints.setdefault("max_cycles", 10)
     constraints.setdefault("preset", preset)
+    # Rides the constraints channel into every inner flow (see inner_loop).
+    constraints.setdefault("composition", composition)
 
     print("\n" + "=" * 60)
     print("SPLASH COORDINATOR CAMPAIGN")
     print("=" * 60)
-    print(f"Preset: {preset}, parallel: {n_parallel}")
-    config = get_config()
+    print(f"Preset: {preset}, parallel: {n_parallel}, composition: {composition}")
     backend = execution_backend or genesis_runner_type or config.execution.backend
     print(f"Execution backend: {backend}, VISTA Backend: {vista_backend_type}")
     print(f"Max cycles: {constraints['max_cycles']}")
@@ -486,6 +555,7 @@ async def run_coordinator_campaign(
         config=config,
         verbose=verbose,
         log_llm=log_llm,
+        pool_size=n_parallel,
         **(genesis_runner_kwargs or {}),
     )
     vista = create_vista_backend(
@@ -495,79 +565,92 @@ async def run_coordinator_campaign(
         **(vista_backend_kwargs or {}),
     )
 
-    async with await Manager.from_exchange_factory(LocalExchangeFactory()) as manager:
-        if verbose:
-            print("[Runner] Launching coordinator stack agents…")
+    # Start the persistent stack pool from this task context, not from
+    # inside an agent action (whose child tasks die when the action returns).
+    start = getattr(runner, "start", None)
+    if start is not None:
+        await start()
 
-        coordinator = wrap_handle(
-            await manager.launch(CoordinatorAgent(campaign_dir=campaign_dir, verbose=verbose)),
-            "coordinator",
-        )
-        exp_gen = wrap_handle(
-            await manager.launch(
-                ExpGenerationAgent(
-                    llm=llm,
-                    flow_runner=runner,
-                    vista_backend=vista,
-                    verbose=verbose,
-                    log_llm=log_llm,
-                )
-            ),
-            "exp_generation",
-        )
-        evaluator = wrap_handle(
-            await manager.launch(
-                EvaluatorAgent(llm=llm, verbose=verbose, log_llm=log_llm)
-            ),
-            "evaluator",
-        )
-
-        # Wire up the coordinator
-        await coordinator.register_exp_generation(exp_gen)
-        await coordinator.register_evaluator(evaluator)
-
-        # Start the campaign (non-blocking — coordinator runs the loop internally)
-        start_result = await coordinator.start_campaign(
-            search_space=search_space,
-            objectives=objectives,
-            constraints=constraints,
-            n_parallel=n_parallel,
-            preset=preset,
-        )
-
-        if start_result.get("status") == "error":
-            return {"status": "error", "error": start_result.get("error")}
-
-        campaign_id = start_result["campaign_id"]
-        print(f"[Runner] Campaign {campaign_id[:8]} started, polling for completion…")
-
-        # Poll until campaign finishes (or is externally stopped)
-        import asyncio as _asyncio
-        while True:
-            await _asyncio.sleep(2)
-            status = await coordinator.get_status(campaign_id)
-            camp_status = status.get("status", "running")
-            if camp_status in ("converged", "completed", "failed", "paused"):
-                break
+    try:
+        async with await Manager.from_exchange_factory(LocalExchangeFactory()) as manager:
             if verbose:
-                iteration = status.get("iteration", 0)
-                print(f"[Runner] Campaign {campaign_id[:8]}: cycle {iteration}, status={camp_status}")
+                print("[Runner] Launching coordinator stack agents…")
 
-        final = await coordinator.get_status(campaign_id)
-        campaign_status = final.get("status", "unknown")
-        summary = final.get("summary", {})
+            coordinator = wrap_handle(
+                await manager.launch(CoordinatorAgent(campaign_dir=campaign_dir, verbose=verbose)),
+                "coordinator",
+            )
+            exp_gen = wrap_handle(
+                await manager.launch(
+                    ExpGenerationAgent(
+                        llm=llm,
+                        flow_runner=runner,
+                        vista_backend=vista,
+                        verbose=verbose,
+                        log_llm=log_llm,
+                    )
+                ),
+                "exp_generation",
+            )
+            evaluator = wrap_handle(
+                await manager.launch(
+                    EvaluatorAgent(llm=llm, verbose=verbose, log_llm=log_llm)
+                ),
+                "evaluator",
+            )
 
-        # Build a result dict compatible with print_beck_summary()
-        from pathlib import Path as _Path
-        state_path = str(_Path(campaign_dir) / f"campaign-{campaign_id}.json")
-        return {
-            "status": "success",
-            "campaign_id": campaign_id,
-            "campaign_status": campaign_status,
-            "summary": summary,
-            "pareto_front": final.get("pareto_front", []),
-            "state_path": state_path,
-        }
+            # Wire up the coordinator
+            await coordinator.register_exp_generation(exp_gen)
+            await coordinator.register_evaluator(evaluator)
+
+            # Start the campaign (non-blocking — coordinator runs the loop internally)
+            start_result = await coordinator.start_campaign(
+                search_space=search_space,
+                objectives=objectives,
+                constraints=constraints,
+                n_parallel=n_parallel,
+                preset=preset,
+            )
+
+            if start_result.get("status") == "error":
+                return {"status": "error", "error": start_result.get("error")}
+
+            campaign_id = start_result["campaign_id"]
+            print(f"[Runner] Campaign {campaign_id[:8]} started, polling for completion…")
+
+            # Poll until campaign finishes (or is externally stopped)
+            import asyncio as _asyncio
+            while True:
+                await _asyncio.sleep(2)
+                status = await coordinator.get_status(campaign_id)
+                camp_status = status.get("status", "running")
+                if camp_status in ("converged", "completed", "failed", "paused"):
+                    break
+                if verbose:
+                    iteration = status.get("iteration", 0)
+                    print(f"[Runner] Campaign {campaign_id[:8]}: cycle {iteration}, status={camp_status}")
+
+            final = await coordinator.get_status(campaign_id)
+            campaign_status = final.get("status", "unknown")
+            summary = final.get("summary", {})
+
+            # Build a result dict compatible with print_beck_summary()
+            from pathlib import Path as _Path
+            state_path = str(_Path(campaign_dir) / f"campaign-{campaign_id}.json")
+            return {
+                "status": "success",
+                "campaign_id": campaign_id,
+                "campaign_status": campaign_status,
+                "summary": summary,
+                "pareto_front": final.get("pareto_front", []),
+                "state_path": state_path,
+            }
+    finally:
+        # Shut down the persistent agent-stack pool (no-op for runners
+        # without a close method).
+        close = getattr(runner, "close", None)
+        if close is not None:
+            await close()
 
 
 def print_beck_summary(result: dict) -> None:

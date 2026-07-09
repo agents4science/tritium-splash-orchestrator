@@ -280,11 +280,16 @@ class CoordinatorAgent(Agent):
             # ----- Step 3: record iteration -----
             evaluation_record = dict(evaluation)
             evaluation_record["raw_results"] = batch_results
+            # Record the best of THIS cycle's flows (not the campaign-wide
+            # best, which is tracked via state_patch) so history entries
+            # always describe work the cycle actually did.
             campaign.add_iteration(
-                parameters=evaluation.get("best_parameters", {}),
+                parameters=evaluation.get("cycle_best_parameters")
+                or evaluation.get("best_parameters", {}),
                 composition_id=f"coordinator-cycle-{cycle}",
                 execution_id=str(uuid.uuid4()),
-                result=evaluation.get("best_result", {}),
+                result=evaluation.get("cycle_best_result")
+                or evaluation.get("best_result", {}),
                 analysis=evaluation_record,
             )
             self._apply_evaluation_patch(campaign, evaluation.get("state_patch", {}))

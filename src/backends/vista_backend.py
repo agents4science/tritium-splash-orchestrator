@@ -1,14 +1,23 @@
 """VISTA-Backend client interface and implementations.
 
-VISTA-Backend is an external service that recommends experiment parameterizations
-based on a search space, prior history, and domain context. When available, it
-replaces the LLM-based parameter generation in ExpGenerationAgent.
+VISTA's relationship to the campaign has two halves:
+
+1. **Entry point = scientist-submitted config.** The scientist explores
+   FLiBe/molten-salt compositions interactively in VISTA and submits the
+   resulting search space to the outer loop as a JSON/YAML campaign config
+   (``--campaign-config``). There is no programmatic "get initial search
+   space" call.
+2. **Per-cycle callback.** The outer loop (ExpGenerationAgent) calls back to
+   VISTA via an OpenAI-compliant responses API to refine candidates each
+   cycle — :class:`VISTAResponsesBackend`. Until that endpoint is available,
+   :class:`VISTABackendStub` stands in with LLM-based suggestions.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 from typing import Any, Protocol, runtime_checkable
 
@@ -162,26 +171,123 @@ class VISTABackendHTTPClient:
                 return await resp.json()
 
 
+class VISTAResponsesBackend:
+    """VISTA per-cycle callback via its OpenAI-compliant responses API.
+
+    Configure via splash.yaml::
+
+        vista:
+          mode: responses
+          base_url: https://vista.example.org/v1
+          model: vista
+          api_key_env: VISTA_API_KEY
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        model: str = "vista",
+        api_key_env: str = "VISTA_API_KEY",
+        api_key: str | None = None,
+        verbose: bool = True,
+        llm: Any | None = None,  # accepted for factory symmetry; unused
+    ) -> None:
+        if not base_url:
+            raise ValueError("VISTAResponsesBackend requires vista.base_url")
+        self._base_url = base_url.rstrip("/")
+        self._model = model
+        self._api_key = api_key or os.environ.get(api_key_env) or "none"
+        self._verbose = verbose
+
+    def _client(self) -> Any:
+        try:
+            from openai import AsyncOpenAI
+        except ImportError as exc:
+            raise ImportError(
+                "The 'openai' package is required for VISTAResponsesBackend. "
+                "Install with: pip install openai"
+            ) from exc
+        return AsyncOpenAI(base_url=self._base_url, api_key=self._api_key)
+
+    async def get_parameter_suggestion(
+        self,
+        search_space: dict[str, Any],
+        history: list[dict],
+        context: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Ask VISTA to refine the search space into the next candidate."""
+        history_lines = [
+            f"  Eval {i}: params={record.get('parameters', {})}, "
+            f"scores={record.get('objective_scores', record.get('scores', {}))}"
+            for i, record in enumerate(history[-5:], 1)
+        ]
+        prompt = (
+            "Recommend the next experiment parameterization for a molten-salt "
+            "tritium breeding campaign.\n\n"
+            f"Search space (parameter -> [min, max] or allowed values):\n"
+            f"{json.dumps(search_space, indent=2)}\n\n"
+            f"Prior experiment history (most recent last):\n"
+            + ("\n".join(history_lines) if history_lines else "  No prior history")
+            + f"\n\nContext:\n{json.dumps(context, indent=2, default=str)}\n\n"
+            'Return a JSON object: {"parameters": {<name>: <value>, ...}, '
+            '"reasoning": "<why>"}'
+        )
+
+        response = await self._client().responses.create(
+            model=self._model,
+            input=prompt,
+        )
+        text = getattr(response, "output_text", None) or str(response)
+        result = _parse_json_response(text)
+        if "parameters" not in result:
+            result = {"parameters": result, "reasoning": "direct parameter dict from VISTA"}
+        if self._verbose:
+            print(f"[VISTA] Suggestion via responses API: {result.get('parameters', {})}")
+        return result
+
+
 def create_vista_backend(
-    backend_type: str = "stub",
+    backend_type: str | None = None,
     **kwargs: Any,
 ) -> VISTABackendClient:
     """Factory function to create a VISTA-Backend client.
 
     Args:
-        backend_type: "stub" for LLM-based dev stub, "http" for real API
+        backend_type: "stub" (LLM-based dev stand-in), "responses"
+                      (OpenAI-compliant VISTA responses API), or "http"
+                      (legacy bespoke API client). None → splash.yaml
+                      ``vista.mode``.
         **kwargs: Arguments passed to the client constructor
 
     Returns:
         VISTABackendClient instance
     """
+    if backend_type is None:
+        from ..config import get_vista_config
+
+        backend_type = get_vista_config().mode
+
     if backend_type == "stub":
+        kwargs.pop("base_url", None)
+        kwargs.pop("model", None)
+        kwargs.pop("api_key_env", None)
         return VISTABackendStub(**kwargs)
+    elif backend_type == "responses":
+        from ..config import get_vista_config
+
+        vista_config = get_vista_config()
+        kwargs.setdefault("base_url", vista_config.base_url)
+        kwargs.setdefault("model", vista_config.model)
+        kwargs.setdefault("api_key_env", vista_config.api_key_env)
+        return VISTAResponsesBackend(**kwargs)
     elif backend_type == "http":
+        kwargs.pop("llm", None)
+        kwargs.pop("verbose", None)
         return VISTABackendHTTPClient(**kwargs)
     else:
         raise ValueError(
-            f"Unknown VISTA backend type: {backend_type!r}. Use 'stub' or 'http'."
+            f"Unknown VISTA backend type: {backend_type!r}. "
+            "Use 'stub', 'responses', or 'http'."
         )
 
 

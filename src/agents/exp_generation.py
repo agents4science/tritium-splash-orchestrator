@@ -332,20 +332,19 @@ def _generate_variations(
     Uses the search_space ranges when provided; falls back to preset defaults.
     Exploration factor narrows as cycle_number increases (exploitation bias).
     """
-    # Build effective ranges from search_space override + preset defaults
+    # Build effective ranges from the union of search_space and preset
+    # defaults: scientist-submitted (VISTA-derived) search spaces may define
+    # parameters the presets don't know about, and those must vary too.
     preset_ranges = _PARAM_RANGES.get(preset, _PARAM_RANGES["default"])
-    ranges: dict[str, tuple[float, float]] = {}
-    for param, preset_range in preset_ranges.items():
-        if param in search_space:
-            ss = search_space[param]
+    ranges: dict[str, tuple[float, float]] = dict(preset_ranges)
+    for param, ss in search_space.items():
+        try:
             if isinstance(ss, (list, tuple)) and len(ss) == 2:
                 ranges[param] = (float(ss[0]), float(ss[1]))
             elif isinstance(ss, dict) and "min" in ss:
                 ranges[param] = (float(ss["min"]), float(ss.get("max", ss["min"])))
-            else:
-                ranges[param] = preset_range
-        else:
-            ranges[param] = preset_range
+        except (TypeError, ValueError):
+            continue  # categorical/non-numeric entries are not varied here
 
     # Exploration factor: starts at 1.0, narrows toward 0.3 by cycle 7
     exploration_factor = max(0.3, 1.0 - cycle_number * 0.1)

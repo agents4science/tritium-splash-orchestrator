@@ -11,6 +11,10 @@ from academy.agent import Agent, Handle, action
 from ..condition import ConditionEvaluator
 from ..telemetry import get_tracer
 
+#: Sentinel distinguishing "path missing from context" from "path resolves
+#: to None" during template resolution.
+_UNRESOLVED = object()
+
 
 def _get_service_classes() -> dict:
     """Get service name to agent class mapping.
@@ -529,15 +533,19 @@ class OrchestratorAgent(Agent):
             if full_match:
                 path = full_match.group(1).strip().split(".")
                 value = self._resolve_path(path, context)
-                if value is not None:
+                if value is not _UNRESOLVED:
+                    # A path that exists but holds None (e.g. a skipped
+                    # step's skip_default) resolves to None — leaking the
+                    # raw template string would pollute pass-through
+                    # aggregation outputs and campaign state.
                     return value
-                return obj  # Return original if unresolved
+                return obj  # Return original if path is missing
 
             # Otherwise, replace templates within the string
             def replace_template(match: re.Match) -> str:
                 path = match.group(1).strip().split(".")
                 value = self._resolve_path(path, context)
-                if value is not None:
+                if value is not _UNRESOLVED and value is not None:
                     return str(value)
                 return match.group(0)  # Return original if unresolved
 
@@ -559,7 +567,8 @@ class OrchestratorAgent(Agent):
             context: Context dict to resolve against
 
         Returns:
-            Resolved value or None if not found
+            Resolved value (which may legitimately be None), or _UNRESOLVED
+            if the path does not exist in the context
         """
         value = context
         try:
@@ -567,7 +576,7 @@ class OrchestratorAgent(Agent):
                 value = value[key]
             return value
         except (KeyError, TypeError):
-            return None
+            return _UNRESOLVED
 
     def _topological_sort(self, steps: list[dict]) -> list[dict]:
         """Sort steps by dependency order.
