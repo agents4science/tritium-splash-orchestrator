@@ -33,6 +33,10 @@ from ..prompts import (
     format_analysis_prompt,
 )
 
+#: Sentinel for "resolve the SHIFT neutronics cross-check lazily on first use".
+#: Distinct from ``None``, which means "explicitly disabled / injected as off".
+_NEUTRONICS_EVAL_UNSET = object()
+
 
 class EvaluatorAgent(Agent):
     """Evaluates inner-loop results and recommends campaign continuation strategy.
@@ -54,12 +58,16 @@ class EvaluatorAgent(Agent):
         llm: LLMProvider | None = None,
         verbose: bool = True,
         log_llm: bool = False,
+        neutronics_eval: Any = _NEUTRONICS_EVAL_UNSET,
     ) -> None:
         super().__init__()
         self._llm = llm or create_llm(verbose=verbose)
         self._verbose = verbose
         self._log_llm = log_llm
         self._llm_call_count = 0
+        # SHIFT neutronics cross-check: an instance, ``None`` (disabled), or the
+        # UNSET sentinel (resolve via create_neutronics_eval() on first use).
+        self._neutronics_eval = neutronics_eval
 
     # ------------------------------------------------------------------
     # Public actions
@@ -142,8 +150,15 @@ class EvaluatorAgent(Agent):
         best_scores = all_scores[best_idx]
         best_params = best_result.get("parameters", {})
 
+        # Additional, informational SHIFT neutronics cross-check. Computed here
+        # so the per-flow ratios can be surfaced to the LLM, but it never feeds
+        # into scoring, best-selection, the Pareto front, or the decision.
+        neutronics_block, neutronics_per_usable = self._neutronics_crosscheck(
+            usable_results, best_idx
+        )
+
         parallel_summary = self._build_parallel_summary(
-            usable_results, all_scores, best_idx, objectives
+            usable_results, all_scores, best_idx, objectives, neutronics_per_usable
         )
 
         llm_decision = await self._llm_evaluate(
@@ -208,16 +223,35 @@ class EvaluatorAgent(Agent):
             "convergence_reason": summary if decision in {"converged", "failed", "paused"} else None,
         }
 
+        # Map each usable result to its SHIFT cross-check entry (by identity)
+        # so the returned all_scores list can carry it alongside the scores.
+        neutronics_by_id = {
+            id(r): entry
+            for r, entry in zip(usable_results, neutronics_per_usable)
+            if entry is not None
+        }
+
         return {
             "decision": decision,
             "reason": summary,
             "best_result": best_overall_result,
             "best_parameters": best_overall_params,
+            # Best of THIS cycle's flows only — the coordinator records these
+            # as the iteration result so per-cycle history reflects what
+            # actually ran (the campaign-wide best lives in state_patch).
+            "cycle_best_result": best_result,
+            "cycle_best_parameters": best_params,
+            "cycle_best_scores": best_scores,
             "objective_scores": best_overall_scores,
             "all_scores": [
                 {
                     **c,
                     "scores": self._extract_objective_scores(r, objectives) if c["usable"] else {},
+                    **(
+                        {"neutronics": neutronics_by_id[id(r)]}
+                        if id(r) in neutronics_by_id
+                        else {}
+                    ),
                 }
                 for r, c in zip(new_results, classified)
             ],
@@ -226,6 +260,8 @@ class EvaluatorAgent(Agent):
             "pareto_front_size": len(pareto_front),
             "pareto_front": pareto_front,
             "weighted_score": weighted_score,
+            # Informational SHIFT neutronics cross-check (see _neutronics_crosscheck).
+            "neutronics_eval": neutronics_block,
             "state_patch": state_patch,
         }
 
@@ -504,6 +540,7 @@ class EvaluatorAgent(Agent):
         all_scores: list[dict[str, float]],
         best_idx: int,
         objectives: dict,
+        neutronics: list[dict | None] | None = None,
     ) -> list[dict] | None:
         """Build per-variation summary list for LLM context."""
         if len(results) <= 1:
@@ -513,14 +550,96 @@ class EvaluatorAgent(Agent):
         summary = []
         for idx, (result, scores) in enumerate(zip(results, all_scores)):
             weighted = self._weighted_sum(scores, obj_list)
-            summary.append({
+            entry = {
                 "variation": idx + 1,
                 "parameters": result.get("parameters", {}),
                 "scores": scores,
                 "weighted_score": round(weighted, 4),
                 "is_best": idx == best_idx,
-            })
+            }
+            if neutronics and idx < len(neutronics) and neutronics[idx]:
+                ratio = neutronics[idx].get("shift_tritium_ratio")
+                if ratio is not None:
+                    entry["shift_tritium_ratio"] = ratio
+            summary.append(entry)
         return summary
+
+    # ------------------------------------------------------------------
+    # SHIFT neutronics cross-check (additional, informational)
+    # ------------------------------------------------------------------
+
+    def _get_neutronics_eval(self) -> Any:
+        """Return the SHIFT cross-check adapter (resolved lazily, cached).
+
+        ``None`` means the cross-check is disabled or unavailable; the result
+        (including a ``None`` outcome) is cached so resolution runs once.
+        """
+        if self._neutronics_eval is _NEUTRONICS_EVAL_UNSET:
+            try:
+                from ..neutronics_eval import create_neutronics_eval
+
+                self._neutronics_eval = create_neutronics_eval(verbose=self._verbose)
+            except Exception as exc:
+                if self._verbose:
+                    print(f"[Evaluator] SHIFT cross-check unavailable: {exc}")
+                self._neutronics_eval = None
+        return self._neutronics_eval
+
+    def _neutronics_crosscheck(
+        self,
+        usable_results: list[dict],
+        best_idx: int,
+    ) -> tuple[dict, list[dict | None]]:
+        """Cross-check each usable result against the SHIFT tritium ratio.
+
+        Returns ``(block, per_result)`` where ``block`` is the top-level
+        ``neutronics_eval`` summary and ``per_result`` is aligned with
+        ``usable_results``. Purely informational: any failure disables the
+        check for this batch and leaves the rest of evaluation untouched.
+        """
+        evaluator = self._get_neutronics_eval()
+        if evaluator is None:
+            return (
+                {"enabled": False, "reason": "SHIFT cross-check disabled or unavailable"},
+                [None] * len(usable_results),
+            )
+
+        per_result: list[dict | None] = []
+        results_out: list[dict] = []
+        try:
+            for result in usable_results:
+                entry = evaluator.evaluate_result(
+                    result.get("parameters", {}), result.get("outputs", {})
+                )
+                per_result.append(entry)
+                results_out.append({"flow_id": result.get("flow_id"), **entry})
+        except Exception as exc:
+            if self._verbose:
+                print(f"[Evaluator] SHIFT cross-check failed ({exc}); skipping for this batch")
+            return (
+                {"enabled": False, "reason": f"cross-check error: {exc}"},
+                [None] * len(usable_results),
+            )
+
+        best_block = None
+        if 0 <= best_idx < len(per_result) and per_result[best_idx] is not None:
+            best_block = dict(per_result[best_idx])
+            try:
+                best_block["flux_profile"] = evaluator.flux_profile(
+                    best_block["li6_used"], best_block["be_multiplier_used"]
+                )
+            except Exception as exc:
+                if self._verbose:
+                    print(f"[Evaluator] SHIFT flux profile unavailable: {exc}")
+
+        block = {
+            "enabled": True,
+            "source": getattr(evaluator, "source", None),
+            "provenance": getattr(evaluator, "provenance", "shift-h5"),
+            "results": results_out,
+            "best": best_block,
+        }
+        return block, per_result
 
     # ------------------------------------------------------------------
     # LLM reasoning  (migrated from DirectorAgent._plan_beck_next_cycle)

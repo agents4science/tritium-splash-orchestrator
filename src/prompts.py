@@ -425,7 +425,9 @@ def format_beck_cycle_prompt(
             )
             # Format key scores
             tbr = scores.get("tbr", scores.get("TBR", "N/A"))
-            parallel_text += f"  Var {r['variation']}: {param_str} -> TBR={tbr}, score={weighted:.4f}{best_marker}\n"
+            shift = r.get("shift_tritium_ratio")
+            shift_text = f", SHIFT-ratio={shift}" if shift is not None else ""
+            parallel_text += f"  Var {r['variation']}: {param_str} -> TBR={tbr}, score={weighted:.4f}{shift_text}{best_marker}\n"
 
     return f"""
 Current cycle: {cycle_number}

@@ -25,6 +25,7 @@ __pycache__/
 
 # Local config
 .claude/
+.codex/
 
 # Secrets/keys - NEVER commit these
 KEY
@@ -36,10 +37,10 @@ KEY2
 .env
 .env.*
 
-# Local test files
-test.py
-test_*.py
-test2.py
+# Local scratch test files (repo root only — tests/ is tracked)
+/test.py
+/test_*.py
+/test2.py
 
 # Campaign state (generated at runtime)
 campaigns/
@@ -47,4 +48,8 @@ campaigns/
 # Temporary files
 *.png
 !reports/*.png
+!neutronics-eval/*.png
 *.tar
+
+# Artifact store (datasets, MLFF checkpoints, SHIFT tables)
+artifacts/
