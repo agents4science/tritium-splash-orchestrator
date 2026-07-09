@@ -184,15 +184,19 @@ After scoring, the LLM receives the current-round scores, campaign history, and 
 
 **Location**: `src/backends/vista_backend.py`
 
-**Purpose**: Interface to the VISTA-Backend parameter suggestion service. In development, uses an LLM stub; in production, will call the real VISTA-Backend HTTP API.
+**Purpose**: VISTA's relationship to the campaign has two halves, neither of which touches the inner loop:
+
+1. **Entry point = scientist-submitted config.** The scientist explores FLiBe/molten-salt compositions interactively in VISTA and submits the resulting search space as a JSON/YAML campaign config (`--campaign-config examples/mlp/campaign-flibe.yaml`). There is no programmatic "get initial search space" call.
+2. **Per-cycle callback.** ExpGenerationAgent calls back to VISTA via an **OpenAI-compliant responses API** to refine candidates each cycle.
 
 ```
 VISTABackendClient (Protocol)
-├── VISTABackendStub        — LLM-based suggestions (development)
-└── VISTABackendHTTPClient  — Real VISTA-Backend API (future)
+├── VISTABackendStub        — LLM-based suggestions (stand-in until the endpoint exists)
+├── VISTAResponsesBackend   — OpenAI-compliant VISTA responses API (vista.mode: responses)
+└── VISTABackendHTTPClient  — legacy bespoke API client
 ```
 
-`create_vista_backend(backend_type="stub", **kwargs)` returns the appropriate implementation.
+`create_vista_backend(backend_type=None, **kwargs)` resolves the mode from `vista.mode` in splash.yaml when not given.
 
 ---
 
@@ -204,7 +208,8 @@ VISTABackendClient (Protocol)
 
 ```
 FlowRunnerClient (Protocol)
-├── LocalAcademyFlowRunner          — launches topical agents locally
+├── PooledAcademyFlowRunner         — N persistent topical-agent stacks (campaign default)
+├── LocalAcademyFlowRunner          — fresh agents per flow (one-shot paths)
 ├── GlobusComputeAcademyFlowRunner  — launches configured agents via Academy + Globus Compute
 └── MCPGenesisRunner                — submits whole-flow Slurm jobs via Genesis Runner MCP
 ```
@@ -216,7 +221,35 @@ FlowRunnerClient (Protocol)
 | `cancel(job_id)` | Best-effort cancellation |
 | `health()` | Runner health/status |
 
-`LocalAcademyFlowRunner` uses `asyncio.create_task()` so multiple flows run concurrently. `GlobusComputeAcademyFlowRunner` uses Academy `Manager(..., executors=...)` with Globus Compute executors for YAML-selected agent placements. `MCPGenesisRunner` invokes `python -m src.main --inner-loop-json '<payload>'` in the submitted Slurm job.
+`PooledAcademyFlowRunner` (the default for local campaign execution) launches `n_parallel` persistent stacks once and reuses them for every flow of every cycle until campaign end. Persistence keeps backend state warm across cycles — loaded MLFF models, MD engines, and the chemistry agent's artifact-store handles — which the MLP active-learning loop depends on. `LocalAcademyFlowRunner` keeps the original fresh-agents-per-flow behavior for one-shot paths. `GlobusComputeAcademyFlowRunner` uses Academy `Manager(..., executors=...)` with Globus Compute executors for YAML-selected agent placements. `MCPGenesisRunner` invokes `python -m src.main --inner-loop-json '<payload>'` in the submitted Slurm job.
+
+---
+
+## MLP Inner Composition (Collaborator Codes)
+
+**Location**: `src/inner_loop.py` (`build_mlp_inner_composition`), selected via `--inner-composition mlp` or `workflow.composition: mlp`.
+
+Replaces the Beck heuristics with the production physics codes:
+
+| Step | Service.action | Code |
+|------|----------------|------|
+| `salt-properties` | data.get_material_properties | local MSTDB-style catalog |
+| `dataset-status` | chemistry.generate_training_data | CP2K (or VASP) labels pending AL configs, bumps dataset version |
+| `mace-training`* | chemistry.train_potential | MACE fine-tune from pretrained mace-mp foundation models, K-member committee |
+| `md-production` | chemistry.run_md | LAMMPS (`pair_style mace`) or openMM (`openmm-ml`) tritium transport |
+| `al-selection`* | chemistry.select_active_learning_configs | committee-uncertainty frame selection |
+| `geometry-setup` → `shift-neutronics` | neutronics.run_transport | SHIFT table interpolation |
+| `retention-crosscheck` | chemistry.analyze_retention | sanity metric vs. MD retention |
+| `mp2-delta`* | quantum.compute_delta_corrections | PySCF MP2 (interim) → ORNL delta code |
+| `final-aggregation` | orchestrator.aggregate_results | pass-through |
+
+(* = conditional with `skip_defaults`.)
+
+**Active learning across cycles** (query-by-committee): cycle 1 bootstraps from the pretrained foundation checkpoint; MD frames are post-evaluated by all K committee members (engine-independent, `src/backends/md_analysis.py`); frames above `al_uncertainty_threshold` are farthest-point-sampled into the pending queue; the next cycle's `dataset-status` DFT-labels them (atomic claim — parallel flows pool into one batch) and the conditional retrain fires on `new_labels > 0`. Convergence: `high_uncertainty_fraction` below threshold skips selection and retraining.
+
+**Artifact contract** (`src/artifacts.py`): manifests travel by value, payloads stay with their owner; small data (AL configs, DFT labels) goes by value; large payloads (checkpoints, trajectories) are site-local — training and MD must be co-located (the backend factory warns when `backends.mlff.site != backends.md.site`).
+
+Fallback stubs (loudly marked, `stub: True` in results) stand in for every code that is unavailable: synthetic DFT labels, pseudo-checkpoints, Arrhenius MD transport, a Beck-derived synthetic SHIFT table, and Gaussian delta corrections. Real codes drop in behind the same abstract base classes (`dft_base`, `mlff_base`, `md_base`, `delta_base`).
 
 ---
 

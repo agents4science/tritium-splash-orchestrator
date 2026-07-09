@@ -131,6 +131,36 @@ Week 1          Week 2              Week 3              Week 4
 | LLM rate limits | Use ALCF-hosted models; implement caching for repeated prompts |
 | Cross-site auth | Start with single-site (ORNL or ALCF); add federation later |
 
+## Site Notes for the MLP Pipeline (Collaborator Codes)
+
+The MLP inner composition (`--inner-composition mlp`) runs CP2K → MACE
+fine-tuning → LAMMPS/openMM MD plus SHIFT-table neutronics. Per-facility
+notes (see `splash.yaml.example` for the `gpu_vendor` site fields):
+
+| Site | GPU vendor | CP2K | MACE (torch) | LAMMPS pair_style mace |
+|------|-----------|------|--------------|------------------------|
+| Frontier (OLCF) | amd | ROCm/HIP build | ROCm torch | Kokkos/HIP build with ML-MACE |
+| Perlmutter (NERSC) | nvidia | CUDA build | CUDA torch | Kokkos/CUDA build with ML-MACE |
+| Aurora (ALCF) | intel | SYCL support partial → run CPU | torch XPU experimental → prefer CPU | CPU |
+| Polaris/Sophia (ALCF) | nvidia | CUDA build | CUDA torch | Kokkos/CUDA |
+
+Deployment constraints:
+
+- **VASP is licensed and NVIDIA-only** — `backends.dft.type: vasp` on an
+  AMD/Intel site warns and falls back. Use CP2K on Frontier.
+- **Co-locate training and MD** (`backends.mlff.site == backends.md.site`):
+  MLFF checkpoints are site-local artifacts; only manifests and small
+  payloads (AL configs, DFT labels) cross sites by value.
+- **CP2K execution** is driven by `CP2K_COMMAND` (e.g.
+  `srun cp2k_shell.psmp`); remote labeling uses the Globus Compute pattern
+  with extxyz-by-value payloads, well under result-size limits for AL batch
+  sizes.
+- **SHIFT** is export-controlled; deploy either the ORNL interpolator
+  package or a pre-generated table via `SHIFT_TABLE_PATH`. The synthetic
+  fallback table is for development only.
+- Install extras: `pip install 'splash-orchestrator[mlp,cp2k,md]'`
+  (mace-torch, ase, lammps, openmm/openmm-ml).
+
 ## Success Criteria
 
 1. **Autonomous campaign completes**: CoordinatorAgent drives multiple rounds; ExpGenerationAgent selects parameters via VISTA-Backend or LLM; EvaluatorAgent converges on a Pareto-optimal result
