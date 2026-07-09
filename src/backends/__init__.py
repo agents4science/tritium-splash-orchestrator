@@ -61,6 +61,12 @@ from .quantum_surrogate import SurrogateQuantumBackend
 from .data_base import DataBackend, MaterialRecord, PhaseDiagramData, ExperimentRecord
 from .data_surrogate import SurrogateDataBackend
 
+# MLP pipeline backends (DFT labeling, MLFF training, MD, delta learning)
+from .dft_base import DFTBackend, DFTLabelingResult
+from .mlff_base import MLFFBackend, TrainingResult
+from .md_base import MDBackend, MDResult
+from .delta_base import DeltaLearningBackend, DeltaCorrectionResult
+
 __all__ = [
     # Neutronics
     "NeutronicsBackend",
@@ -99,6 +105,26 @@ __all__ = [
     "configure_data_backend",
     "is_mp_available",
     "reset_data_backend",
+    # DFT labeling
+    "DFTBackend",
+    "DFTLabelingResult",
+    "get_dft_backend",
+    "reset_dft_backend",
+    # MLFF training
+    "MLFFBackend",
+    "TrainingResult",
+    "get_mlff_backend",
+    "reset_mlff_backend",
+    # MD
+    "MDBackend",
+    "MDResult",
+    "get_md_backend",
+    "reset_md_backend",
+    # Delta learning
+    "DeltaLearningBackend",
+    "DeltaCorrectionResult",
+    "get_delta_backend",
+    "reset_delta_backend",
 ]
 
 
@@ -233,6 +259,14 @@ def get_backend() -> NeutronicsBackend:
             print(f"[Backend] WARNING: Site '{site}' not configured, falling back to surrogate")
 
     # Local execution
+    if backend_type == "shift":
+        from .shift_backend import SHIFTNeutronicsBackend
+        _neutronics_backend_instance = SHIFTNeutronicsBackend(
+            table_path=get_backend_config("neutronics").options.get("table_path"),
+        )
+        print(f"[Backend] Neutronics: {_neutronics_backend_instance.name} @ local")
+        return _neutronics_backend_instance
+
     if backend_type == "openmc":
         try:
             from .openmc_backend import OpenMCBackend
@@ -495,6 +529,221 @@ def reset_data_backend() -> None:
 
 
 # =============================================================================
+# DFT Labeling Backend Management (MLP pipeline)
+# =============================================================================
+
+_dft_backend_instance: DFTBackend | None = None
+
+
+def _site_gpu_vendor(site: str) -> str:
+    site_config = get_site_config(site)
+    return getattr(site_config, "gpu_vendor", "none") if site_config else "none"
+
+
+def get_dft_backend() -> DFTBackend:
+    """Get or create the configured DFT labeling backend instance."""
+    global _dft_backend_instance
+
+    if _dft_backend_instance is not None:
+        return _dft_backend_instance
+
+    config = get_backend_config("dft")
+    backend_type = config.type
+    site = config.site
+
+    if backend_type == "real":
+        backend_type = "cp2k"
+
+    if backend_type == "vasp":
+        from .dft_surrogate import VASPDFTBackendStub
+        vendor = _site_gpu_vendor(site)
+        if vendor not in (VASPDFTBackendStub.compatible_gpu_vendors or {vendor}):
+            print(
+                f"[Backend] WARNING: VASP supports GPU vendors "
+                f"{sorted(VASPDFTBackendStub.compatible_gpu_vendors)} but site "
+                f"{site!r} has gpu_vendor={vendor!r}; falling back to surrogate DFT"
+            )
+        else:
+            _dft_backend_instance = VASPDFTBackendStub()
+            print(f"[Backend] DFT: vasp-stub @ {site}")
+            return _dft_backend_instance
+
+    if backend_type == "cp2k":
+        try:
+            from .dft_cp2k import CP2KDFTBackend
+            backend = CP2KDFTBackend(options=config.options)
+            if backend.is_available():
+                _dft_backend_instance = backend
+                print(f"[Backend] DFT: cp2k @ {site}")
+                return _dft_backend_instance
+            print("[Backend] WARNING: CP2K not available (need ase + CP2K_COMMAND), falling back to surrogate")
+        except ImportError:
+            print("[Backend] WARNING: ase not found, falling back to surrogate DFT")
+
+    from .dft_surrogate import SurrogateDFTBackend
+    _dft_backend_instance = SurrogateDFTBackend()
+    return _dft_backend_instance
+
+
+def reset_dft_backend() -> None:
+    """Reset DFT backend instance."""
+    global _dft_backend_instance
+    _dft_backend_instance = None
+
+
+# =============================================================================
+# MLFF Training Backend Management (MLP pipeline)
+# =============================================================================
+
+_mlff_backend_instance: MLFFBackend | None = None
+
+
+def get_mlff_backend() -> MLFFBackend:
+    """Get or create the configured MLFF training backend instance."""
+    global _mlff_backend_instance
+
+    if _mlff_backend_instance is not None:
+        return _mlff_backend_instance
+
+    config = get_backend_config("mlff")
+    backend_type = config.type
+    site = config.site
+
+    if backend_type == "real":
+        backend_type = "mace"
+
+    # Training and MD checkpoints are site-local: warn when they diverge.
+    md_site = get_backend_config("md").site
+    if site != md_site:
+        print(
+            f"[Backend] WARNING: mlff site ({site!r}) != md site ({md_site!r}); "
+            "checkpoints are site-local — co-locate training and MD"
+        )
+
+    if backend_type == "mace":
+        try:
+            from .mlff_mace import MACETrainingBackend
+            backend = MACETrainingBackend(options=config.options)
+            if backend.is_available():
+                _mlff_backend_instance = backend
+                print(f"[Backend] MLFF: mace @ {site}")
+                return _mlff_backend_instance
+            print("[Backend] WARNING: mace-torch not available, falling back to surrogate MLFF")
+        except ImportError:
+            print("[Backend] WARNING: mace-torch not found, falling back to surrogate MLFF")
+
+    from .mlff_surrogate import SurrogateMLFFBackend
+    _mlff_backend_instance = SurrogateMLFFBackend()
+    return _mlff_backend_instance
+
+
+def reset_mlff_backend() -> None:
+    """Reset MLFF backend instance."""
+    global _mlff_backend_instance
+    _mlff_backend_instance = None
+
+
+# =============================================================================
+# MD Backend Management (MLP pipeline)
+# =============================================================================
+
+_md_backend_instance: MDBackend | None = None
+
+
+def get_md_backend() -> MDBackend:
+    """Get or create the configured MD backend instance."""
+    global _md_backend_instance
+
+    if _md_backend_instance is not None:
+        return _md_backend_instance
+
+    config = get_backend_config("md")
+    backend_type = config.type
+    site = config.site
+
+    if backend_type == "real":
+        backend_type = "lammps"
+
+    if backend_type == "lammps":
+        try:
+            from .md_lammps import LAMMPSMDBackend
+            backend = LAMMPSMDBackend(options=config.options)
+            if backend.is_available():
+                _md_backend_instance = backend
+                print(f"[Backend] MD: lammps @ {site}")
+                return _md_backend_instance
+            print("[Backend] WARNING: LAMMPS (ML-MACE) not available, falling back to surrogate MD")
+        except ImportError:
+            print("[Backend] WARNING: lammps module not found, falling back to surrogate MD")
+
+    if backend_type == "openmm":
+        try:
+            from .md_openmm import OpenMMMDBackend
+            backend = OpenMMMDBackend(options=config.options)
+            if backend.is_available():
+                _md_backend_instance = backend
+                print(f"[Backend] MD: openmm @ {site}")
+                return _md_backend_instance
+            print("[Backend] WARNING: openmm-ml not available, falling back to surrogate MD")
+        except ImportError:
+            print("[Backend] WARNING: openmm not found, falling back to surrogate MD")
+
+    from .md_surrogate import SurrogateMDBackend
+    _md_backend_instance = SurrogateMDBackend()
+    return _md_backend_instance
+
+
+def reset_md_backend() -> None:
+    """Reset MD backend instance."""
+    global _md_backend_instance
+    _md_backend_instance = None
+
+
+# =============================================================================
+# Delta-Learning Backend Management (MLP pipeline)
+# =============================================================================
+
+_delta_backend_instance: DeltaLearningBackend | None = None
+
+
+def get_delta_backend() -> DeltaLearningBackend:
+    """Get or create the configured delta-learning backend instance."""
+    global _delta_backend_instance
+
+    if _delta_backend_instance is not None:
+        return _delta_backend_instance
+
+    config = get_backend_config("delta")
+    backend_type = config.type
+
+    if backend_type in ("real", "mp2", "pyscf"):
+        from .quantum_mp2_delta import PySCFMP2DeltaBackend
+        backend = PySCFMP2DeltaBackend(
+            basis=config.options.get("basis", "sto-3g"),
+        )
+        if backend.is_available():
+            _delta_backend_instance = backend
+            print("[Backend] Delta: pyscf-mp2 @ local")
+            return _delta_backend_instance
+        print("[Backend] WARNING: PySCF not available, falling back to surrogate delta")
+
+    if backend_type == "ornl_delta":
+        # ORNL delta-learning code adapter slot — same signature, lower
+        # priority per the collaborator email.
+        print("[Backend] WARNING: ORNL delta code not yet integrated, falling back to surrogate delta")
+
+    from .quantum_mp2_delta import SurrogateDeltaBackend
+    _delta_backend_instance = SurrogateDeltaBackend()
+    return _delta_backend_instance
+
+
+def reset_delta_backend() -> None:
+    """Reset delta-learning backend instance."""
+    global _delta_backend_instance
+    _delta_backend_instance = None
+
+
+# =============================================================================
 # Convenience Functions
 # =============================================================================
 
@@ -504,4 +753,8 @@ def reset_all_backends() -> None:
     reset_chemistry_backend()
     reset_quantum_backend()
     reset_data_backend()
+    reset_dft_backend()
+    reset_mlff_backend()
+    reset_md_backend()
+    reset_delta_backend()
     reset_config()

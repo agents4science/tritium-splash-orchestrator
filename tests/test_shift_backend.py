@@ -1,0 +1,124 @@
+"""SHIFT interpolation: table math, domain clamping, backend integration."""
+
+import pytest
+
+from src.backends.base import TransportResult
+from src.backends.shift_backend import SHIFTNeutronicsBackend
+from src.backends.shift_interp import (
+    ShiftInterpolatorProtocol,
+    ShiftTable,
+    SyntheticShiftTable,
+    create_shift_interpolator,
+)
+
+
+@pytest.fixture(scope="module")
+def table():
+    return SyntheticShiftTable(seed=42)
+
+
+def test_synthetic_table_satisfies_protocol(table):
+    assert isinstance(table, ShiftInterpolatorProtocol)
+    domain = table.domain()
+    assert set(domain) == {"li6_enrichment", "thickness_cm", "temperature_k", "multipliers"}
+    assert domain["multipliers"] == ["none", "Be", "Pb"]
+
+
+def test_interpolation_reproduces_grid_nodes_exactly(table):
+    """At grid nodes the trilinear weights collapse — values must match."""
+    domain = table.domain()
+    raw = table._table["values"]["none"]
+    for i, li6 in enumerate(domain["li6_enrichment"]):
+        for j, thickness in enumerate(domain["thickness_cm"]):
+            for k, temp in enumerate(domain["temperature_k"]):
+                result = table.interpolate(li6, thickness, temp)
+                assert result["tbr"] == pytest.approx(raw["tbr"][i][j][k], abs=1e-6)
+                assert result["clamped"] is False
+
+
+def test_interpolation_between_nodes_is_bounded(table):
+    """Linear interpolation along one axis stays between the node values."""
+    domain = table.domain()
+    li6_axis = domain["li6_enrichment"]
+    thickness, temp = domain["thickness_cm"][2], domain["temperature_k"][2]
+    for lo, hi in zip(li6_axis, li6_axis[1:]):
+        mid = (lo + hi) / 2
+        tbr_lo = table.interpolate(lo, thickness, temp)["tbr"]
+        tbr_hi = table.interpolate(hi, thickness, temp)["tbr"]
+        tbr_mid = table.interpolate(mid, thickness, temp)["tbr"]
+        assert min(tbr_lo, tbr_hi) - 1e-6 <= tbr_mid <= max(tbr_lo, tbr_hi) + 1e-6
+
+
+def test_out_of_domain_clamps_with_warning(table):
+    """Tables interpolate, never extrapolate: clamp + flag."""
+    domain = table.domain()
+    result = table.interpolate(li6_enrichment=1.5, thickness_cm=10.0, temperature_k=850.0)
+    assert result["clamped"] is True
+    assert len(result["clamp_warnings"]) == 2  # li6 high, thickness low
+
+    boundary = table.interpolate(
+        domain["li6_enrichment"][-1], domain["thickness_cm"][0], 850.0
+    )
+    assert result["tbr"] == pytest.approx(boundary["tbr"], abs=1e-6)
+
+
+def test_unknown_multiplier_falls_back_to_none(table):
+    assert table.interpolate(0.5, 50.0, 850.0, multiplier="Xe")["multiplier"] == "none"
+    assert table.interpolate(0.5, 50.0, 850.0, multiplier="Be")["multiplier"] == "Be"
+
+
+def test_table_save_load_roundtrip(table, tmp_path):
+    path = tmp_path / "shift-table.json"
+    table.save(path)
+    loaded = ShiftTable.load(path)
+    assert loaded.provenance == "synthetic-beck"
+    assert loaded.interpolate(0.42, 47.0, 880.0) == table.interpolate(0.42, 47.0, 880.0)
+
+
+def test_create_interpolator_prefers_table_path(table, tmp_path, monkeypatch):
+    path = tmp_path / "shift-table.json"
+    table.save(path)
+    monkeypatch.setenv("SHIFT_TABLE_PATH", str(path))
+    interpolator = create_shift_interpolator(verbose=False)
+    assert type(interpolator) is ShiftTable
+
+    monkeypatch.setenv("SHIFT_TABLE_PATH", str(tmp_path / "missing.json"))
+    assert isinstance(create_shift_interpolator(verbose=False), SyntheticShiftTable)
+
+
+def test_backend_run_transport_returns_complete_result(table):
+    backend = SHIFTNeutronicsBackend(interpolator=table)
+    geometry = backend.create_geometry("cylindrical_blanket", 100.0, 55.0, "FLiBe")
+    assert geometry["thickness_cm"] == 55.0
+
+    result = backend.run_transport(
+        geometry=geometry,
+        source_energy_mev=14.1,
+        particles=100_000,
+        li6_enrichment=0.5,
+        temperature_k=850.0,
+        neutron_multiplier=None,
+    )
+    assert isinstance(result, TransportResult)
+    assert result.tbr > 0
+    assert result.tbr_uncertainty >= 0
+    assert 0 <= result.heat_transport_efficiency <= 1
+    assert 0 <= result.neutron_leakage <= 1
+    assert result.li_density_g_cm3 > 0
+    assert result.needs_multiplier == (result.tbr < 1.0)
+
+    keff = backend.calculate_criticality(geometry, cycles=100, particles_per_cycle=1000)
+    assert keff["k_effective"] < 1.0
+
+
+def test_factory_selects_shift_backend(clean_config):
+    from conftest import write_config
+    from src.backends import get_backend
+
+    write_config(
+        clean_config,
+        "backends:\n  neutronics:\n    type: shift\n    site: local\n",
+    )
+    backend = get_backend()
+    assert isinstance(backend, SHIFTNeutronicsBackend)
+    assert backend.name.startswith("shift")

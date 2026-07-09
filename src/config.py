@@ -25,7 +25,23 @@ except ImportError:
     YAML_AVAILABLE = False
 
 
-BackendType = Literal["surrogate", "real", "openmc", "mace", "pyscf", "mp"]
+BackendType = Literal[
+    "surrogate",
+    "real",
+    "openmc",
+    "mace",
+    "pyscf",
+    "mp",
+    # Collaborator-code pipeline backends (MLP inner loop)
+    "shift",
+    "cp2k",
+    "vasp",
+    "lammps",
+    "openmm",
+    "mp2",
+    "ornl_delta",
+]
+GpuVendor = Literal["nvidia", "amd", "intel", "none"]
 ExecutionBackend = Literal["local", "globus_compute", "mcp_genesis"]
 ExchangeType = Literal["local", "redis", "http", "cloud"]
 SiteKind = Literal["local", "globus_compute", "mcp_genesis"]
@@ -38,6 +54,7 @@ class SiteConfig:
     name: str
     kind: SiteKind = "globus_compute"
     facility: str = "other"
+    gpu_vendor: GpuVendor = "none"
     system: str | None = None
     endpoint: str | None = None
     mcp_server_url: str | None = None
@@ -67,6 +84,7 @@ class BackendConfig:
 
     type: BackendType = "surrogate"
     site: str = "local"
+    options: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -76,6 +94,43 @@ class WorkflowConfig:
     dft_accuracy_threshold: float = 0.95
     uncertainty_threshold: float = 0.02
     always_run_quantum: bool = False
+    composition: str = "beck"
+    al_uncertainty_threshold: float = 0.25
+    enable_delta_learning: bool = False
+
+
+@dataclass
+class ArtifactsConfig:
+    """Configuration for the per-site artifact store."""
+
+    dir: str = "artifacts"
+
+
+@dataclass
+class NeutronicsEvalConfig:
+    """Configuration for the SHIFT neutronics cross-check in the evaluator.
+
+    An additional, informational evaluation that interpolates ORNL SHIFT
+    pre-generated transport data; never affects scoring or decisions.
+    """
+
+    enabled: bool = True
+    h5_path: str = "neutronics-eval/neutronics_isotopics.h5"
+
+
+@dataclass
+class VistaConfig:
+    """Configuration for the VISTA per-cycle callback.
+
+    The scientist submits the initial search space as a campaign config; the
+    outer loop then calls back to VISTA via an OpenAI-compliant responses API
+    for per-cycle candidate refinement.
+    """
+
+    mode: str = "stub"  # stub | responses
+    base_url: str = ""
+    model: str = "vista"
+    api_key_env: str = "VISTA_API_KEY"
 
 
 @dataclass
@@ -124,10 +179,19 @@ class SplashConfig:
     quantum: BackendConfig = field(default_factory=BackendConfig)
     data: BackendConfig = field(default_factory=BackendConfig)
 
+    # MLP inner-loop pipeline backends (DFT labeling, MLFF training, MD, delta)
+    dft: BackendConfig = field(default_factory=BackendConfig)
+    mlff: BackendConfig = field(default_factory=BackendConfig)
+    md: BackendConfig = field(default_factory=BackendConfig)
+    delta: BackendConfig = field(default_factory=BackendConfig)
+
     workflow: WorkflowConfig = field(default_factory=WorkflowConfig)
     execution: ExecutionConfig = field(default_factory=ExecutionConfig)
     exchange: ExchangeConfig = field(default_factory=ExchangeConfig)
     agents: AgentPlacementConfig = field(default_factory=AgentPlacementConfig)
+    artifacts: ArtifactsConfig = field(default_factory=ArtifactsConfig)
+    neutronics_eval: NeutronicsEvalConfig = field(default_factory=NeutronicsEvalConfig)
+    vista: VistaConfig = field(default_factory=VistaConfig)
     sites: dict[str, SiteConfig] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -212,6 +276,7 @@ def _parse_backend_config(data: dict, name: str) -> BackendConfig:
     return BackendConfig(
         type=backend_data.get("type", "surrogate"),
         site=backend_data.get("site", "local"),
+        options=dict(backend_data.get("options", {}) or {}),
     )
 
 
@@ -221,6 +286,32 @@ def _parse_workflow_config(data: dict) -> WorkflowConfig:
         dft_accuracy_threshold=workflow_data.get("dft_accuracy_threshold", 0.95),
         uncertainty_threshold=workflow_data.get("uncertainty_threshold", 0.02),
         always_run_quantum=workflow_data.get("always_run_quantum", False),
+        composition=workflow_data.get("composition", "beck"),
+        al_uncertainty_threshold=float(workflow_data.get("al_uncertainty_threshold", 0.25)),
+        enable_delta_learning=workflow_data.get("enable_delta_learning", False),
+    )
+
+
+def _parse_artifacts_config(data: dict) -> ArtifactsConfig:
+    artifacts_data = data.get("artifacts", {})
+    return ArtifactsConfig(dir=artifacts_data.get("dir", "artifacts"))
+
+
+def _parse_neutronics_eval_config(data: dict) -> NeutronicsEvalConfig:
+    eval_data = data.get("neutronics_eval", {}) or {}
+    return NeutronicsEvalConfig(
+        enabled=bool(eval_data.get("enabled", True)),
+        h5_path=eval_data.get("h5_path", "neutronics-eval/neutronics_isotopics.h5"),
+    )
+
+
+def _parse_vista_config(data: dict) -> VistaConfig:
+    vista_data = _expand_env(data.get("vista", {}) or {})
+    return VistaConfig(
+        mode=vista_data.get("mode", "stub"),
+        base_url=vista_data.get("base_url", ""),
+        model=vista_data.get("model", "vista"),
+        api_key_env=vista_data.get("api_key_env", "VISTA_API_KEY"),
     )
 
 
@@ -284,6 +375,7 @@ def _parse_sites(data: dict) -> dict[str, SiteConfig]:
             name=name,
             kind=kind,
             facility=site_data.get("facility", "other"),
+            gpu_vendor=site_data.get("gpu_vendor", "none"),
             system=site_data.get("system", name),
             endpoint=site_data.get("endpoint"),
             mcp_server_url=site_data.get("mcp_server_url"),
@@ -331,7 +423,7 @@ def _parse_agents_config(data: dict) -> AgentPlacementConfig:
 
 
 def _apply_env_overrides(config: SplashConfig) -> None:
-    for backend_name in ["neutronics", "chemistry", "quantum", "data"]:
+    for backend_name in ["neutronics", "chemistry", "quantum", "data", "dft", "mlff", "md", "delta"]:
         backend = getattr(config, backend_name)
 
         type_env = os.environ.get(f"SPLASH_{backend_name.upper()}_TYPE")
@@ -358,6 +450,15 @@ def _apply_env_overrides(config: SplashConfig) -> None:
         config.execution.backend = _normalise_backend(backend_env)
     if site_env:
         config.execution.default_site = site_env
+
+    neutronics_eval_env = os.environ.get("SPLASH_NEUTRONICS_EVAL")
+    if neutronics_eval_env is not None:
+        config.neutronics_eval.enabled = (
+            neutronics_eval_env.strip().lower() not in {"off", "false", "0", "no"}
+        )
+    neutronics_eval_h5 = os.environ.get("SPLASH_NEUTRONICS_EVAL_H5")
+    if neutronics_eval_h5:
+        config.neutronics_eval.h5_path = neutronics_eval_h5
 
     endpoint = os.environ.get("GLOBUS_COMPUTE_ENDPOINT")
     account = os.environ.get("GLOBUS_COMPUTE_ACCOUNT")
@@ -415,10 +516,17 @@ def load_config(reload: bool = False) -> SplashConfig:
         config.chemistry = _parse_backend_config(data, "chemistry")
         config.quantum = _parse_backend_config(data, "quantum")
         config.data = _parse_backend_config(data, "data")
+        config.dft = _parse_backend_config(data, "dft")
+        config.mlff = _parse_backend_config(data, "mlff")
+        config.md = _parse_backend_config(data, "md")
+        config.delta = _parse_backend_config(data, "delta")
         config.workflow = _parse_workflow_config(data)
         config.execution = _parse_execution_config(data)
         config.exchange = _parse_exchange_config(data)
         config.agents = _parse_agents_config(data)
+        config.artifacts = _parse_artifacts_config(data)
+        config.neutronics_eval = _parse_neutronics_eval_config(data)
+        config.vista = _parse_vista_config(data)
         config.sites = _parse_sites(data)
 
     _apply_env_overrides(config)
@@ -445,6 +553,10 @@ def get_site_config(site_name: str) -> SiteConfig | None:
 
 def get_workflow_config() -> WorkflowConfig:
     return get_config().workflow
+
+
+def get_vista_config() -> VistaConfig:
+    return get_config().vista
 
 
 def get_execution_config() -> ExecutionConfig:

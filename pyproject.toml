@@ -51,6 +51,8 @@ openmc = [
 neutronics = [
     "openmc>=0.14.0",
     "numpy>=1.24",
+    "h5py>=3.0",
+    "scipy>=1.10",
 ]
 mace = [
     "mace-torch>=0.3.0",
@@ -68,6 +70,23 @@ quantum = [
 ]
 mp-api = [
     "mp-api>=0.39.0",
+]
+cp2k = [
+    "ase>=3.22",
+]
+mlff-train = [
+    "mace-torch>=0.3.0",
+    "ase>=3.22",
+]
+md = [
+    "lammps>=2024.2.7.1.0",
+    "openmm>=8.1",
+    "openmm-ml>=1.1",
+    "ase>=3.22",
+]
+mlp = [
+    "ase>=3.22",
+    "mace-torch>=0.3.0",
 ]
 data = [
     "mp-api>=0.39.0",

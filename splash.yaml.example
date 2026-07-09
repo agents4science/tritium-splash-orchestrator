@@ -5,6 +5,9 @@ workflow:
   always_run_quantum: false
   dft_accuracy_threshold: 0.95
   uncertainty_threshold: 0.02
+  composition: beck              # beck | mlp (inner-loop composition)
+  al_uncertainty_threshold: 0.25 # committee-disagreement AL trigger (mlp)
+  enable_delta_learning: false   # MP2 delta corrections step (mlp)
 
 execution:
   backend: local                 # local | globus_compute | mcp_genesis
@@ -13,10 +16,33 @@ execution:
   poll_interval_s: 30
   max_parallel_flows: 1
 
+artifacts:
+  dir: artifacts                 # per-site artifact store (datasets, checkpoints)
+
+# Additional, informational neutronics cross-check in the evaluator: each cycle
+# the predicted TBR of every inner-loop result is compared against the ORNL
+# SHIFT tritium ratio interpolated from pre-generated transport data. This never
+# affects scoring or campaign decisions. Disable with SPLASH_NEUTRONICS_EVAL=off
+# or override the data path with SPLASH_NEUTRONICS_EVAL_H5.
+neutronics_eval:
+  enabled: true
+  h5_path: neutronics-eval/neutronics_isotopics.h5
+
+# VISTA per-cycle callback. The scientist submits the initial search space
+# as a campaign config (--campaign-config); the outer loop then refines
+# candidates each cycle via VISTA's OpenAI-compliant responses API.
+vista:
+  mode: stub                     # stub (LLM-based stand-in) | responses
+  base_url: ""                   # e.g. https://vista.example.org/v1
+  model: vista
+  api_key_env: VISTA_API_KEY
+
 backends:
   neutronics:
-    type: surrogate              # surrogate | real | openmc
+    type: surrogate              # surrogate | real | openmc | shift
     site: local
+    # options:
+    #   table_path: /path/to/shift-table.json   # or set SHIFT_TABLE_PATH
   chemistry:
     type: surrogate              # surrogate | real | mace
     site: local
@@ -25,6 +51,29 @@ backends:
     site: local
   data:
     type: surrogate              # surrogate | real | mp
+    site: local
+
+  # MLP inner-loop pipeline (collaborator codes). Training and MD must be
+  # co-located on one site: checkpoints are site-local.
+  dft:
+    type: surrogate              # surrogate | cp2k | vasp (vasp: NVIDIA only)
+    site: local
+    # options:
+    #   basis_set: DZVP-MOLOPT-SR-GTH
+    #   cutoff_ry: 600
+  mlff:
+    type: surrogate              # surrogate | mace (fine-tunes pretrained mace-mp)
+    site: local
+    # options:
+    #   max_num_epochs: 50
+  md:
+    type: surrogate              # surrogate | lammps | openmm
+    site: local
+    # options:
+    #   timestep_fs: 1.0
+    #   n_formula_units: 8
+  delta:
+    type: surrogate              # surrogate | mp2 (PySCF interim) | ornl_delta
     site: local
 
 exchange:
@@ -55,6 +104,7 @@ sites:
     facility: ALCF
     system: polaris
     scheduler: pbspro
+    gpu_vendor: nvidia
     endpoint: ${POLARIS_GLOBUS_ENDPOINT}
     account: ${ALCF_PROJECT}
     queue: debug
@@ -65,11 +115,34 @@ sites:
     facility: NERSC
     system: perlmutter
     scheduler: slurm
+    gpu_vendor: nvidia
     endpoint: ${PERLMUTTER_GLOBUS_ENDPOINT}
     account: ${NERSC_ACCOUNT}
     partition: gpu
     constraint: gpu
     config_key: "module load conda; conda activate splash"
+
+  frontier:
+    kind: globus_compute
+    facility: OLCF
+    system: frontier
+    scheduler: slurm
+    gpu_vendor: amd               # ROCm builds: CP2K, MACE (torch), LAMMPS-Kokkos
+    endpoint: ${FRONTIER_GLOBUS_ENDPOINT}
+    account: ${OLCF_PROJECT}
+    partition: batch
+    config_key: "module load PrgEnv-gnu rocm; source activate splash"
+
+  aurora:
+    kind: globus_compute
+    facility: ALCF
+    system: aurora
+    scheduler: pbspro
+    gpu_vendor: intel             # torch XPU experimental; CP2K SYCL partial — prefer CPU
+    endpoint: ${AURORA_GLOBUS_ENDPOINT}
+    account: ${ALCF_PROJECT}
+    queue: debug
+    config_key: "module load frameworks; source activate splash"
 
   genesis-slurm:
     kind: mcp_genesis

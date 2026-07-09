@@ -43,6 +43,68 @@ class QuantumAgent(Agent):
         self._backend = get_quantum_backend()
         self._computation_count = 0
         self._last_correction_ev: float | None = None
+        # Delta-learning backend (MLP pipeline), created on first use.
+        self._delta_backend = None
+
+    def _delta(self):
+        if self._delta_backend is None:
+            from ..backends import get_delta_backend
+
+            self._delta_backend = get_delta_backend()
+        return self._delta_backend
+
+    @action
+    async def compute_delta_corrections(
+        self,
+        configurations: list | None = None,
+        base_model_manifest: dict | None = None,
+        method: str = "mp2",
+        material: str = "FLiBe",
+        max_clusters: int = 4,
+    ) -> dict:
+        """Compute MP2 delta-learning corrections on extracted clusters.
+
+        Refines the trained MLFF with high-level corrections (MP2 vs the DFT
+        baseline). When no clusters are supplied, small representative salt
+        clusters are synthesized for the correction estimate.
+        """
+        if not configurations:
+            from ..backends.dft_surrogate import synthesize_salt_configurations
+
+            configurations = synthesize_salt_configurations(
+                material=material, temperature_k=900.0, n_configs=max_clusters, seed=7
+            )
+        configurations = configurations[:max_clusters]
+
+        print(
+            f"[Quantum] Delta corrections on {len(configurations)} clusters "
+            f"(backend: {self._delta().name}, method: {method})"
+        )
+        result = await asyncio.to_thread(
+            self._delta().compute_delta_labels,
+            configurations,
+            base_model_manifest,
+            method,
+        )
+
+        self._computation_count += 1
+        self._last_correction_ev = result.average_correction_ev
+        return {
+            "status": "completed",
+            "outputs": {
+                "average_correction_ev": result.average_correction_ev,
+                "corrections": result.corrections,
+                "n_clusters": result.n_clusters,
+                "method": result.method,
+                "delta_applied": result.n_clusters > 0,
+            },
+            "metrics": {
+                "backend": self._delta().name,
+                "stub": result.stub,
+                "compute_time_ms": int(result.compute_time_s * 1000),
+                **result.metrics,
+            },
+        }
 
     @action
     async def health(self) -> dict:
