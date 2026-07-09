@@ -438,6 +438,7 @@ async def run_coordinator_campaign(
     vista_backend_type: str | None = None,
     genesis_runner_kwargs: dict | None = None,
     vista_backend_kwargs: dict | None = None,
+    resume_from: str | Path | None = None,
 ) -> dict:
     """Run a campaign using the new CoordinatorAgent architecture.
 
@@ -479,6 +480,22 @@ async def run_coordinator_campaign(
     from ..llm_fallback import create_llm
 
     config = get_config()
+
+    # Resume: rebuild the saved CampaignState and default objectives /
+    # search space / composition from it. The state travels to the
+    # coordinator by value (plain dict) via resume_state.
+    resume_state: dict | None = None
+    if resume_from is not None:
+        from dataclasses import asdict
+        from ..campaign import CampaignState
+
+        saved = CampaignState.load(Path(resume_from))
+        resume_state = asdict(saved)
+        objectives = objectives or saved.multi_objective
+        search_space = search_space or saved.search_space
+        if composition is None:
+            composition = (saved.constraints or {}).get("composition")
+
     composition = composition or config.workflow.composition
     if vista_backend_type is None:
         vista_backend_type = config.vista.mode
@@ -535,10 +552,19 @@ async def run_coordinator_campaign(
             }
 
     constraints = dict(constraints or {})
-    constraints.setdefault("max_cycles", 10)
-    constraints.setdefault("preset", preset)
-    # Rides the constraints channel into every inner flow (see inner_loop).
-    constraints.setdefault("composition", composition)
+    if resume_state is None:
+        constraints.setdefault("max_cycles", 10)
+        constraints.setdefault("preset", preset)
+        # Rides the constraints channel into every inner flow (see inner_loop).
+        constraints.setdefault("composition", composition)
+        # execution.flow_timeout_s from splash.yaml applies unless CLI/campaign
+        # config already set one; the coordinator applies a composition-aware
+        # last-resort default when this is also unset.
+        if "flow_timeout_s" not in constraints and config.execution.flow_timeout_s is not None:
+            constraints["flow_timeout_s"] = config.execution.flow_timeout_s
+    # On resume only caller-explicit constraints pass through — the saved
+    # campaign's constraints are the base and defaults were baked in when
+    # the campaign first started (coordinator merges saved <- explicit).
 
     print("\n" + "=" * 60)
     print("SPLASH COORDINATOR CAMPAIGN")
@@ -546,7 +572,9 @@ async def run_coordinator_campaign(
     print(f"Preset: {preset}, parallel: {n_parallel}, composition: {composition}")
     backend = execution_backend or genesis_runner_type or config.execution.backend
     print(f"Execution backend: {backend}, VISTA Backend: {vista_backend_type}")
-    print(f"Max cycles: {constraints['max_cycles']}")
+    if resume_state is not None:
+        print(f"Resuming campaign {resume_state.get('id', '?')[:8]} from iteration {resume_state.get('iteration', 0)}")
+    print(f"Max cycles: {constraints.get('max_cycles', (resume_state or {}).get('constraints', {}).get('max_cycles', 10))}")
     print("=" * 60 + "\n")
 
     llm = create_llm(verbose=verbose)
@@ -610,6 +638,7 @@ async def run_coordinator_campaign(
                 constraints=constraints,
                 n_parallel=n_parallel,
                 preset=preset,
+                resume_state=resume_state,
             )
 
             if start_result.get("status") == "error":

@@ -232,6 +232,18 @@ Examples:
     )
 
     parser.add_argument(
+        "--flow-timeout",
+        type=float,
+        default=None,
+        dest="flow_timeout",
+        metavar="SECONDS",
+        help=(
+            "Per-flow timeout in seconds; overrides campaign-config and "
+            "execution.flow_timeout_s (default: 36000 for mlp, 3600 for beck)"
+        ),
+    )
+
+    parser.add_argument(
         "--check-sites",
         action="store_true",
         help="Probe HPC sites at startup to check availability (uses short timeout)",
@@ -601,6 +613,13 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
         **parameters,
     }
 
+    # Per-flow timeout: explicit CLI > campaign-config top level > the
+    # campaign-config constraints value already merged above > execution
+    # config / composition default (applied downstream).
+    flow_timeout = resolve_campaign_setting(args.flow_timeout, campaign_config, "flow_timeout_s", None)
+    if flow_timeout is not None:
+        constraints["flow_timeout_s"] = float(flow_timeout)
+
     # Determine logging settings
     verbose = not args.quiet
     log_llm = args.log_llm
@@ -660,6 +679,8 @@ async def handle_campaign(args: argparse.Namespace, parameters: dict) -> int:
         "objective_description": args.campaign,
         **parameters,
     }
+    if args.flow_timeout is not None:
+        constraints["flow_timeout_s"] = float(args.flow_timeout)
 
     print(f"\n[Main] Starting campaign: {args.campaign}")
     print(f"[Main] Constraints: {constraints}")
@@ -707,20 +728,33 @@ async def handle_resume(args: argparse.Namespace) -> int:
         print(f"[Main] Objective: {campaign.objective}")
         print(f"[Main] Current iteration: {campaign.iteration}")
 
-        constraints = dict(campaign.constraints)
-        constraints.setdefault("max_cycles", constraints.get("max_iterations", 10))
+        # Only caller-explicit overrides travel; the saved campaign state is
+        # the base (merged inside CoordinatorAgent.start_campaign).
+        constraints: dict = {}
+        if args.max_cycles is not None:
+            constraints["max_cycles"] = args.max_cycles
+        if args.flow_timeout is not None:
+            constraints["flow_timeout_s"] = float(args.flow_timeout)
+
+        # Default the campaign dir to where the state file actually lives so
+        # the resumed run appends to the same campaign JSON.
+        campaign_dir = args.campaign_dir
+        if campaign_dir == "campaigns" and state_path.parent != Path("campaigns"):
+            campaign_dir = str(state_path.parent)
+
         result = await run_coordinator_campaign(
-            objectives=campaign.multi_objective,
-            constraints=constraints,
-            campaign_dir=args.campaign_dir,
-            n_parallel=getattr(args, "parallel", 1),
-            preset=constraints.get("preset", "default"),
+            constraints=constraints or None,
+            campaign_dir=campaign_dir,
+            n_parallel=resolve_campaign_setting(args.parallel, {}, "parallel", 1),
+            preset=(campaign.constraints or {}).get("preset", "default"),
+            composition=args.inner_composition,
             verbose=not args.quiet,
             log_llm=args.log_llm,
             execution_backend=args.execution_backend,
+            resume_from=state_path,
         )
 
-        return 0 if result.get("campaign_status") == "converged" else 1
+        return 0 if result.get("campaign_status") in ("converged", "completed") else 1
 
     except Exception as e:
         print(f"Error: {e}")

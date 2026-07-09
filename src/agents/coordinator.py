@@ -95,6 +95,7 @@ class CoordinatorAgent(Agent):
         n_parallel: int = 1,
         preset: str = "default",
         campaign_id: str | None = None,
+        resume_state: dict[str, Any] | None = None,
     ) -> dict:
         """Start a new optimization campaign.
 
@@ -112,6 +113,11 @@ class CoordinatorAgent(Agent):
             n_parallel: Number of parallel inner-loop flows per round
             preset: Physics parameter preset ("default" or "AL")
             campaign_id: Optional ID (auto-generated if not provided)
+            resume_state: Saved CampaignState as a plain dict (asdict). When
+                          given, the campaign continues with its original id,
+                          history, Pareto front, and iteration counter instead
+                          of starting fresh; caller-supplied constraints
+                          override the saved ones.
 
         Returns:
             {campaign_id, status: "started"}
@@ -123,21 +129,55 @@ class CoordinatorAgent(Agent):
             }
 
         constraints = dict(constraints or {})
+
+        resumed: CampaignState | None = None
+        if resume_state:
+            resumed = CampaignState.load_dict(resume_state)
+            # Saved constraints are the base; caller-explicit values override.
+            merged = dict(resumed.constraints or {})
+            merged.update(constraints)
+            constraints = merged
+
         constraints.setdefault("max_cycles", 10)
         constraints.setdefault("dft_accuracy_threshold", 0.95)
         constraints.setdefault("t2_yield_threshold", 0.85)
         constraints.setdefault("tbr_threshold", 1.05)
-        constraints.setdefault("flow_timeout_s", 3600)
+        # Composition-aware last-resort timeout: mlp flows (DFT labeling +
+        # MACE training + MD) budget ~10h end-to-end; beck surrogate flows ~1h.
+        constraints.setdefault(
+            "flow_timeout_s",
+            36000.0 if str(constraints.get("composition", "")).lower() == "mlp" else 3600.0,
+        )
 
         constraints.setdefault("max_iterations", constraints["max_cycles"])
 
-        campaign = CampaignState.create(
-            objective=objectives.get("description", "multi-objective tritium breeding optimization"),
-            constraints=constraints,
-        )
-        if campaign_id:
-            campaign.id = campaign_id
-        campaign.multi_objective = objectives
+        if resumed is not None:
+            campaign = resumed
+            campaign.status = "running"
+            campaign.convergence_reason = None
+            # Raising --max-cycles on resume extends the run.
+            constraints["max_iterations"] = max(
+                int(constraints.get("max_iterations", 0)), int(constraints["max_cycles"])
+            )
+            campaign.constraints = constraints
+            if objectives:
+                campaign.multi_objective = objectives
+            if not search_space:
+                search_space = campaign.search_space or {}
+            campaign.search_space = search_space or campaign.search_space
+            print(
+                f"[Coordinator] Resuming campaign {campaign.id[:8]} at iteration "
+                f"{campaign.iteration} ({len(campaign.history)} recorded cycles)"
+            )
+        else:
+            campaign = CampaignState.create(
+                objective=objectives.get("description", "multi-objective tritium breeding optimization"),
+                constraints=constraints,
+            )
+            if campaign_id:
+                campaign.id = campaign_id
+            campaign.multi_objective = objectives
+            campaign.search_space = search_space
 
         self._campaigns[campaign.id] = campaign
         self._campaign_dir.mkdir(parents=True, exist_ok=True)
@@ -236,7 +276,9 @@ class CoordinatorAgent(Agent):
         objectives = campaign.multi_objective or {}
         max_cycles = constraints.get("max_cycles", 10)
 
-        cycle = 0
+        # Resume continues the numbering: a campaign with N recorded
+        # iterations picks up at cycle N+1 (fresh campaigns start at 1).
+        cycle = int(campaign.iteration)
         while campaign.can_continue() and cycle < max_cycles:
             cycle += 1
 

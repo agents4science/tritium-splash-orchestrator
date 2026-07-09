@@ -135,11 +135,16 @@ class VistaConfig:
 
 @dataclass
 class ExecutionConfig:
-    """Configuration for candidate flow execution."""
+    """Configuration for candidate flow execution.
+
+    ``flow_timeout_s`` is ``None`` when unset so the coordinator can apply a
+    composition-aware default (mlp flows budget ~10h; beck ~1h). Precedence:
+    --flow-timeout CLI > campaign-config > this value > composition default.
+    """
 
     backend: ExecutionBackend = "local"
     default_site: str = "local"
-    flow_timeout_s: float = 3600.0
+    flow_timeout_s: float | None = None
     poll_interval_s: float = 30.0
     max_parallel_flows: int = 1
 
@@ -328,10 +333,11 @@ def _normalise_backend(name: str) -> ExecutionBackend:
 
 def _parse_execution_config(data: dict) -> ExecutionConfig:
     execution_data = data.get("execution", {})
+    raw_timeout = execution_data.get("flow_timeout_s")
     return ExecutionConfig(
         backend=_normalise_backend(execution_data.get("backend", "local")),
         default_site=execution_data.get("default_site", "local"),
-        flow_timeout_s=float(execution_data.get("flow_timeout_s", 3600.0)),
+        flow_timeout_s=float(raw_timeout) if raw_timeout is not None else None,
         poll_interval_s=float(execution_data.get("poll_interval_s", 30.0)),
         max_parallel_flows=int(execution_data.get("max_parallel_flows", 1)),
     )
