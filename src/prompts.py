@@ -48,7 +48,7 @@ Trade-offs:
 - data: Material catalogs and experimental data (query_materials, get_material_properties, get_phase_diagram)
 - neutronics: Monte Carlo neutron transport (create_geometry, run_transport)
 - chemistry: Tritium retention/release modeling (analyze_retention)
-- quantum: Energy corrections via VQE (select_clusters, run_adapt_vqe, compute_energy_corrections)
+- quantum: Energy corrections via VQE (select_clusters, run_adapt_vqe, compute_energy_corrections, query_features, get_t2_ratio)
 - orchestrator: Workflow coordination and aggregation
 """
 
@@ -425,7 +425,9 @@ def format_beck_cycle_prompt(
             )
             # Format key scores
             tbr = scores.get("tbr", scores.get("TBR", "N/A"))
-            parallel_text += f"  Var {r['variation']}: {param_str} -> TBR={tbr}, score={weighted:.4f}{best_marker}\n"
+            shift = r.get("shift_tritium_ratio")
+            shift_text = f", SHIFT-ratio={shift}" if shift is not None else ""
+            parallel_text += f"  Var {r['variation']}: {param_str} -> TBR={tbr}, score={weighted:.4f}{shift_text}{best_marker}\n"
 
     return f"""
 Current cycle: {cycle_number}

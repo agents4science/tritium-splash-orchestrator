@@ -1,10 +1,10 @@
 # Distributed execution configuration
-# Physics agents run on Sophia HPC, Director stays local
+# Physics agents run on Sophia HPC; campaign/evaluation agents stay local
 #
 # IMPORTANT - Known Issues:
 #   - Use 'localhost' for Redis when running on same node (full hostname hangs)
 #   - Clear stale Redis keys before each run: redis-cli DEL splash.orchestrator
-#   - Ensure OPENAI_API_KEY is exported for Director LLM calls
+#   - Ensure OPENAI_API_KEY is exported for evaluator/parameter-generation LLM calls
 #   - Start runner FIRST, then worker (runner registers orchestrator in Redis)
 #
 # Usage (same node):
@@ -44,8 +44,11 @@ backends:
 # Agent placement (where Academy agents run as processes)
 # This is different from backends - agents are long-running decision-makers
 agents:
-  # Director must be local for LLM access
+  # Legacy Director remains local for planning/adaptive-control compatibility
   director: local
+  coordinator: local
+  exp_generation: local
+  evaluator: local
   # Orchestrator coordinates workflows, best to keep local
   orchestrator: local
   # Data agent makes API calls (Materials Project), local is fine

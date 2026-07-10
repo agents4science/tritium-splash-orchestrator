@@ -460,3 +460,66 @@ def run_pyscf_quantum(
             "uncertainty_reduction": 0.0,
             "compute_time_s": compute_time,
         }
+
+
+def run_cp2k_labeling(
+    configurations: list,
+    material: str = "FLiBe",
+    options: dict | None = None,
+) -> dict:
+    """Label configurations with CP2K energies/forces on the remote site.
+
+    Unlike the older functions in this module, this one imports the splash
+    package inside the body: the site setup scripts install the orchestrator
+    into the endpoint venv (`pip install -e .`), so the single-source CP2K
+    driver in src/backends/dft_cp2k.py runs remotely instead of a duplicated
+    inline copy. Payloads are labels-by-value (energies/forces JSON), well
+    under result-size limits for active-learning batch sizes.
+
+    Requires on the endpoint: splash-orchestrator installed, ase, and a
+    working CP2K_COMMAND (e.g. 'srun cp2k_shell.psmp').
+    """
+    import time
+
+    start_time = time.time()
+    try:
+        from src.backends.dft_cp2k import CP2KDFTBackend
+    except ImportError as e:
+        return {
+            "status": "error",
+            "error": (
+                f"splash-orchestrator not importable on the endpoint ({e}); "
+                "run scripts/hpc/setup_<site>.sh install"
+            ),
+            "labels": [],
+            "n_labeled": 0,
+            "n_failed": len(configurations),
+            "provenance": "cp2k-remote-error",
+            "failures": [],
+            "compute_time_s": 0.0,
+        }
+
+    backend = CP2KDFTBackend(options=options or {})
+    if not backend.is_available():
+        return {
+            "status": "error",
+            "error": "CP2K not available on the endpoint (need ase + CP2K_COMMAND)",
+            "labels": [],
+            "n_labeled": 0,
+            "n_failed": len(configurations),
+            "provenance": "cp2k-remote-error",
+            "failures": [],
+            "compute_time_s": 0.0,
+        }
+
+    result = backend.label_configurations(configurations, material=material, options=options)
+    return {
+        "status": "completed",
+        "labels": result.labels,
+        "n_labeled": result.n_labeled,
+        "n_failed": result.n_failed,
+        "provenance": result.provenance,
+        "stub": result.stub,
+        "failures": result.failures,
+        "compute_time_s": time.time() - start_time,
+    }

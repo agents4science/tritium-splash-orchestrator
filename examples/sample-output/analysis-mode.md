@@ -1,13 +1,13 @@
 # Execution with Analysis
 
-Run a workflow and then have the LLM interpret the results scientifically. After execution, the Director examines outputs and provides plain-language findings, assessment of objectives, and recommendations for improvement.
+Run a workflow and then have the LLM interpret the results scientifically. After execution, `EvaluatorAgent` examines outputs and provides plain-language findings, assessment of objectives, and recommendations for improvement.
 
 ```mermaid
 flowchart LR
     A[Composition] --> B[Orchestrator]
     B --> C[Execute Workflow]
     C --> D[Results]
-    D --> E[Director]
+    D --> E[EvaluatorAgent]
     E --> F[LLM Analysis]
     F --> G[Findings & Recommendations]
 ```
@@ -31,9 +31,8 @@ Version: 1.0.0
 [Runner] Launching Neutronics agent...
 [Runner] Launching Chemistry agent...
 [Runner] Launching Data agent...
-[Runner] Launching Director agent...
+[Runner] Launching Evaluator agent...
 [Runner] Registering services with orchestrator...
-[Director] Data service registered
 
 [... workflow execution output same as standard mode ...]
 
@@ -41,10 +40,10 @@ Version: 1.0.0
 [Orchestrator] Execution completed: 7b3f9a2e...
 ============================================================
 
-[Director] Analyzing execution results...
-[Director] Calling anthropic/claude-3-haiku-20240307...
-[Director] Response received (892 chars)
-[Director] Analysis complete. Objective achieved: True
+[Evaluator] Analyzing execution results...
+[Evaluator] Calling anthropic/claude-3-haiku-20240307...
+[Evaluator] Response received (892 chars)
+[Evaluator] Analysis complete. Objective achieved: True
 
 ============================================================
 EXECUTION SUMMARY

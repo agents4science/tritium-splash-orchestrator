@@ -1,0 +1,549 @@
+openapi: "3.1.0"
+
+info:
+  title: Tritium-SPLASH Orchestrator API
+  description: |
+    API for VISTA-UI to instantiate and monitor tritium-splash-orchestrator
+    discovery campaigns.
+
+    **Flow:**
+    1. POST `/campaigns` with a search space and objectives → receive `campaign_id`
+    2. GET `/campaigns/{campaign_id}` to poll status and results
+    3. GET `/campaigns/{campaign_id}/results` for detailed Pareto front and history
+    4. POST `/campaigns/{campaign_id}/stop` to pause early
+
+    The orchestrator internally runs:
+    `CoordinatorAgent → ExpGenerationAgent → FlowRunnerClient → OrchestratorAgent/topical agents → EvaluatorAgent`
+
+    Inner-loop physics flows run through a selectable execution backend:
+    local Academy execution, Academy on Globus Compute, or Genesis Runner MCP/Slurm.
+    Parameter suggestions come from VISTA-Backend or the development fallback.
+  version: "1.0.0"
+  contact:
+    name: SPLASH Team
+    email: splash@anl.gov
+
+servers:
+  - url: http://localhost:8080
+    description: Local development server
+  - url: https://splash-orchestrator.anl.gov
+    description: Production (future)
+
+tags:
+  - name: campaigns
+    description: Campaign lifecycle management
+  - name: health
+    description: Service health and status
+
+paths:
+
+  # ---------------------------------------------------------------------------
+  # Campaign collection
+  # ---------------------------------------------------------------------------
+
+  /campaigns:
+    post:
+      operationId: startCampaign
+      summary: Start a new optimization campaign
+      description: |
+        Instantiates a tritium-splash-orchestrator discovery campaign.
+        Returns immediately with a `campaign_id`. Use GET `/campaigns/{id}`
+        to poll for status and results.
+      tags: [campaigns]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StartCampaignRequest"
+            examples:
+              beck_default:
+                summary: Beck default preset (Li2BeF4 fixed composition)
+                value:
+                  search_space:
+                    li6_enrichment: [0.1, 0.9]
+                    temperature_k: [750, 950]
+                    be_concentration: [0.001, 0.015]
+                    blanket_thickness_cm: [30, 70]
+                  objectives:
+                    description: "Beck tritium breeding optimization"
+                    aggregation: weighted_sum
+                    objectives:
+                      - name: tritium_production
+                        metric: "outputs.tbr"
+                        direction: maximize
+                        weight: 0.5
+                        threshold: 1.0
+                        constraint_type: hard
+                      - name: heat_transport
+                        metric: "outputs.heat_transport_efficiency"
+                        direction: maximize
+                        weight: 0.3
+                      - name: neutron_shielding
+                        metric: "outputs.neutron_leakage"
+                        direction: minimize
+                        weight: 0.2
+                  constraints:
+                    max_cycles: 10
+                    dft_accuracy_threshold: 0.95
+                    t2_yield_threshold: 0.85
+                  n_parallel: 2
+                  preset: default
+              al_preset:
+                summary: Atomic Landscape (AL) preset — variable FLiBe composition
+                value:
+                  search_space:
+                    li6_enrichment: [0.07, 1.0]
+                    temperature_k: [800, 950]
+                    li_at_fraction: [0.25, 0.35]
+                    be_at_fraction: [0.10, 0.30]
+                    blanket_thickness_cm: [30, 70]
+                  objectives:
+                    description: "AL FLiBe composition study"
+                    aggregation: pareto
+                    objectives:
+                      - name: tritium_production
+                        metric: "outputs.tbr"
+                        direction: maximize
+                        weight: 0.5
+                      - name: heat_transport
+                        metric: "outputs.heat_transport_efficiency"
+                        direction: maximize
+                        weight: 0.5
+                  constraints:
+                    max_cycles: 20
+                  n_parallel: 4
+                  preset: AL
+      responses:
+        "201":
+          description: Campaign started successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StartCampaignResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+    get:
+      operationId: listCampaigns
+      summary: List all campaigns
+      tags: [campaigns]
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [running, converged, failed, paused]
+          description: Filter by campaign status
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 20
+            maximum: 100
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: List of campaigns
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  campaigns:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CampaignSummary"
+                  total:
+                    type: integer
+                  offset:
+                    type: integer
+
+  # ---------------------------------------------------------------------------
+  # Campaign resource
+  # ---------------------------------------------------------------------------
+
+  /campaigns/{campaign_id}:
+    parameters:
+      - $ref: "#/components/parameters/CampaignId"
+
+    get:
+      operationId: getCampaignStatus
+      summary: Get campaign status (for polling)
+      description: |
+        Returns current campaign status, iteration count, best parameters found
+        so far, and the current Pareto front. Designed for VISTA-UI polling.
+      tags: [campaigns]
+      responses:
+        "200":
+          description: Campaign status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CampaignStatus"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    delete:
+      operationId: deleteCampaign
+      summary: Delete a stopped campaign and its state
+      tags: [campaigns]
+      responses:
+        "204":
+          description: Campaign deleted
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Campaign is still running; stop it first
+
+  /campaigns/{campaign_id}/stop:
+    parameters:
+      - $ref: "#/components/parameters/CampaignId"
+
+    post:
+      operationId: stopCampaign
+      summary: Pause a running campaign
+      description: |
+        Sets the campaign status to `paused`. The current round of inner-loop
+        flows will complete before the campaign halts. Use GET to confirm.
+      tags: [campaigns]
+      responses:
+        "200":
+          description: Campaign paused
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: paused
+                  campaign_id:
+                    type: string
+                  iteration:
+                    type: integer
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /campaigns/{campaign_id}/results:
+    parameters:
+      - $ref: "#/components/parameters/CampaignId"
+
+    get:
+      operationId: getCampaignResults
+      summary: Get detailed campaign results including Pareto front and history
+      tags: [campaigns]
+      responses:
+        "200":
+          description: Full campaign results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CampaignResults"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ---------------------------------------------------------------------------
+  # Health
+  # ---------------------------------------------------------------------------
+
+  /health:
+    get:
+      operationId: healthCheck
+      summary: Service health check
+      tags: [health]
+      responses:
+        "200":
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: healthy
+                  active_campaigns:
+                    type: integer
+                  agents:
+                    type: object
+                    additionalProperties:
+                      type: string
+
+
+# =============================================================================
+# Components
+# =============================================================================
+
+components:
+
+  parameters:
+    CampaignId:
+      name: campaign_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Unique campaign identifier returned by POST /campaigns
+
+  responses:
+    BadRequest:
+      description: Invalid request body
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Campaign not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    ServiceUnavailable:
+      description: Required agents are not available
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+
+    # ---- Request bodies ----
+
+    StartCampaignRequest:
+      type: object
+      required: [search_space, objectives]
+      properties:
+        search_space:
+          type: object
+          description: |
+            Map of parameter names to their allowed ranges [min, max] or scalar values.
+          additionalProperties:
+            oneOf:
+              - type: array
+                items:
+                  type: number
+                minItems: 2
+                maxItems: 2
+              - type: number
+          example:
+            li6_enrichment: [0.1, 0.9]
+            temperature_k: [750, 950]
+        objectives:
+          $ref: "#/components/schemas/MultiObjectiveSpec"
+        constraints:
+          type: object
+          description: Campaign limits and threshold parameters
+          properties:
+            max_cycles:
+              type: integer
+              default: 10
+              description: Maximum number of coordinator rounds
+            dft_accuracy_threshold:
+              type: number
+              default: 0.95
+              description: Trigger quantum corrections when DFT accuracy falls below this
+            t2_yield_threshold:
+              type: number
+              default: 0.85
+              description: Trigger Be additive optimization when T2 yield falls below this
+            tbr_threshold:
+              type: number
+              default: 1.05
+              description: Target TBR for screening gate
+            flow_timeout_s:
+              type: number
+              default: 3600
+              description: Per-flow timeout in seconds
+          additionalProperties: true
+        n_parallel:
+          type: integer
+          default: 1
+          minimum: 1
+          description: Number of parallel inner-loop flows to launch per round
+        preset:
+          type: string
+          enum: [default, AL]
+          default: default
+          description: |
+            Physics parameter preset:
+            - `default`: Original Li2BeF4 fixed composition
+            - `AL`: Atomic Landscape — variable FLiBe composition space
+
+    # ---- Response bodies ----
+
+    StartCampaignResponse:
+      type: object
+      properties:
+        campaign_id:
+          type: string
+          format: uuid
+          description: Use this ID to poll status via GET /campaigns/{campaign_id}
+        status:
+          type: string
+          example: started
+
+    CampaignSummary:
+      type: object
+      properties:
+        campaign_id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/CampaignStatusEnum"
+        iteration:
+          type: integer
+        preset:
+          type: string
+        started_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    CampaignStatus:
+      type: object
+      properties:
+        campaign_id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/CampaignStatusEnum"
+        iteration:
+          type: integer
+          description: Number of completed rounds
+        best_parameters:
+          type: object
+          description: Parameter set that achieved the best weighted score so far
+          additionalProperties:
+            type: number
+        pareto_front:
+          type: array
+          description: Non-dominated solutions discovered so far
+          items:
+            $ref: "#/components/schemas/ParetoPoint"
+        summary:
+          type: object
+          description: Campaign summary from CampaignState.get_summary()
+
+    CampaignResults:
+      type: object
+      properties:
+        campaign_id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/CampaignStatusEnum"
+        iteration:
+          type: integer
+        best_parameters:
+          type: object
+          additionalProperties:
+            type: number
+        pareto_front:
+          type: array
+          items:
+            $ref: "#/components/schemas/ParetoPoint"
+        history:
+          type: array
+          description: Full iteration history (one entry per completed round)
+          items:
+            $ref: "#/components/schemas/IterationRecord"
+        summary:
+          type: object
+
+    ParetoPoint:
+      type: object
+      properties:
+        parameters:
+          type: object
+          additionalProperties:
+            type: number
+        scores:
+          type: object
+          additionalProperties:
+            type: number
+        weighted_score:
+          type: number
+
+    IterationRecord:
+      type: object
+      properties:
+        iteration:
+          type: integer
+        parameters:
+          type: object
+          additionalProperties:
+            type: number
+        result:
+          type: object
+        analysis:
+          type: object
+        timestamp:
+          type: string
+          format: date-time
+
+    # ---- Shared schemas ----
+
+    MultiObjectiveSpec:
+      type: object
+      required: [objectives]
+      properties:
+        description:
+          type: string
+        aggregation:
+          type: string
+          enum: [weighted_sum, pareto, lexicographic]
+          default: weighted_sum
+        objectives:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/ObjectiveSpec"
+
+    ObjectiveSpec:
+      type: object
+      required: [name, metric, direction]
+      properties:
+        name:
+          type: string
+          description: Unique identifier for this objective
+          example: tritium_production
+        metric:
+          type: string
+          description: Dotted path into result outputs
+          example: "outputs.tbr"
+        direction:
+          type: string
+          enum: [maximize, minimize]
+        weight:
+          type: number
+          default: 1.0
+          description: Relative weight for weighted_sum aggregation
+        threshold:
+          type: number
+          description: Hard or soft constraint threshold
+        constraint_type:
+          type: string
+          enum: [hard, soft]
+          default: soft
+
+    CampaignStatusEnum:
+      type: string
+      enum: [running, converged, failed, paused]
+
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+        detail:
+          type: string

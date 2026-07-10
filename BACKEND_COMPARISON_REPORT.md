@@ -1,6 +1,6 @@
 # Backend and LLM Comparison Report
 
-> Systematic comparison of physics backends and LLM directors for Beck's cyclic tritium breeding optimization.
+> Historical comparison of physics backends and the pre-flow-runner LLM director path for Beck's cyclic tritium breeding optimization. In the current architecture, campaign evaluation and continuation decisions are owned by `EvaluatorAgent`; `DirectorAgent` is retained only for legacy planning/adaptive-control compatibility.
 
 **See also:**
 - [README](README.md) - Project overview and quickstart
@@ -21,11 +21,11 @@
 | **Chemistry** | Surrogate vs MACE neural network |
 | **Quantum** | Surrogate vs PySCF CCSD(T) |
 | **Data** | ORNL literature vs Materials Project API |
-| **LLM Director** | Mock vs GPT-4o-mini vs GPT-4 |
+| **LLM evaluation path** | Mock vs GPT-4o-mini vs GPT-4 |
 
 **Key Findings**:
 - **MACE chemistry**: 20% higher T2 yield (93% vs 74%) with 95% DFT accuracy
-- **GPT-4 director**: 3% better heat transport through intelligent parameter tuning
+- **GPT-4 evaluation path**: 3% better heat transport through intelligent parameter tuning
 - **Materials Project data**: Validates literature values; enables querying 150k+ materials
 - **PySCF quantum**: Provides computed T-F bond corrections (0.06 eV) vs empirical estimates
 
@@ -55,7 +55,7 @@ Each stage can use either a fast surrogate (see [Beck Physics Model](Docs/beck-p
 
 *OpenMC requires Linux/HPC with nuclear data (~5GB)
 
-**LLM Directors** adjust parameters between cycles:
+**LLM evaluation paths** adjust parameters between cycles:
 - **Mock**: Fixed parameters (baseline)
 - **GPT-4o-mini**: Lightweight optimization
 - **GPT-4**: Sophisticated multi-objective reasoning
@@ -139,7 +139,7 @@ Each stage can use either a fast surrogate (see [Beck Physics Model](Docs/beck-p
 
 ---
 
-## 2. LLM Director Comparison
+## 2. LLM Evaluation Comparison
 
 ### 2.1 LLM Configurations
 
@@ -290,10 +290,10 @@ OPENAI_MODEL=gpt-4                 # or 'gpt-4o-mini'
 The data backend now provides `MoltenSaltProperties` that flow into physics calculations:
 
 ```
-Director → fetches material_properties at cycle start
-         ↓
+DataAgent -> material_properties
+         |
 Chemistry Backend → receives material_properties
-         ↓
+         |
          ├─ MACE: uses formation_energy for binding correction
          ├─ MACE: uses density for retention model
          └─ Surrogate: uses lithium_density for chemistry
@@ -345,7 +345,7 @@ tf_retention *= (0.9 + 0.1 * density_factor)
 **Example Output with MP Backend:**
 
 ```
-[Director] Material properties from Materials Project (LiF: mp-1138, BeF2: mp-1778):
+[DataAgent] Material properties from Materials Project (LiF: mp-1138, BeF2: mp-1778):
            density=1.485 g/cm³, Li_density=0.140 g/cm³, E_form=-3.073 eV/atom
 [MACE] Using material properties from Materials Project
 [MACE] Formation energy correction: 0.011 eV
@@ -532,7 +532,7 @@ python -m src.main --beck --max-cycles 5
 ```
 [MP Backend] LiF: density=2.53 g/cm³, E_form=-3.189 eV/atom
 [MP Backend] BeF2: density=3.03 g/cm³, E_form=-3.096 eV/atom
-[Director] Material properties from Materials Project (LiF: mp-1138, BeF2: mp-1778):
+[DataAgent] Material properties from Materials Project (LiF: mp-1138, BeF2: mp-1778):
            density=2.022 g/cm³, Li_density=0.284 g/cm³, E_form=-3.158 eV/atom
 [MACE] Formation energy correction: 0.002 eV
 ```

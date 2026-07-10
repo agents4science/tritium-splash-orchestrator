@@ -1,16 +1,38 @@
 # Orchestrator API Contract
 
-This document defines the contract between the Splash Orchestrator and domain-specific Working Group (WG) services.
+> **Status note**: the campaign REST surface described here remains
+> **spec-only** — no HTTP server ships in this repository. The concrete
+> integration sketch against VISTA's actual API (the subprocess-skill
+> contract VISTA relies on today, plus the candidate REST/MCP seams and
+> their blockers) lives in [Docs/vista-integration.md](Docs/vista-integration.md).
+
+This document defines two contracts:
+
+1. **Campaign API** — between VISTA-UI and the Splash campaign coordination layer (CoordinatorAgent)
+2. **Inner-loop API** — between the inner-loop OrchestratorAgent and domain Working Group (WG) services
 
 ## Overview
 
-The Orchestrator acts as the central coordinator for multi-service scientific workflows. It does not perform domain computations directly—it delegates to WG services via well-defined APIs.
+Splash uses a two-layer architecture. The **campaign coordination layer** exposes a REST API for VISTA-UI to start, monitor, and stop optimization campaigns. Internally, the **OrchestratorAgent** dispatches physics work to domain WG services via the inner-loop contract defined below.
 
-## Communication Model
+## System Communication Model
 
 ```
+VISTA-UI
+   │
+   │  POST /campaigns  (apis/orchestrator.openapi.yaml)
+   ▼
+┌──────────────────────────────────────────────────────────────────┐
+│                   Campaign Coordination Layer                     │
+│  CoordinatorAgent → ExpGenerationAgent → EvaluatorAgent          │
+│                            │                                      │
+│    FlowRunnerClient: local | Globus Compute | MCP Genesis         │
+└──────────────────────────────┬───────────────────────────────────┘
+                               │  (one inner-loop run per parameter set)
+                               ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│                         Orchestrator                            │
+│                    Inner-Loop (per run)                          │
+│                       OrchestratorAgent                         │
 │  - Receives compositions                                        │
 │  - Resolves step dependencies                                   │
 │  - Dispatches actions to services                               │
@@ -20,10 +42,24 @@ The Orchestrator acts as the central coordinator for multi-service scientific wo
                │              │              │
                ▼              ▼              ▼
         ┌──────────┐   ┌──────────┐   ┌──────────┐
-        │Chemistry │   │Neutronics│   │Materials │
-        │    WG    │   │    WG    │   │    WG    │
+        │Chemistry │   │Neutronics│   │Data /    │
+        │    WG    │   │    WG    │   │Quantum WG│
         └──────────┘   └──────────┘   └──────────┘
 ```
+
+## Campaign API (VISTA-UI ↔ CoordinatorAgent)
+
+The campaign REST API is defined in **`apis/orchestrator.openapi.yaml`**. Key endpoints:
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/campaigns` | Start a campaign; returns `campaign_id` immediately |
+| `GET` | `/campaigns/{id}` | Poll status, best parameters, Pareto front |
+| `GET` | `/campaigns/{id}/results` | Full iteration history and Pareto front |
+| `POST` | `/campaigns/{id}/stop` | Pause after current round completes |
+| `GET` | `/health` | Service health and active campaign count |
+
+See `apis/orchestrator.openapi.yaml` for full schema definitions including `StartCampaignRequest`, `MultiObjectiveSpec`, `CampaignStatus`, and `CampaignResults`.
 
 ## Contract Requirements
 

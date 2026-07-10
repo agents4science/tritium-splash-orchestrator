@@ -1,0 +1,83 @@
+# Generic DOE site template. Add future systems by editing YAML, not code.
+
+workflow:
+  always_run_quantum: true
+  dft_accuracy_threshold: 0.95
+
+execution:
+  backend: globus_compute
+  default_site: frontier
+  flow_timeout_s: 36000
+  poll_interval_s: 30
+  max_parallel_flows: 4
+
+exchange:
+  type: cloud
+  url: https://exchange.academy-agents.org
+  auth: globus
+
+agents:
+  coordinator: local
+  exp_generation: local
+  evaluator: local
+  orchestrator: frontier
+  data: frontier
+  neutronics: frontier
+  chemistry: frontier
+  quantum: frontier
+
+sites:
+  frontier:
+    kind: globus_compute
+    facility: OLCF
+    system: frontier
+    scheduler: slurm
+    endpoint: ${FRONTIER_GLOBUS_ENDPOINT}
+    account: ${OLCF_PROJECT}
+    partition: batch
+    workdir: /lustre/orion/${OLCF_PROJECT}/scratch/${USER}/splash
+    python: python
+    config_key: "module load cray-python; source /path/to/splash/bin/activate"
+
+  aurora:
+    kind: globus_compute
+    facility: ALCF
+    system: aurora
+    scheduler: pbspro
+    endpoint: ${AURORA_GLOBUS_ENDPOINT}
+    account: ${ALCF_PROJECT}
+    queue: prod
+    workdir: /lus/flare/projects/${ALCF_PROJECT}/${USER}/splash
+    python: python
+    config_key: "module load frameworks; source /path/to/splash/bin/activate"
+
+  polaris:
+    kind: globus_compute
+    facility: ALCF
+    system: polaris
+    scheduler: pbspro
+    endpoint: ${POLARIS_GLOBUS_ENDPOINT}
+    account: ${ALCF_PROJECT}
+    queue: debug
+    config_key: "module load conda; conda activate splash"
+
+  perlmutter:
+    kind: globus_compute
+    facility: NERSC
+    system: perlmutter
+    scheduler: slurm
+    endpoint: ${PERLMUTTER_GLOBUS_ENDPOINT}
+    account: ${NERSC_ACCOUNT}
+    partition: gpu
+    constraint: gpu
+    workdir: ${PSCRATCH}/splash
+    config_key: "module load conda; conda activate splash"
+
+  genesis-slurm:
+    kind: mcp_genesis
+    facility: other
+    system: slurm
+    scheduler: slurm
+    mcp_server_url: ${SPLASH_MCP_SERVER_URL}
+    account: ${DOE_PROJECT}
+    partition: gpu

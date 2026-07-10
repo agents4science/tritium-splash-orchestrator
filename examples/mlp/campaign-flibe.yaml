@@ -1,0 +1,50 @@
+# Scientist-submitted campaign config for the MLP inner loop.
+#
+# This is the campaign entry point: the scientist explores FLiBe/molten-salt
+# compositions interactively in VISTA and submits the resulting search space
+# here. The outer loop then refines candidates each cycle, calling back to
+# VISTA via its OpenAI-compliant responses API when `vista.mode: responses`
+# is configured in splash.yaml.
+#
+# Run with:
+#   python -m src.main --beck --campaign-config examples/mlp/campaign-flibe.yaml
+
+composition: mlp
+max_cycles: 6
+parallel: 2
+
+# Search space derived from VISTA exploration of the FLiBe liquid window
+# (bounds inside the single-phase liquid region above the 732 K liquidus).
+search_space:
+  li6_enrichment: [0.1, 0.9]
+  temperature_k: [800, 1000]
+  blanket_thickness_cm: [30, 70]
+
+constraints:
+  al_uncertainty_threshold: 0.25
+  n_md_steps: 10000
+  n_committee: 3
+  enable_delta_learning: false
+
+objectives:
+  description: MLP pipeline multi-objective tritium breeding optimization
+  aggregation: weighted_sum
+  objectives:
+    - name: tritium_production
+      metric: outputs.tbr
+      direction: maximize
+      weight: 0.4
+      threshold: 1.0
+      constraint_type: hard
+    - name: tritium_transport
+      metric: outputs.tritium_diffusivity_cm2_s
+      direction: maximize
+      weight: 0.2
+    - name: heat_transport
+      metric: outputs.heat_transport_efficiency
+      direction: maximize
+      weight: 0.2
+    - name: neutron_shielding
+      metric: outputs.neutron_leakage
+      direction: minimize
+      weight: 0.2

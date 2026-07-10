@@ -33,8 +33,7 @@ from .workflows.runner import (
     print_analysis,
     print_beck_summary,
     print_execution_summary,
-    run_beck_workflow,
-    run_campaign,
+    run_coordinator_campaign,
     run_composition_file,
     run_with_analysis,
 )
@@ -82,6 +81,50 @@ Examples:
         "--config", "-c",
         metavar="FILE",
         help="Path to config file (default: splash.yaml or ~/.splash/config.yaml)",
+    )
+
+    # Execution backend options
+    parser.add_argument(
+        "--execution-backend",
+        choices=["local", "globus-compute", "mcp-genesis"],
+        help="Candidate flow execution backend",
+    )
+    parser.add_argument("--site", help="Execution site name from config")
+    parser.add_argument("--globus-endpoint", metavar="UUID", help="Globus Compute endpoint UUID")
+    parser.add_argument("--mcp-server-url", metavar="URL", help="Genesis Runner MCP server URL")
+    parser.add_argument(
+        "--agent-placement",
+        action="append",
+        metavar="AGENT=SITE",
+        help="Place an Academy agent on a site (repeatable)",
+    )
+    parser.add_argument(
+        "--remote-agents",
+        metavar="AGENT[,AGENT...]",
+        help="Place listed agents on --site",
+    )
+    parser.add_argument(
+        "--exchange",
+        choices=["local", "redis", "http", "cloud"],
+        help="Academy exchange type override",
+    )
+    parser.add_argument("--exchange-url", metavar="URL", help="Academy HTTP/cloud exchange URL")
+    parser.add_argument("--account", help="Remote allocation/account override")
+    parser.add_argument("--queue", help="Remote queue override")
+    parser.add_argument("--partition", help="Remote partition override")
+    parser.add_argument("--config-key", help="Remote worker initialization/config key override")
+
+    parser.add_argument(
+        "--inner-loop-json",
+        help=argparse.SUPPRESS,
+    )
+
+    # Remote whole-flow jobs write their result JSON here (see
+    # MCPGenesisRunner); stdout remains a fallback channel only.
+    parser.add_argument(
+        "--result-json",
+        dest="result_json",
+        help=argparse.SUPPRESS,
     )
 
     # Basic options
@@ -149,32 +192,79 @@ Examples:
         help="Run Beck's cyclic tritium breeding optimization workflow",
     )
 
+    # max-cycles/preset/parallel default to None so an explicitly passed
+    # flag is distinguishable from the built-in default: explicit CLI value
+    # > campaign-config value > built-in default.
     parser.add_argument(
         "--max-cycles",
         type=int,
-        default=10,
+        default=None,
         help="Maximum cycles for Beck workflow (default: 10)",
     )
 
     parser.add_argument(
         "--preset",
         choices=["default", "AL"],
-        default="default",
+        default=None,
         help="Beck workflow preset: 'default' (original Li2BeF4) or 'AL' (Atomic Landscape - variable FLiBe composition study)",
+    )
+
+    parser.add_argument(
+        "--inner-composition",
+        choices=["beck", "mlp"],
+        dest="inner_composition",
+        help=(
+            "Inner-loop composition: 'beck' (heuristic surrogate flow) or 'mlp' "
+            "(collaborator-code pipeline: SHIFT neutronics, MACE fine-tuning with "
+            "active learning, MD transport). Default: workflow.composition from config"
+        ),
+    )
+
+    parser.add_argument(
+        "--campaign-config",
+        metavar="FILE",
+        dest="campaign_config",
+        help=(
+            "JSON/YAML campaign config submitted by the scientist (typically the "
+            "search space derived from VISTA exploration): search_space, objectives, "
+            "constraints, composition, preset, max_cycles, parallel"
+        ),
     )
 
     parser.add_argument(
         "--parallel", "-j",
         type=int,
-        default=1,
+        default=None,
         metavar="N",
         help="Number of parallel evaluations to run (default: 1)",
+    )
+
+    parser.add_argument(
+        "--flow-timeout",
+        type=float,
+        default=None,
+        dest="flow_timeout",
+        metavar="SECONDS",
+        help=(
+            "Per-flow timeout in seconds; overrides campaign-config and "
+            "execution.flow_timeout_s (default: 36000 for mlp, 3600 for beck)"
+        ),
     )
 
     parser.add_argument(
         "--check-sites",
         action="store_true",
         help="Probe HPC sites at startup to check availability (uses short timeout)",
+    )
+
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        dest="dry_run",
+        help=(
+            "Validate remote execution config, report agent placement, and "
+            "probe endpoints without launching agents or submitting jobs"
+        ),
     )
 
     parser.add_argument(
@@ -213,7 +303,7 @@ Examples:
     # LLM provider options
     parser.add_argument(
         "--provider", "-p",
-        choices=["openai", "anthropic", "argonne", "mock"],
+        choices=["openai", "anthropic", "argonne", "lmstudio", "mock"],
         help="Force specific LLM provider (overrides auto-detection)",
     )
     parser.add_argument(
@@ -222,6 +312,41 @@ Examples:
     )
 
     return parser.parse_args()
+
+
+def load_campaign_config(path: str | Path) -> dict:
+    """Load a scientist-submitted campaign config (JSON or YAML).
+
+    This is the campaign entry point for VISTA-derived search spaces: the
+    scientist explores compositions in VISTA and submits the resulting
+    search space here. Recognized keys: search_space, objectives,
+    constraints, composition, preset, max_cycles, parallel.
+    """
+    config_path = Path(path)
+    if not config_path.exists():
+        raise FileNotFoundError(f"Campaign config not found: {config_path}")
+
+    text = config_path.read_text()
+    if config_path.suffix.lower() in (".yaml", ".yml"):
+        import yaml
+
+        data = yaml.safe_load(text) or {}
+    else:
+        data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError(f"Campaign config must be a mapping, got {type(data).__name__}")
+    return data
+
+
+def resolve_campaign_setting(cli_value, campaign_config: dict, key: str, default):
+    """Resolve a campaign setting: explicit CLI flag > campaign-config > default.
+
+    CLI flags using this helper must declare ``default=None`` in argparse so
+    "explicitly passed" is detectable.
+    """
+    if cli_value is not None:
+        return cli_value
+    return campaign_config.get(key, default)
 
 
 def parse_parameters(param_args: list[str] | None) -> dict:
@@ -261,6 +386,26 @@ async def main() -> int:
         os.environ["SPLASH_LLM_PROVIDER"] = args.provider
     if args.model:
         os.environ["SPLASH_LLM_MODEL"] = args.model
+
+    # Hidden remote job entrypoint. It must print one JSON object to stdout.
+    if args.inner_loop_json:
+        from .inner_loop import execute_inner_flow_json
+
+        result = await execute_inner_flow_json(args.inner_loop_json)
+        if args.result_json:
+            result_path = Path(args.result_json)
+            result_path.parent.mkdir(parents=True, exist_ok=True)
+            result_path.write_text(json.dumps(result, default=str))
+        print(json.dumps(result, default=str))
+        return 0 if result.get("status") == "completed" else 1
+
+    try:
+        from .config import update_config_from_cli
+
+        update_config_from_cli(args)
+    except Exception as e:
+        print(f"Configuration error: {e}")
+        return 1
 
     # Configure telemetry if requested
     from . import telemetry
@@ -360,6 +505,7 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
 
     # Print config file and parameters at startup
     config_path = _find_config_file()
+    config = load_config()
     print("\n" + "=" * 60)
     print("SPLASH: Self-driving Plasma Laboratory for Accelerated Scientific Hypotheses")
     print("BECK:   Bridging Energy, Computation, and Knowledge")
@@ -367,19 +513,22 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
     print(f"Config file: {config_path or '(none - using defaults)'}")
     print(f"Arguments:")
     print(f"  --beck: True")
-    print(f"  --parallel: {args.parallel}")
-    print(f"  --max-cycles: {args.max_cycles}")
-    print(f"  --preset: {args.preset}")
+    print(f"  --parallel: {args.parallel if args.parallel is not None else '(campaign-config or 1)'}")
+    print(f"  --max-cycles: {args.max_cycles if args.max_cycles is not None else '(campaign-config or 10)'}")
+    print(f"  --preset: {args.preset if args.preset is not None else '(campaign-config or default)'}")
+    print(f"  --inner-composition: {args.inner_composition or config.workflow.composition}")
+    print(f"  --campaign-config: {args.campaign_config or '(none)'}")
     print(f"  --check-sites: {args.check_sites}")
     print(f"  --plot: {args.plot}")
     print(f"  --quiet: {args.quiet}")
     print(f"  --log-llm: {args.log_llm}")
     print(f"  --campaign-dir: {args.campaign_dir}")
+    print(f"  --execution-backend: {config.execution.backend}")
+    print(f"  --site: {config.execution.default_site}")
     if parameters:
         print(f"  --param overrides: {parameters}")
 
-    # Load and display config settings
-    config = load_config()
+    # Display config settings
     print(f"\nBackend settings:")
     print(f"  neutronics: type={config.neutronics.type}, site={config.neutronics.site}")
     print(f"  chemistry: type={config.chemistry.type}, site={config.chemistry.site}")
@@ -461,38 +610,64 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
 
     print("=" * 60)
 
-    print("\n[Main] Starting Beck's cyclic tritium breeding optimization")
+    print("\n[Main] Starting cyclic tritium breeding optimization")
+
+    # Scientist-submitted campaign config (VISTA-derived search space etc.)
+    campaign_config = {}
+    if args.campaign_config:
+        try:
+            campaign_config = load_campaign_config(args.campaign_config)
+        except (OSError, ValueError) as e:
+            print(f"Error loading campaign config: {e}")
+            return 1
+        print(f"[Main] Campaign config: {args.campaign_config}")
 
     # Build multi-objective specification from parameters if provided
-    multi_objective = None
+    multi_objective = campaign_config.get("objectives")
     if "objectives" in parameters:
         multi_objective = {"objectives": parameters.pop("objectives")}
         if "aggregation" in parameters:
             multi_objective["aggregation"] = parameters.pop("aggregation")
 
     constraints = {
-        "max_cycles": args.max_cycles,
+        "max_cycles": resolve_campaign_setting(args.max_cycles, campaign_config, "max_cycles", 10),
+        **campaign_config.get("constraints", {}),
         **parameters,
     }
+
+    # Per-flow timeout: explicit CLI > campaign-config top level > the
+    # campaign-config constraints value already merged above > execution
+    # config / composition default (applied downstream).
+    flow_timeout = resolve_campaign_setting(args.flow_timeout, campaign_config, "flow_timeout_s", None)
+    if flow_timeout is not None:
+        constraints["flow_timeout_s"] = float(flow_timeout)
 
     # Determine logging settings
     verbose = not args.quiet
     log_llm = args.log_llm
-    parallel = args.parallel
+    parallel = resolve_campaign_setting(args.parallel, campaign_config, "parallel", 1)
 
     if parallel > 1:
         print(f"[Main] Running with {parallel} parallel evaluations")
 
     try:
-        result = await run_beck_workflow(
-            multi_objective=multi_objective,
+        result = await run_coordinator_campaign(
+            search_space=campaign_config.get("search_space"),
+            objectives=multi_objective,
             constraints=constraints,
             campaign_dir=args.campaign_dir,
+            n_parallel=parallel,
+            preset=resolve_campaign_setting(args.preset, campaign_config, "preset", "default"),
+            composition=args.inner_composition or campaign_config.get("composition"),
             verbose=verbose,
             log_llm=log_llm,
-            parallel=parallel,
-            preset=args.preset,
+            execution_backend=config.execution.backend,
+            dry_run=args.dry_run,
         )
+
+        if result.get("status") == "dry_run":
+            print(json.dumps(result, indent=2, default=str))
+            return 0
 
         if args.json:
             print(json.dumps(result, indent=2, default=str))
@@ -527,9 +702,12 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
 async def handle_campaign(args: argparse.Namespace, parameters: dict) -> int:
     """Handle --campaign mode: autonomous optimization."""
     constraints = {
-        "max_iterations": args.max_iterations,
+        "max_cycles": args.max_iterations,
+        "objective_description": args.campaign,
         **parameters,
     }
+    if args.flow_timeout is not None:
+        constraints["flow_timeout_s"] = float(args.flow_timeout)
 
     print(f"\n[Main] Starting campaign: {args.campaign}")
     print(f"[Main] Constraints: {constraints}")
@@ -538,33 +716,20 @@ async def handle_campaign(args: argparse.Namespace, parameters: dict) -> int:
     log_llm = args.log_llm
 
     try:
-        # Use composition as base if provided and exists
-        base_path = None
-        composition_path = Path(args.composition)
-        if composition_path.exists():
-            base_path = str(composition_path)
-
-        result = await run_campaign(
-            objective=args.campaign,
+        result = await run_coordinator_campaign(
             constraints=constraints,
-            base_composition_path=base_path,
             campaign_dir=args.campaign_dir,
+            n_parallel=1,
+            composition=args.inner_composition,
             verbose=verbose,
             log_llm=log_llm,
+            execution_backend=args.execution_backend,
         )
 
         if args.json:
             print(json.dumps(result, indent=2, default=str))
         else:
-            print("\n" + "=" * 60)
-            print("CAMPAIGN RESULT")
-            print("=" * 60)
-            summary = result.get("summary", {})
-            print(f"Status: {summary.get('status', 'unknown')}")
-            print(f"Iterations: {summary.get('iteration', 0)}")
-            print(f"Best TBR: {summary.get('best_tbr', 'N/A')}")
-            print(f"Best parameters: {summary.get('best_parameters', {})}")
-            print(f"State saved to: {result.get('state_path', 'N/A')}")
+            print_beck_summary(result)
 
         return 0 if result.get("campaign_status") in ("converged", "completed") else 1
 
@@ -590,15 +755,33 @@ async def handle_resume(args: argparse.Namespace) -> int:
         print(f"[Main] Objective: {campaign.objective}")
         print(f"[Main] Current iteration: {campaign.iteration}")
 
-        # TODO: Implement actual resume logic
-        # For now, start a new campaign with same objective
-        result = await run_campaign(
-            objective=campaign.objective,
-            constraints=campaign.constraints,
-            campaign_dir=args.campaign_dir,
+        # Only caller-explicit overrides travel; the saved campaign state is
+        # the base (merged inside CoordinatorAgent.start_campaign).
+        constraints: dict = {}
+        if args.max_cycles is not None:
+            constraints["max_cycles"] = args.max_cycles
+        if args.flow_timeout is not None:
+            constraints["flow_timeout_s"] = float(args.flow_timeout)
+
+        # Default the campaign dir to where the state file actually lives so
+        # the resumed run appends to the same campaign JSON.
+        campaign_dir = args.campaign_dir
+        if campaign_dir == "campaigns" and state_path.parent != Path("campaigns"):
+            campaign_dir = str(state_path.parent)
+
+        result = await run_coordinator_campaign(
+            constraints=constraints or None,
+            campaign_dir=campaign_dir,
+            n_parallel=resolve_campaign_setting(args.parallel, {}, "parallel", 1),
+            preset=(campaign.constraints or {}).get("preset", "default"),
+            composition=args.inner_composition,
+            verbose=not args.quiet,
+            log_llm=args.log_llm,
+            execution_backend=args.execution_backend,
+            resume_from=state_path,
         )
 
-        return 0 if result.get("campaign_status") == "converged" else 1
+        return 0 if result.get("campaign_status") in ("converged", "completed") else 1
 
     except Exception as e:
         print(f"Error: {e}")

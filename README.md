@@ -6,9 +6,9 @@
 
 <em>
          
-This repository provides **draft material** relevant to a SPLASH implementation that combines Data, Neutronics, Chemistry, Director, and Orchestrator agents:
+This repository provides **draft material** relevant to a SPLASH implementation that combines campaign, orchestration, and topical science agents:
 * **API Contracts** — JSON Schemas for workflow composition, evaluation, and provenance, plus OpenAPI specs for each domain service (Data, Neutronics, Chemistry), enabling independent teams to develop against stable interfaces
-* **Working Reference Implementation** — Academy-based multi-agent system with an Orchestrator (executes workflows), Director (LLM-powered planning and optimization), and domain service agents with dummy physics models
+* **Working Reference Implementation** — Academy-based multi-agent system with campaign agents (`CoordinatorAgent`, `ExpGenerationAgent`, `EvaluatorAgent`), an Orchestrator for inner workflows, topical science agents, and legacy Director planning compatibility
 * **Reference Implementations for Five Execution Modes** - Simple workflow execution, LLM-generated plans, post-hoc analysis, autonomous optimization campaigns that iterate until objectives are met, and [BECK: Bridging Energy, Computation, and Knowledge](#beck)
 
 </em>
@@ -42,10 +42,11 @@ Contracts make integration failures visible at PR time, not production time.
 
 A working orchestration system built on [Academy](https://github.com/agents4science/academy), demonstrating:
 
+- **Campaign coordination layer** ([`src/agents/coordinator.py`](src/agents/coordinator.py), [`exp_generation.py`](src/agents/exp_generation.py), [`evaluator.py`](src/agents/evaluator.py)): Three new agents drive the outer optimization loop—Coordinator manages campaign state, ExpGeneration selects parameters and launches parallel inner-loop flows, Evaluator scores results and decides when to converge
 - **Multi-agent coordination** ([`src/agents/orchestrator.py`](src/agents/orchestrator.py)): Orchestrator dispatches to domain services ([`data.py`](src/agents/data.py), [`neutronics.py`](src/agents/neutronics.py), [`chemistry.py`](src/agents/chemistry.py), [`quantum.py`](src/agents/quantum.py))
-- **LLM-powered intelligence** ([`src/agents/director.py`](src/agents/director.py)): Planning, adaptive control, and autonomous optimization
+- **LLM-powered intelligence** ([`src/agents/evaluator.py`](src/agents/evaluator.py), [`src/agents/exp_generation.py`](src/agents/exp_generation.py)): Evaluator owns scoring, Pareto/frontier updates, analysis summaries, and continue/converge/fail decisions; ExpGeneration owns parameter suggestions and flow submission
 - **Campaign management** ([`src/campaign.py`](src/campaign.py)): Iterative experiments with state persistence
-- **Configurable backends** ([`src/backends/`](src/backends/)): Pluggable physics engines—use fast surrogates for development or real simulation codes (OpenMC, MACE, PySCF, Materials Project) for production
+- **Configurable backends** ([`src/backends/`](src/backends/), [`src/flow_runner.py`](src/flow_runner.py)): Pluggable physics engines stay separate from execution backends; candidate flows can run locally, through Academy on Globus Compute, or through Genesis Runner MCP/Slurm
 
 The reference implementation includes both surrogate physics models (fast, deterministic) and interfaces to production simulation codes for HPC deployment.
 
@@ -64,24 +65,39 @@ The patterns explored here—schema-driven composition, explicit provenance, LLM
 │   ├── evaluation.schema.json       # Evaluation bundle format
 │   └── provenance.schema.json       # Provenance tracking format
 ├── apis/
+│   ├── orchestrator.openapi.yaml    # Campaign API for VISTA-UI (new)
 │   ├── data.openapi.yaml            # Data service API (owned by Data WG)
 │   ├── chemistry.openapi.yaml       # Chemistry service API (owned by Chemistry WG)
 │   └── neutronics.openapi.yaml      # Neutronics service API (owned by Neutronics WG)
 ├── src/
 │   ├── agents/                      # Academy agent implementations
-│   │   ├── orchestrator.py          # Workflow orchestration hub
-│   │   ├── director.py              # LLM-powered intelligent controller
+│   │   ├── coordinator.py           # Outer campaign loop (new)
+│   │   ├── exp_generation.py        # Parameter generation + parallel flow launch (new)
+│   │   ├── evaluator.py             # Result scoring + LLM decision (new)
+│   │   ├── orchestrator.py          # Workflow orchestration hub (inner loop)
+│   │   ├── director.py              # Legacy planning/adaptive-control compatibility
 │   │   ├── data.py                  # Data WG service
 │   │   ├── neutronics.py            # Neutronics WG service
 │   │   ├── chemistry.py             # Chemistry WG service
 │   │   └── quantum.py               # Quantum WG service
 │   ├── backends/                    # Pluggable physics backends
+│   │   ├── vista_backend.py         # VISTA-Backend stub + OpenAI-compliant responses client
+│   │   ├── genesis_runner.py        # Compatibility exports for flow_runner.py
 │   │   ├── base.py                  # Neutronics backend interface
 │   │   ├── surrogate_backend.py     # BeckPhysicsModel wrapper
 │   │   ├── openmc_backend.py        # OpenMC Monte Carlo
+│   │   ├── shift_backend.py         # SHIFT-table neutronics backend
+│   │   ├── shift_interp.py          # SHIFT table interpolation (JSON/HDF5)
 │   │   ├── chemistry_base.py        # Chemistry backend interface
 │   │   ├── chemistry_surrogate.py   # Chemistry surrogate
 │   │   ├── chemistry_mace.py        # MACE neural network potential
+│   │   ├── dft_base.py / dft_cp2k.py / dft_surrogate.py       # DFT labeling (CP2K + fallback)
+│   │   ├── globus_dft.py            # Remote CP2K labeling via Globus Compute
+│   │   ├── mlff_base.py / mlff_mace.py / mlff_surrogate.py    # MLFF committee training (MACE + fallback)
+│   │   ├── md_base.py / md_lammps.py / md_openmm.py / md_surrogate.py  # MD transport engines
+│   │   ├── md_analysis.py           # Engine-independent committee frame analysis
+│   │   ├── delta_base.py / quantum_mp2_delta.py               # Delta-learning corrections (PySCF MP2 + fallback)
+│   │   ├── quantum_features.py      # Precomputed quantum-features store (schema-only)
 │   │   ├── quantum_base.py          # Quantum backend interface
 │   │   ├── quantum_surrogate.py     # Quantum surrogate
 │   │   ├── quantum_pyscf.py         # PySCF CCSD(T)
@@ -89,20 +105,32 @@ The patterns explored here—schema-driven composition, explicit provenance, LLM
 │   │   ├── data_surrogate.py        # In-memory material catalog
 │   │   └── data_mp.py               # Materials Project API
 │   ├── workflows/                   # Workflow execution
-│   │   └── runner.py                # Agent launcher and campaign runner
+│   │   └── runner.py                # run_coordinator_campaign() + legacy run_beck_workflow()
+│   ├── flow_runner.py               # Local, pooled, Globus Compute, and MCP flow runners
+│   ├── inner_loop.py                 # Shared topical-agent inner flows (beck + mlp compositions)
+│   ├── artifacts.py                  # Versioned artifact store (manifests by value, payloads site-local)
+│   ├── transfer.py                   # Globus Transfer adapter for cross-site artifact fallback
+│   ├── neutronics_eval.py            # SHIFT evaluation-table cross-check
+│   ├── runtime.py                    # Academy exchange/executor/placement factory
 │   ├── physics_model.py             # BeckPhysicsModel (surrogate physics)
 │   ├── prompts.py                   # LLM system prompts
 │   ├── campaign.py                  # Campaign state persistence
 │   ├── telemetry.py                 # OpenTelemetry instrumentation (optional)
 │   └── main.py                      # CLI entry point
+├── configs/                         # Per-site configs (perlmutter, polaris, sophia, frontier, aurora, lux, ...)
+├── scripts/hpc/                     # Per-site setup scripts (install | config | endpoint | preflight ...)
+├── tests/                           # Pytest suite (185 tests; run in CI)
 ├── examples/
 │   ├── golden/                      # Canonical valid compositions
+│   ├── mlp/                         # MLP campaign configs (e.g. campaign-flibe.yaml)
 │   └── sample-output/               # Example CLI output
 ├── docker-compose.yml               # Jaeger for trace visualization
 ├── Docs/
 │   ├── architecture.md              # System architecture documentation
 │   ├── beck-physics-model.md        # Physics model documentation
 │   ├── beck-workflow-diagram.png    # Beck workflow visualization
+│   ├── vista-integration.md         # VISTA <-> SPLASH integration sketch
+│   ├── data-requests/               # ORNL data asks (SHIFT tables, eval h5, quantum features)
 │   └── ...                          # Additional documentation
 └── campaigns/                       # Saved campaign states (JSON)
 ```
@@ -123,7 +151,11 @@ python -m src.main --beck --max-cycles 5
 
 ## BECK: Bridging Energy, Computation, and Knowledge
 
-**BECK** (**B**ridging **E**nergy, **C**omputation, and **K**nowledge) is the primary demonstration of Splash—a sophisticated multi-stage optimization loop for tritium breeding. It coordinates four scientific domains (Neutronics, Chemistry, Quantum, Additive optimization) with an LLM director that analyzes results and adjusts parameters each cycle.
+**BECK** (**B**ridging **E**nergy, **C**omputation, and **K**nowledge) is the primary demonstration of Splash—a sophisticated multi-stage optimization loop for tritium breeding. It coordinates four scientific domains (Neutronics, Chemistry, Quantum, Additive optimization) across two architectural layers:
+
+**Campaign coordination layer**: A `CoordinatorAgent` receives a search space and objectives, calls `ExpGenerationAgent` to select the next batch of parameter points (via VISTA-Backend or LLM sampling), launches parallel candidate flows through the configured flow runner, and calls `EvaluatorAgent` to score results and decide whether to continue or converge.
+
+**Inner loop**: Each candidate flow launches `OrchestratorAgent` plus the topical agents (`DataAgent`, `NeutronicsAgent`, `ChemistryAgent`, `QuantumAgent`) and executes the Beck physics pipeline for a single parameter set. `DirectorAgent` is retained only for legacy planning/adaptive-control compatibility.
 
 ![Beck Workflow Diagram](Docs/beck-workflow-diagram.png)
 
@@ -132,7 +164,24 @@ python -m src.main --beck --max-cycles 5
 python -m src.main --beck --max-cycles 5
 ```
 
-**What happens**: Each cycle runs neutronics (TBR calculation), chemistry (tritium species distribution), quantum corrections (binding energies), and additive optimization (Be addition to convert TF→T2). The LLM director then decides whether to continue, converge, or fail—and recommends parameter changes for the next cycle.
+**What happens**: The coordinator requests parameter sets from VISTA-Backend (or falls back to LLM sampling), launches them in parallel through `FlowRunnerClient`, collects raw results including failures, and passes the full batch to the evaluator. The evaluator validates results, scores objectives, updates the Pareto front, and uses an LLM to decide whether to continue, converge, or fail.
+
+### Key CLI Flags
+
+| Flag | Description |
+|------|-------------|
+| `--beck` | Run the cyclic optimization campaign (the main demonstration) |
+| `--max-cycles N` | Maximum campaign cycles (default 10) |
+| `--parallel N` / `-j N` | Parallel candidate flows per cycle |
+| `--inner-composition {beck,mlp}` | Inner-loop composition: `beck` (heuristic surrogate flow) or `mlp` (collaborator-code pipeline: CP2K labels, MACE fine-tuning with active learning, LAMMPS/openMM MD, SHIFT-table neutronics) |
+| `--campaign-config FILE` | JSON/YAML campaign config submitted by the scientist (search space, objectives, constraints, composition, preset, max_cycles, parallel) — typically derived from VISTA exploration, e.g. `examples/mlp/campaign-flibe.yaml` |
+| `--flow-timeout SECONDS` | Per-flow timeout; overrides campaign-config and `execution.flow_timeout_s` (defaults: 36000 for `mlp`, 3600 for `beck`) |
+| `--resume PATH` | Resume a saved campaign state file — continues the **same** campaign id, history, and Pareto front, appending new cycles to the same campaign JSON |
+| `--dry-run` | Validate remote execution config, report agent placement, and probe endpoints without launching agents or submitting jobs |
+| `--check-sites` | Probe HPC sites at startup for availability |
+| `--preset {default,AL}` | Search-space preset (`AL` = Atomic Landscape, variable FLiBe composition) |
+
+Precedence for shared settings: explicit CLI value > campaign-config value > `splash.yaml` config > built-in default.
 
 ### Using a Real LLM
 
@@ -186,19 +235,18 @@ The current implementation is a working prototype. Key areas for development:
 - Review LLM prompts for scientific accuracy and appropriate domain context
 
 **HPC Integration**
-- Deploy OpenMC for real Monte Carlo neutronics (currently surrogate only)
-- Run on ALCF systems (Polaris, Sophia) via Globus Compute—infrastructure is in place, pending access
+- Site configs and setup scripts now cover six sites (Perlmutter, Polaris, Sophia, Frontier, Aurora, Lux) — first real runs per site remain to be executed (see [HPC Site Configurations](#hpc-site-configurations))
 - Enable LBNL and OLCF to run components as part of multi-site demo
-- Switch from OpenAI to Argonne inference service for LLM calls
+- The Argonne ALCF Inference Service (`https://inference.alcf.anl.gov/v1`) is wired as an LLM provider with per-call token refresh; OpenAI/Anthropic remain alternatives
 
 **Architecture**
-- Introduce parallelism (concurrent stage execution where dependencies allow)
-- Align data sources and codes with broader Splash project components
-- Add provenance tracking for full reproducibility
+- ~~Implement `MCPGenesisRunner` MCP session initialization~~ — done: real MCP session (SSE/streamable-HTTP), result-file contract, and Slurm resubmission are in place
+- VISTA integration: `VISTAResponsesBackend` (OpenAI-compliant responses API) exists; the concrete integration path against VISTA's actual code is sketched in [Docs/vista-integration.md](Docs/vista-integration.md)
+- Align data sources and codes with broader Splash project components (real SHIFT tables and quantum-features data are pending ORNL delivery — see [Docs/data-requests/](Docs/data-requests/))
 
 **Testing**
 - Validate physics outputs against known benchmarks
-- Add unit tests for scientific correctness (not just integration tests)
+- A 185-test pytest suite (`tests/`, run in CI) covers the MLP DAG, artifact store, backend fallbacks, SHIFT interpolation, and campaign spine; scientific-correctness benchmarks are still open
 
 ---
 
@@ -338,12 +386,59 @@ If a production backend is requested but not available (missing dependencies or 
 [Backend] Using surrogate neutronics backend
 ```
 
+## MLP Inner Composition (Collaborator Codes)
+
+`--inner-composition mlp` (or `workflow.composition: mlp`) replaces the Beck heuristics with the production physics pipeline: CP2K DFT labeling → MACE committee fine-tuning → LAMMPS/openMM tritium-transport MD → committee-uncertainty active-learning selection, plus SHIFT-table neutronics and an optional MP2 delta-correction step. Every real code has a loudly-marked surrogate fallback (`stub: true` in results) so the full loop runs anywhere:
+
+| Stage | Real backend | Surrogate fallback | Config key |
+|-------|--------------|--------------------|------------|
+| DFT labeling | CP2K (`dft_cp2k.py`, local or remote via `globus_dft.py`) | Synthetic labels | `backends.dft` |
+| MLFF training | MACE committee fine-tune (`mlff_mace.py`) | Pseudo-checkpoints | `backends.mlff` |
+| MD transport | LAMMPS `pair_style mace` / openMM (`md_lammps.py`, `md_openmm.py`) | Arrhenius transport | `backends.md` |
+| Delta corrections | PySCF MP2 (`quantum_mp2_delta.py`) | Gaussian corrections | `backends.delta` |
+| Neutronics | SHIFT table interpolation (`shift_interp.py`, JSON/HDF5 via `SHIFT_TABLE_PATH`) | Beck-derived synthetic table | `neutronics.type: shift` |
+
+Notes:
+
+- **Neutronics provenance is surfaced, not hidden**: when the synthetic SHIFT table is in use, the evaluator prints a per-cycle SYNTHETIC warning and records `neutronics_provenance` in each evaluation and in the campaign JSON. An independent cross-check against a SHIFT evaluation table lives in `src/neutronics_eval.py` (see `neutronics-eval/`). Real tables are pending ORNL delivery ([Docs/data-requests/](Docs/data-requests/)).
+- **Quantum-features store** (`src/backends/quantum_features.py`): a schema-only slot for precomputed quantum features (T2-fraction corrections, JSON/HDF5). No data ships with the repo — the store resolves to disabled until the Quantum WG delivers a table ([Docs/data-requests/quantum-features-request.md](Docs/data-requests/quantum-features-request.md)). Purely informational; never affects scoring.
+- **Artifact contract** (`src/artifacts.py`): manifests travel by value; large payloads (checkpoints, trajectories) stay site-local, so MLFF training and MD must be co-located. `src/transfer.py` provides an optional Globus Transfer fallback for cross-site resolution.
+
+See [Docs/architecture.md](Docs/architecture.md#mlp-inner-composition-collaborator-codes) for the full step table and active-learning loop description.
+
+## Execution Backends (Flow Runners)
+
+Candidate inner flows are launched through a `FlowRunnerClient` selected by `execution.backend`:
+
+| Runner | Backend key | Status | Notes |
+|--------|-------------|--------|-------|
+| `PooledAcademyFlowRunner` | `local` (default) | Ready | N persistent topical-agent stacks reused across cycles; keeps MLFF models and artifact-store state warm for the active-learning loop |
+| `LocalAcademyFlowRunner` | `local` (one-shot paths) | Ready | Fresh agents per flow |
+| `GlobusComputeAcademyFlowRunner` | `globus_compute` | Ready (pooled) | Persistent stacks on Globus Compute endpoints; supports `--dry-run` endpoint probing and 8 MB result-size truncation |
+| `MCPGenesisRunner` | `mcp_genesis` | Functional | Real MCP session (SSE/streamable-HTTP, `SPLASH_MCP_AUTH_TOKEN`); whole-flow Slurm jobs with a result-file contract (`--result-json`, stdout last-line fallback) and automatic resubmission |
+| `RestBatchFlowRunner` | `rest_batch` | Reserved | Not yet implemented — will target facility REST batch APIs (OLCF S3M, NERSC SF-API) |
+
+## HPC Site Configurations
+
+Per-site configs live in `configs/` and matching setup scripts in `scripts/hpc/`:
+
+| Site | Facility | Config | Setup script | Notes |
+|------|----------|--------|--------------|-------|
+| Perlmutter | NERSC | `configs/perlmutter.yaml` | `setup_perlmutter.sh` | NVIDIA; CUDA builds |
+| Polaris | ALCF | `configs/polaris.yaml` | `setup_polaris.sh` | NVIDIA |
+| Sophia | ALCF | `configs/sophia.yaml` | `setup_sophia.sh` | NVIDIA; also hosts the Redis-distributed demo |
+| Frontier | OLCF | `configs/frontier.yaml` | `setup_frontier.sh` | AMD (ROCm); user-managed endpoint |
+| Aurora | ALCF | `configs/aurora.yaml` | `setup_aurora.sh` | Intel; GPU (xpu) attempt is experimental — falls back to CPU |
+| Lux | OLCF | `configs/lux.yaml` | `setup_lux.sh` | Env-gated pending OLCF user docs |
+
+Each setup script supports `install | build-notes | stage-checkpoints | config | endpoint | preflight` subcommands. All site configs declare `gpu_vendor` and per-stage `dft`/`mlff`/`md`/`delta` blocks; `validate_config` fail-fasts on invalid placements (e.g. VASP on an AMD/Intel site, remote MLFF/MD without a chemistry placement, MLFF/MD not co-located). Frontier/Aurora/Lux configs reference environment variables (endpoint UUIDs, accounts) and fail loudly until those are exported.
+
 ## Distributed Execution
 
 Splash supports distributed execution where agents run on different machines and communicate via a shared message exchange. This enables:
 
 - **Physics agents on HPC**: Run compute-intensive neutronics, chemistry, and quantum agents on HPC systems with GPU access
-- **Director locally**: Keep the LLM-powered director on your workstation for easy debugging and API access
+- **Campaign agents locally**: Keep coordination, parameter generation, and evaluation on your workstation for easy debugging and API access
 - **Scalable architecture**: Add more physics agents or run on multiple HPC systems
 
 ### Architecture Overview
@@ -362,9 +457,10 @@ Splash supports distributed execution where agents run on different machines and
 │    Runner     │      │    Worker     │      │    Worker     │
 │  (Terminal 1) │      │  (Terminal 2) │      │   (Optional)  │
 ├───────────────┤      ├───────────────┤      ├───────────────┤
-│ • Director    │      │ • Neutronics  │      │ • More agents │
-│ • Orchestrator│      │ • Chemistry   │      │   on other    │
-│ • Data        │      │ • Quantum     │      │   nodes       │
+│ • Coordinator │      │ • Neutronics  │      │ • More agents │
+│ • ExpGen/Eval │      │ • Chemistry   │      │   on other    │
+│ • Orchestrator│      │ • Quantum     │      │   nodes       │
+│ • Data        │      │               │      │               │
 └───────────────┘      └───────────────┘      └───────────────┘
      Local                  HPC                    HPC
 ```
@@ -373,7 +469,7 @@ Splash supports distributed execution where agents run on different machines and
 
 1. **Exchange**: A Redis server that all agents connect to for message passing. Agents don't communicate directly—they send messages through the exchange.
 
-2. **Runner**: Starts the "control" agents (Director, Orchestrator, Data) and initiates workflows. The Director uses LLM for intelligent decisions.
+2. **Runner**: Starts the campaign and orchestration agents (`CoordinatorAgent`, `ExpGenerationAgent`, `EvaluatorAgent`, `OrchestratorAgent`, `DataAgent`) and initiates workflows. The evaluator uses LLM support for analysis and continuation decisions when a real provider is configured.
 
 3. **Worker**: Starts "compute" agents (Neutronics, Chemistry, Quantum) that perform physics calculations. These can run on HPC nodes with access to GPUs and simulation codes.
 
@@ -383,7 +479,7 @@ Splash supports distributed execution where agents run on different machines and
 
 **Prerequisites:**
 - SSH access to Sophia login node
-- OpenAI API key for Director LLM calls
+- OpenAI, Anthropic, or Argonne credentials for evaluator and parameter-generation LLM calls, unless using the mock provider
 
 **Step 1: Start Redis on the login node**
 
@@ -398,7 +494,7 @@ cd /path/to/tritium-splash-orchestrator
 **Step 2: Run in two terminals (same login node)**
 
 ```bash
-# Terminal 1 - Start the Runner (Director + Orchestrator + Data)
+# Terminal 1 - Start the Runner (campaign + orchestration + data agents)
 export SPLASH_CONFIG=configs/distributed.yaml
 export OPENAI_API_KEY="sk-..."
 python -m src.distributed_main --beck
@@ -422,12 +518,14 @@ The distributed config (`configs/distributed.yaml`) specifies:
 ```yaml
 # Where agents run as processes
 agents:
-  director: local       # Runs in the Runner process
-  orchestrator: local   # Runs in the Runner process
-  data: local          # Runs in the Runner process
-  neutronics: sophia   # Runs in the Worker process on HPC
-  chemistry: sophia    # Runs in the Worker process on HPC
-  quantum: sophia      # Runs in the Worker process on HPC
+  coordinator: local      # Runs in the Runner process
+  exp_generation: local   # Runs in the Runner process
+  evaluator: local        # Runs in the Runner process
+  orchestrator: local     # Runs in the Runner process
+  data: local             # Runs in the Runner process
+  neutronics: sophia      # Runs in the Worker process on HPC
+  chemistry: sophia       # Runs in the Worker process on HPC
+  quantum: sophia         # Runs in the Worker process on HPC
 
 # Message exchange (all agents connect here)
 exchange:
@@ -441,7 +539,7 @@ exchange:
 Understanding the startup order helps with debugging:
 
 1. **Redis starts** - The message exchange must be running first
-2. **Runner starts** - Launches Director, Orchestrator, Data agents
+2. **Runner starts** - Launches campaign, Orchestrator, and Data agents
 3. **Runner registers Orchestrator** - Stores orchestrator's ID in Redis so workers can find it
 4. **Runner waits** - "Waiting for remote agents to register..."
 5. **Worker starts** - Launches Neutronics, Chemistry, Quantum agents
@@ -520,8 +618,10 @@ Splash auto-selects an LLM provider based on available API keys:
 
 1. **OpenAI** (if `OPENAI_API_KEY` is set)
 2. **Anthropic** (if `ANTHROPIC_API_KEY` is set)
-3. **Argonne ALCF** (if `ARGONNE_API_KEY` or Globus tokens available)
+3. **Argonne ALCF Inference Service** (if `ARGONNE_API_KEY` or Globus tokens available; endpoint `https://inference.alcf.anl.gov/v1`, overridable via `ARGONNE_BASE_URL`/`ARGONNE_MODEL`)
 4. **Mock** (fallback for testing without API access)
+
+Providers are wrapped in a resilient chain with per-call timeout, retry/backoff, and failover to the next available provider (`SPLASH_LLM_TIMEOUT_S` tunes the timeout; `SPLASH_LLM_RESILIENT=0` disables the wrapper).
 
 ## Observability (OpenTelemetry)
 
@@ -640,9 +740,11 @@ This workflow crosses WG boundaries seamlessly because all services speak the sa
 - **[Architecture](Docs/architecture.md)**: System architecture, agent components, methods, and production vs surrogate implementations
 - **[Beck Workflow Narrative](Docs/beck-workflow-narrative.md)**: Detailed explanation of each stage in the BECK cyclic optimization workflow
 - **[Beck Physics Model](Docs/beck-physics-model.md)**: Detailed documentation of the surrogate physics model
-- **[Backend Comparison Report](BACKEND_COMPARISON_REPORT.md)**: Systematic comparison of physics backends and LLM directors with results
+- **[Backend Comparison Report](BACKEND_COMPARISON_REPORT.md)**: Historical comparison of physics backends and LLM evaluation paths with results
 - **[Example Campaign Report](examples/sample-output/beck-campaign-report.md)**: Generated via `python -m src.report -a`
-- **[HPC Deployment Plan](Docs/HPC_DEPLOYMENT_PLAN.md)**: 4-week implementation plan for production deployment
+- **[HPC Deployment Plan](Docs/HPC_DEPLOYMENT_PLAN.md)**: 4-week implementation plan for production deployment (with dated status updates)
+- **[VISTA Integration Sketch](Docs/vista-integration.md)**: The subprocess-skill contract VISTA relies on today and the candidate future integration seams
+- **[Data Requests](Docs/data-requests/)**: Concrete asks to ORNL collaborators (SHIFT interpolation table, SHIFT evaluation h5, quantum-features table)
 - **[Governance](Docs/GOVERNANCE.md)**: Schema ownership, change processes, and versioning
 
 ## Acknowledgments

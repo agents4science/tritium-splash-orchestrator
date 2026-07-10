@@ -2,10 +2,14 @@
 
 ## Current State
 
-- Working prototype with dummy physics models
-- Academy multi-agent architecture (Director, Orchestrator, Data, Neutronics, Chemistry)
-- LLM-powered planning and autonomous campaigns
-- JSON Schema contracts defining interfaces
+- Working prototype with surrogate physics models (BeckPhysicsModel) and real backend stubs (OpenMC, MACE, PySCF, Materials Project)
+- Two-layer Academy multi-agent architecture:
+  - **Campaign coordination layer**: `CoordinatorAgent`, `ExpGenerationAgent`, `EvaluatorAgent` — drives the outer optimization loop, selects parameters, evaluates results, manages Pareto front
+  - **Inner loop**: `OrchestratorAgent` plus topical agents (Data, Neutronics, Chemistry, Quantum) — executes the Beck physics pipeline per parameter set
+- LLM-powered decisions are concentrated in `EvaluatorAgent` (continue/converge/fail and analysis summaries) and `ExpGenerationAgent` (parameter selection via VISTA-Backend fallback)
+- `FlowRunnerClient` selects local Academy execution, Academy on Globus Compute, or `MCPGenesisRunner` whole-flow jobs
+- Campaign REST API spec for VISTA-UI in `apis/orchestrator.openapi.yaml`
+- JSON Schema contracts defining inner-loop service interfaces
 
 ## Target State
 
@@ -93,9 +97,10 @@ Robust demo-ready system; documentation complete.
 
 ### Integration Milestone
 
-- Full demo: `--campaign "achieve TBR > 1.1"` runs autonomously, tries multiple materials, converges
+- Full BECK demo: `--beck --max-cycles 10` runs autonomously through the campaign coordination layer, launches parallel inner loops through the selected execution backend, and converges on a Pareto-optimal parameter set
+- VISTA-UI can start, poll, and stop campaigns via `POST /campaigns` REST API
 - Demo rehearsal with all WG leads
-- System handles interruption and resumes gracefully
+- System handles interruption and resumes gracefully (campaign state persisted to JSON)
 
 ---
 
@@ -113,7 +118,7 @@ Week 1          Week 2              Week 3              Week 4
                     │                   │
               Data service         Neutronics must
               must be live         return real TBR
-              for Orchestrator     for Director to
+              for Orchestrator     for Evaluator to
               testing              make decisions
 ```
 
@@ -126,9 +131,92 @@ Week 1          Week 2              Week 3              Week 4
 | LLM rate limits | Use ALCF-hosted models; implement caching for repeated prompts |
 | Cross-site auth | Start with single-site (ORNL or ALCF); add federation later |
 
+## Site Notes for the MLP Pipeline (Collaborator Codes)
+
+The MLP inner composition (`--inner-composition mlp`) runs CP2K → MACE
+fine-tuning → LAMMPS/openMM MD plus SHIFT-table neutronics. Per-facility
+notes (see `splash.yaml.example` for the `gpu_vendor` site fields):
+
+| Site | GPU vendor | CP2K | MACE (torch) | LAMMPS pair_style mace |
+|------|-----------|------|--------------|------------------------|
+| Frontier (OLCF) | amd | ROCm/HIP build | ROCm torch | Kokkos/HIP build with ML-MACE |
+| Perlmutter (NERSC) | nvidia | CUDA build | CUDA torch | Kokkos/CUDA build with ML-MACE |
+| Aurora (ALCF) | intel | SYCL support partial → run CPU | torch XPU experimental → prefer CPU | CPU |
+| Polaris/Sophia (ALCF) | nvidia | CUDA build | CUDA torch | Kokkos/CUDA |
+
+Deployment constraints:
+
+- **VASP is licensed and NVIDIA-only** — `backends.dft.type: vasp` on an
+  AMD/Intel site warns and falls back. Use CP2K on Frontier.
+- **Co-locate training and MD** (`backends.mlff.site == backends.md.site`):
+  MLFF checkpoints are site-local artifacts; only manifests and small
+  payloads (AL configs, DFT labels) cross sites by value.
+- **CP2K execution** is driven by `CP2K_COMMAND` (e.g.
+  `srun cp2k_shell.psmp`); remote labeling uses the Globus Compute pattern
+  with extxyz-by-value payloads, well under result-size limits for AL batch
+  sizes.
+- **SHIFT** is export-controlled; deploy either the ORNL interpolator
+  package or a pre-generated table via `SHIFT_TABLE_PATH`. The synthetic
+  fallback table is for development only.
+- Install extras: `pip install 'splash-orchestrator[mlp,cp2k,md]'`
+  (mace-torch, ase, lammps, openmm/openmm-ml).
+
 ## Success Criteria
 
-1. **Autonomous campaign completes**: Director queries Data, plans workflow, submits Neutronics jobs, analyzes results, iterates
-2. **Real physics**: TBR values match published experimental data within 10%
-3. **Resilience**: System recovers from job failure or interruption
-4. **Provenance**: Every result traceable to input parameters and code versions
+1. **Autonomous campaign completes**: CoordinatorAgent drives multiple rounds; ExpGenerationAgent selects parameters via VISTA-Backend or LLM; EvaluatorAgent converges on a Pareto-optimal result
+2. **Parallel inner loops on HPC**: Globus Compute or MCPGenesisRunner submits N concurrent candidate flows per round; results are collected and evaluated as a batch
+3. **Real physics**: TBR values match published experimental data within 10%
+4. **VISTA-UI integration**: Campaign started via `POST /campaigns`, monitored via `GET /campaigns/{id}`, stopped via `POST /campaigns/{id}/stop`
+5. **Resilience**: System recovers from job failure or interruption; campaign state reloaded from JSON
+6. **Provenance**: Every result traceable to input parameters and code versions
+
+---
+
+## Status update (2026-07-09)
+
+The plan above is retained as written for historical context. Since it was
+drafted, the following has landed on the `new_arch` branch, and several
+original assumptions have deliberately diverged.
+
+### Diverged from the original plan (by design)
+
+- **Live SHIFT service → interpolation tables.** SHIFT is export-controlled,
+  so the plan's "wrap Shift code with API layer" became a table-interpolation
+  backend (`src/backends/shift_interp.py`, JSON/HDF5 via `SHIFT_TABLE_PATH`).
+  A synthetic development table serves until ORNL delivers a real one; runs on
+  the synthetic table are loudly flagged and `neutronics_provenance` is
+  recorded in evaluations and campaign JSON. The concrete asks to ORNL are in
+  `Docs/data-requests/shift-table-request.md` and
+  `Docs/data-requests/shift-eval-h5-request.md`.
+- **IBM Quantum / SuperSalt absent — out of scope.** The Week 2 quantum
+  deliverables (SuperSalt DFT wrapper, IBM Quantum queue management) were
+  descoped. The quantum slot is filled by PySCF MP2 delta corrections plus a
+  schema-only precomputed quantum-features store
+  (`src/backends/quantum_features.py`; ask in
+  `Docs/data-requests/quantum-features-request.md`).
+- **VISTA REST server → integration sketch.** VISTA re-implemented campaigns
+  natively and consumes SPLASH as a read-only subprocess skill rather than
+  through `POST /campaigns`. The REST spec (`apis/orchestrator.openapi.yaml`)
+  remains spec-only; the real integration seams and their blockers are
+  documented in `Docs/vista-integration.md`.
+- **MSTDB data-backend integration** remains a plan-level gap (DataAgent still
+  runs the surrogate catalog or Materials Project).
+
+### Completed since the original plan
+
+- **MCP runner functional**: `MCPGenesisRunner` now opens a real MCP session
+  (SSE/streamable-HTTP, `SPLASH_MCP_AUTH_TOKEN`), uses a result-file contract
+  (`--result-json` with stdout fallback), and resubmits failed Slurm jobs.
+- **Six-site matrix**: configs and setup scripts for Perlmutter, Polaris,
+  Sophia, Frontier, Aurora (GPU attempt experimental), and Lux (env-gated
+  pending OLCF docs), with `gpu_vendor`-aware placement validation and
+  per-stage `dft`/`mlff`/`md`/`delta` blocks.
+- **Retry/resume hardening**: per-flow timeouts wired end-to-end
+  (`--flow-timeout`, `execution.flow_timeout_s`), a flow retry policy
+  (`max_flow_retries`, `min_successful_flows`, `max_failed_cycles`), and a
+  real `--resume` that continues the same campaign id, history, and Pareto
+  front.
+- **Quantum-features schema slot**: interface + JSON/HDF5 table format landed;
+  no production data ships until the collaborator delivery.
+- **ORNL data-request docs**: `Docs/data-requests/` records the exact table
+  formats and validation expectations this plan depends on.

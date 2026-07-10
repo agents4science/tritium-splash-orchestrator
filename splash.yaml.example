@@ -1,47 +1,166 @@
 # SPLASH Configuration File
-# Copy to splash.yaml and customize for your setup
-#
-# Environment variables override these settings:
-#   SPLASH_NEUTRONICS_TYPE, SPLASH_NEUTRONICS_SITE, etc.
+# Copy to splash.yaml and customize for your setup.
+
+workflow:
+  always_run_quantum: false
+  dft_accuracy_threshold: 0.95
+  uncertainty_threshold: 0.02
+  composition: beck              # beck | mlp (inner-loop composition)
+  al_uncertainty_threshold: 0.25 # committee-disagreement AL trigger (mlp)
+  enable_delta_learning: false   # MP2 delta corrections step (mlp)
+  prefer_precomputed_delta: false # serve delta corrections from the quantum-features
+                                  # table when available + convention/method match (mlp)
+
+execution:
+  backend: local                 # local | globus_compute | mcp_genesis
+  default_site: local
+  flow_timeout_s: 3600
+  poll_interval_s: 30
+  max_parallel_flows: 1
+
+artifacts:
+  dir: artifacts                 # per-site artifact store (datasets, checkpoints)
+
+# Additional, informational neutronics cross-check in the evaluator: each cycle
+# the predicted TBR of every inner-loop result is compared against the ORNL
+# SHIFT tritium ratio interpolated from pre-generated transport data. This never
+# affects scoring or campaign decisions. Disable with SPLASH_NEUTRONICS_EVAL=off
+# or override the data path with SPLASH_NEUTRONICS_EVAL_H5.
+neutronics_eval:
+  enabled: true
+  h5_path: neutronics-eval/neutronics_isotopics.h5
+
+# Precomputed quantum-features table (T2/TF/T+/T0 species fractions, T-X binding
+# energies, delta corrections, DFT accuracy) gridded on temperature_k x
+# be_at_fraction (optional li6_enrichment axis). SCHEMA-ONLY today: no
+# production data ships, so with path null the store resolves to None until
+# the quantum WG delivers a table — see
+# Docs/data-requests/quantum-features-request.md. Purely informational.
+# Env overrides: disable with SPLASH_QUANTUM_FEATURES=off; point at a table
+# with SPLASH_QUANTUM_FEATURES_PATH.
+quantum_features:
+  enabled: true
+  path: null                     # JSON or .h5/.hdf5 table from the quantum WG
+
+# VISTA per-cycle callback. The scientist submits the initial search space
+# as a campaign config (--campaign-config); the outer loop then refines
+# candidates each cycle via VISTA's OpenAI-compliant responses API.
+vista:
+  mode: stub                     # stub (LLM-based stand-in) | responses
+  base_url: ""                   # e.g. https://vista.example.org/v1
+  model: vista
+  api_key_env: VISTA_API_KEY
 
 backends:
   neutronics:
-    type: surrogate    # surrogate | real | openmc
-    site: local        # local | sophia | polaris
-
+    type: surrogate              # surrogate | real | openmc | shift
+    site: local
+    # options:
+    #   table_path: /path/to/shift-table.json   # or set SHIFT_TABLE_PATH
   chemistry:
-    type: surrogate    # surrogate | real | mace
-    site: local        # local | sophia
-
+    type: surrogate              # surrogate | real | mace
+    site: local
   quantum:
-    type: surrogate    # surrogate | real | pyscf
-    site: local        # local | sophia
-
+    type: surrogate              # surrogate | real | pyscf
+    site: local
   data:
-    type: surrogate    # surrogate | real | mp
-    site: local        # always local (API calls)
+    type: surrogate              # surrogate | real | mp
+    site: local
 
-# Remote execution sites (Globus Compute endpoints)
+  # MLP inner-loop pipeline (collaborator codes). Training and MD must be
+  # co-located on one site: checkpoints are site-local.
+  dft:
+    type: surrogate              # surrogate | cp2k | vasp (vasp: NVIDIA only)
+    site: local
+    # options:
+    #   basis_set: DZVP-MOLOPT-SR-GTH
+    #   cutoff_ry: 600
+  mlff:
+    type: surrogate              # surrogate | mace (fine-tunes pretrained mace-mp)
+    site: local
+    # options:
+    #   max_num_epochs: 50
+  md:
+    type: surrogate              # surrogate | lammps | openmm
+    site: local
+    # options:
+    #   timestep_fs: 1.0
+    #   n_formula_units: 8
+  delta:
+    type: surrogate              # surrogate | mp2 (PySCF interim) | ornl_delta
+    site: local
+
+exchange:
+  type: local                    # local | redis | http | cloud
+  url: https://exchange.academy-agents.org
+  auth: globus
+
+agents:
+  coordinator: local
+  exp_generation: local
+  evaluator: local
+  director: local
+  orchestrator: local
+  data: local
+  neutronics: local
+  chemistry: local
+  quantum: local
+
 sites:
-  sophia:
-    endpoint: "fad4d968-8c9a-45ce-9fb4-60a9ab90be60"  # Sophia MEP
-    account: "APSDataAnalysis"
-    queue: "by-gpu"
-    # config_key: "module load conda; conda activate gc_test"  # optional
+  local:
+    kind: local
+    facility: local
+    system: local
+    scheduler: local
 
   polaris:
-    endpoint: "your-polaris-endpoint-uuid"
-    account: "your-allocation"
-    queue: "debug"
+    kind: globus_compute
+    facility: ALCF
+    system: polaris
+    scheduler: pbspro
+    gpu_vendor: nvidia
+    endpoint: ${POLARIS_GLOBUS_ENDPOINT}
+    account: ${ALCF_PROJECT}
+    queue: debug
+    config_key: "module load conda; conda activate splash"
 
-# Example configurations:
-#
-# Development (fast, no HPC):
-#   All backends: type=surrogate, site=local
-#
-# Production with MACE on Sophia:
-#   chemistry: type=real, site=sophia
-#   others: type=surrogate, site=local
-#
-# Full HPC workflow:
-#   All backends: type=real, site=sophia
+  perlmutter:
+    kind: globus_compute
+    facility: NERSC
+    system: perlmutter
+    scheduler: slurm
+    gpu_vendor: nvidia
+    endpoint: ${PERLMUTTER_GLOBUS_ENDPOINT}
+    account: ${NERSC_ACCOUNT}
+    partition: gpu
+    constraint: gpu
+    config_key: "module load conda; conda activate splash"
+
+  frontier:
+    kind: globus_compute
+    facility: OLCF
+    system: frontier
+    scheduler: slurm
+    gpu_vendor: amd               # ROCm builds: CP2K, MACE (torch), LAMMPS-Kokkos
+    endpoint: ${FRONTIER_GLOBUS_ENDPOINT}
+    account: ${OLCF_PROJECT}
+    partition: batch
+    config_key: "module load PrgEnv-gnu rocm; source activate splash"
+
+  aurora:
+    kind: globus_compute
+    facility: ALCF
+    system: aurora
+    scheduler: pbspro
+    gpu_vendor: intel             # torch XPU experimental; CP2K SYCL partial — prefer CPU
+    endpoint: ${AURORA_GLOBUS_ENDPOINT}
+    account: ${ALCF_PROJECT}
+    queue: debug
+    config_key: "module load frameworks; source activate splash"
+
+  genesis-slurm:
+    kind: mcp_genesis
+    facility: other
+    system: slurm
+    scheduler: slurm
+    mcp_server_url: ${SPLASH_MCP_SERVER_URL}

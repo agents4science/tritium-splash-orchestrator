@@ -10,6 +10,9 @@
 #   ./scripts/hpc/setup_sophia.sh clean    # Clear stale Redis keys
 #   ./scripts/hpc/setup_sophia.sh preflight # Validate environment before running
 #   ./scripts/hpc/setup_sophia.sh run      # Run workflow (runs preflight first)
+#   ./scripts/hpc/setup_sophia.sh build-notes        # MACE-LAMMPS/CP2K recipe POINTERS
+#   ./scripts/hpc/setup_sophia.sh stage-checkpoints  # login-node MACE checkpoint staging
+#   ./scripts/hpc/setup_sophia.sh endpoint           # write + start the GC endpoint
 #
 # IMPORTANT: When running everything on the same login node, use localhost
 # for Redis. The full hostname can cause Academy+Redis to hang.
@@ -23,6 +26,10 @@ STATE_DIR="$SPLASH_ROOT/agent_state"
 REDIS_DIR="$SPLASH_ROOT/redis"
 LOG_DIR="$SPLASH_ROOT/logs"
 CONDA_ENV="/eagle/AuroraGPT/foster/conda/envs/gc_test"
+CHECKPOINT_DIR="$SPLASH_ROOT/checkpoints"
+# MIT-licensed MACE foundation checkpoint (MPA-0). LICENSING: MPA-0 and MP-0b
+# are MIT; NEVER stage the ASL-licensed OMAT/MATPES checkpoints without review.
+MACE_MPA0_URL="https://github.com/ACEsuit/mace-foundations/releases/download/mace_mpa_0/mace-mpa-0-medium.model"
 
 # Colors for output
 RED='\033[0;31m'
@@ -121,7 +128,7 @@ update_config() {
 # KNOWN ISSUES:
 # - Using full hostname instead of localhost can cause Academy+Redis to hang
 # - Always clear stale keys before starting: ./setup_sophia.sh clean
-# - Ensure OPENAI_API_KEY is set for Director LLM calls
+# - Ensure OPENAI_API_KEY is set for evaluator/parameter-generation LLM calls
 
 workflow:
   always_run_quantum: true
@@ -441,7 +448,7 @@ run_workflow() {
     echo "=== Starting Distributed Workflow ==="
     echo ""
     echo "This will run:"
-    echo "  1. Runner (Director + Orchestrator + Data agents)"
+    echo "  1. Runner (Coordinator + ExpGeneration + Evaluator + Orchestrator + Data agents)"
     echo "  2. Worker (Neutronics + Chemistry + Quantum agents)"
     echo ""
     echo "Config: $SPLASH_CONFIG"
@@ -760,6 +767,57 @@ except Exception as e:
     fi
 }
 
+# Print MACE-LAMMPS / CP2K build recipe pointers (no builds run here)
+build_notes() {
+    cat <<'EOF'
+[sophia] Build recipe POINTERS (multi-hour builds — NOT run by this script):
+
+  MACE-LAMMPS (Kokkos/CUDA, DGX A100 = sm_80):
+    - Recipe: https://mace-docs.readthedocs.io/en/latest/guide/lammps.html
+    - Build LAMMPS with -DKokkos_ENABLE_CUDA=ON -DKokkos_ARCH_AMPERE80=ON
+      and the MACE pair style (pair_style mace).
+    - CONSTRAINT: single GPU per MACE-LAMMPS job — multi-rank MACE is broken
+      (ACEsuit/mace#1294). SPLASH parallelises at the flow level instead
+      (endpoint available_accelerators: 8, by-gpu queue).
+    - Note: Sophia is primarily an LLM/inference host; the MLP pipeline
+      here is optional.
+
+  CP2K (CUDA self-build):
+    - Toolchain: ./install_cp2k_toolchain.sh --enable-cuda --gpu-ver=A100
+    - CP2K_COMMAND (set in endpoint worker_init):
+      mpiexec -n 4 --ppn 4 $SPLASH_ROOT/cp2k/exe/local_cuda/cp2k_shell.psmp
+EOF
+}
+
+# Stage MACE foundation checkpoints on the login node (compute has no internet)
+stage_checkpoints() {
+    mkdir -p "$CHECKPOINT_DIR"
+    local dest="$CHECKPOINT_DIR/mace-mpa-0.model"
+    if [ -f "$dest" ]; then
+        log_info "checkpoint already staged: $dest"
+    else
+        log_info "downloading MACE MPA-0 (MIT license) -> $dest"
+        curl -fL --retry 3 -o "$dest" "$MACE_MPA0_URL"
+    fi
+    log_warn "LICENSING: MPA-0/MP-0b are MIT. Never stage ASL-licensed OMAT/MATPES checkpoints without review."
+}
+
+# Write + start the Globus Compute endpoint from the shared template registry
+setup_endpoint() {
+    activate_env
+    cd "$REPO_DIR"
+    local cfg
+    cfg=$(python -c "from src.compute.endpoint_config import write_endpoint_config; print(write_endpoint_config('sophia'))")
+    sed -i "s|\${ALCF_PROJECT}|${ALCF_PROJECT:-APSDataAnalysis}|g" "$cfg"
+    log_info "wrote $cfg"
+    if command -v globus-compute-endpoint >/dev/null 2>&1; then
+        globus-compute-endpoint start splash-sophia
+        globus-compute-endpoint list
+    else
+        log_warn "globus-compute-endpoint not on PATH; pip install globus-compute-endpoint"
+    fi
+}
+
 # Main
 case "${1:-full}" in
     full)
@@ -801,6 +859,15 @@ case "${1:-full}" in
     clean)
         clean_redis
         ;;
+    build-notes)
+        build_notes
+        ;;
+    stage-checkpoints)
+        stage_checkpoints
+        ;;
+    endpoint)
+        setup_endpoint
+        ;;
     preflight)
         preflight_check
         ;;
@@ -814,7 +881,7 @@ case "${1:-full}" in
         run_workflow
         ;;
     *)
-        echo "Usage: $0 {full|install|start|stop|status|config|clean|preflight|run}"
+        echo "Usage: $0 {full|install|start|stop|status|config|clean|preflight|run|build-notes|stage-checkpoints|endpoint}"
         echo ""
         echo "Commands:"
         echo "  full      - Complete setup (clone, install, start Redis)"

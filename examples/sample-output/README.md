@@ -30,11 +30,11 @@ flowchart LR
 
 **Command:** `python -m src.main --plan "maximize TBR for Li4SiO4 blanket"`
 
-Describe your objective in natural language and let the LLM design the workflow. The Director queries the Data service for available materials, then generates a composition JSON tailored to your goal.
+Describe your objective in natural language and let the legacy Director planning path design a workflow. This compatibility mode queries the Data service for available materials, then generates a composition JSON tailored to your goal.
 
 ```mermaid
 flowchart LR
-    A[Objective] --> B[Director]
+    A[Objective] --> B[Legacy Director planner]
     B --> C[Data Service]
     C -->|Available Materials| B
     B --> D[LLM Reasoning]
@@ -51,14 +51,14 @@ flowchart LR
 
 **Command:** `python -m src.main --analyze`
 
-Run a workflow and then have the LLM interpret the results scientifically. After execution, the Director examines outputs and provides plain-language findings, assessment of objectives, and recommendations for improvement.
+Run a workflow and then have the Evaluator interpret the results scientifically. After execution, `EvaluatorAgent` examines outputs and provides plain-language findings, assessment of objectives, and recommendations for improvement.
 
 ```mermaid
 flowchart LR
     A[Composition] --> B[Orchestrator]
     B --> C[Execute Workflow]
     C --> D[Results]
-    D --> E[Director]
+    D --> E[EvaluatorAgent]
     E --> F[LLM Analysis]
     F --> G[Findings & Recommendations]
 ```
@@ -73,24 +73,52 @@ flowchart LR
 
 **Command:** `python -m src.main --campaign "achieve TBR > 1.1" --max-iterations 5`
 
-Fully autonomous optimization loop. The Director queries available materials, plans a workflow, executes it, analyzes results, and decides what to try next—repeating until the objective is achieved or iteration limit reached. Campaign state is persisted for resumption.
+Fully autonomous optimization loop. `CoordinatorAgent` manages campaign state, `ExpGenerationAgent` proposes parameters and launches flows, and `EvaluatorAgent` analyzes results and decides what to try next. Campaign state is persisted for resumption.
 
 ```mermaid
 flowchart TB
-    A[Objective] --> B[Director]
-    B --> C[Query Data Service]
-    C --> D[Plan Iteration]
-    D --> E[Execute via Orchestrator]
-    E --> F[Analyze Results]
-    F --> G{Objective Met?}
-    G -->|No| H[Adjust Parameters]
-    H --> D
-    G -->|Yes| I[Campaign Complete]
+    A[Objective] --> B[CoordinatorAgent]
+    B --> C[ExpGenerationAgent]
+    C --> D[FlowRunnerClient]
+    D --> E[Orchestrator + Topical Agents]
+    E --> F[EvaluatorAgent]
+    F --> G{continue / converge / fail}
+    G -->|continue| C
+    G -->|converge| I[Campaign Complete]
 ```
 
 **Use when:** You want the system to autonomously find optimal parameters without manual intervention.
 
 **Details:** [campaign-mode.md](campaign-mode.md)
+
+---
+
+## Mode 5: BECK Campaign (Campaign Coordination Layer)
+
+**Command:** `python -m src.main --beck --max-cycles 10`
+
+The primary Splash demonstration. A three-agent campaign coordination layer drives parallel inner-loop runs of Beck's tritium optimization pipeline. This mode uses the full campaign architecture: `CoordinatorAgent` manages overall state, `ExpGenerationAgent` selects parameter sets via VISTA-Backend or fallback sampling and launches them in parallel through `FlowRunnerClient`, and `EvaluatorAgent` scores results and decides whether to continue or converge.
+
+```mermaid
+flowchart TB
+    A[Search Space + Objectives] --> B[CoordinatorAgent]
+    B --> C[ExpGenerationAgent]
+    C --> D[VISTABackend / LLM Sampling]
+    D -->|N parameter sets| E[FlowRunnerClient]
+    E -->|parallel| F1[Orchestrator + topical agents]
+    E -->|parallel| F2[Orchestrator + topical agents]
+    E -->|parallel| F3[...]
+    F1 --> G[EvaluatorAgent]
+    F2 --> G
+    F3 --> G
+    G --> H{converge / continue / fail}
+    H -->|continue| C
+    H -->|converge| I[Campaign Complete + Pareto Front]
+```
+
+**Use when:** Running a full tritium breeding optimization campaign, especially with parallel parameter exploration or when integrating with VISTA-UI via the campaign REST API (`apis/orchestrator.openapi.yaml`).
+
+**Details:** [beck-campaign-report.md](beck-campaign-report.md)
 
 ---
 
@@ -106,12 +134,16 @@ python -m src.main --plan "maximize TBR for Li4SiO4"
 # Mode 3: Analysis
 python -m src.main --analyze
 
-# Mode 4: Campaign
+# Mode 4: Generic campaign
 python -m src.main --campaign "achieve TBR > 1.1" --max-iterations 5
+
+# Mode 5: BECK campaign (full coordination layer)
+python -m src.main --beck --max-cycles 10
 ```
 
 ## Notes
 
 - Sample outputs are illustrative and may vary based on LLM provider and random simulation noise
-- The dummy agents simulate physics but don't run real simulations
+- The surrogate backends simulate physics but don't run real simulations
 - Campaign state files are saved to `campaigns/` directory
+- BECK campaign results include a Pareto front across all evaluated parameter sets

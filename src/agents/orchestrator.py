@@ -11,6 +11,52 @@ from academy.agent import Agent, Handle, action
 from ..condition import ConditionEvaluator
 from ..telemetry import get_tracer
 
+#: Sentinel distinguishing "path missing from context" from "path resolves
+#: to None" during template resolution.
+_UNRESOLVED = object()
+
+
+def _safe_eval_arithmetic(expr: str, variables: dict[str, Any]) -> float:
+    """Evaluate a pure-arithmetic formula over named variables.
+
+    AST-whitelisted replacement for eval(): only numeric constants, variable
+    names, + - * / ** and unary minus are allowed — a formula can never call
+    code. Name resolution beats the old textual substitution, which also
+    mis-substituted overlapping variable names.
+    """
+    import ast
+
+    allowed_binops = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow)
+
+    def _walk(node: ast.AST) -> float:
+        if isinstance(node, ast.Expression):
+            return _walk(node.body)
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, (int, float)):
+                return float(node.value)
+            raise ValueError(f"non-numeric constant {node.value!r}")
+        if isinstance(node, ast.Name):
+            if node.id in variables:
+                return float(variables[node.id])
+            raise ValueError(f"unknown variable {node.id!r}")
+        if isinstance(node, ast.BinOp) and isinstance(node.op, allowed_binops):
+            left, right = _walk(node.left), _walk(node.right)
+            if isinstance(node.op, ast.Add):
+                return left + right
+            if isinstance(node.op, ast.Sub):
+                return left - right
+            if isinstance(node.op, ast.Mult):
+                return left * right
+            if isinstance(node.op, ast.Div):
+                return left / right
+            return left ** right
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+            value = _walk(node.operand)
+            return -value if isinstance(node.op, ast.USub) else value
+        raise ValueError(f"disallowed expression element: {type(node).__name__}")
+
+    return _walk(ast.parse(expr, mode="eval"))
+
 
 def _get_service_classes() -> dict:
     """Get service name to agent class mapping.
@@ -477,25 +523,16 @@ class OrchestratorAgent(Agent):
             print(f"[Orchestrator] Aggregating: {formula}")
             print(f"[Orchestrator] Variables: {result_vars}")
 
-            # Very simple expression evaluation for the demo
-            # In production, use a proper expression parser
             aggregated = {}
-            if formula:
+            if formula and "=" in formula:
                 # Parse "tbr = tritium_produced * (1 - tritium_retained)"
-                if "=" in formula:
-                    var_name, expr = formula.split("=", 1)
-                    var_name = var_name.strip()
-
-                    # Substitute values
-                    for k, v in result_vars.items():
-                        expr = expr.replace(k, str(v))
-
-                    try:
-                        # Safe eval for simple math
-                        value = eval(expr, {"__builtins__": {}}, {})
-                        aggregated[var_name] = round(value, 4)
-                    except Exception as e:
-                        aggregated["formula_error"] = str(e)
+                var_name, expr = formula.split("=", 1)
+                var_name = var_name.strip()
+                try:
+                    value = _safe_eval_arithmetic(expr.strip(), result_vars)
+                    aggregated[var_name] = round(value, 4)
+                except Exception as e:
+                    aggregated["formula_error"] = str(e)
 
             aggregated.update(result_vars)
 
@@ -529,15 +566,19 @@ class OrchestratorAgent(Agent):
             if full_match:
                 path = full_match.group(1).strip().split(".")
                 value = self._resolve_path(path, context)
-                if value is not None:
+                if value is not _UNRESOLVED:
+                    # A path that exists but holds None (e.g. a skipped
+                    # step's skip_default) resolves to None — leaking the
+                    # raw template string would pollute pass-through
+                    # aggregation outputs and campaign state.
                     return value
-                return obj  # Return original if unresolved
+                return obj  # Return original if path is missing
 
             # Otherwise, replace templates within the string
             def replace_template(match: re.Match) -> str:
                 path = match.group(1).strip().split(".")
                 value = self._resolve_path(path, context)
-                if value is not None:
+                if value is not _UNRESOLVED and value is not None:
                     return str(value)
                 return match.group(0)  # Return original if unresolved
 
@@ -559,7 +600,8 @@ class OrchestratorAgent(Agent):
             context: Context dict to resolve against
 
         Returns:
-            Resolved value or None if not found
+            Resolved value (which may legitimately be None), or _UNRESOLVED
+            if the path does not exist in the context
         """
         value = context
         try:
@@ -567,7 +609,7 @@ class OrchestratorAgent(Agent):
                 value = value[key]
             return value
         except (KeyError, TypeError):
-            return None
+            return _UNRESOLVED
 
     def _topological_sort(self, steps: list[dict]) -> list[dict]:
         """Sort steps by dependency order.

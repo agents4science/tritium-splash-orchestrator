@@ -233,32 +233,51 @@ The key innovation is the integration of quantum computing to correct systematic
 
 ## How LLMs Are Used
 
-The workflow is orchestrated by a **DirectorAgent** that uses large language models to make intelligent decisions at key points in the optimization loop.
+The new architecture separates LLM usage across three agents, each responsible for a distinct decision in the optimization loop.
 
-### Cycle Decisions
+### EvaluatorAgent — Cycle Decision
 
-After each complete cycle through the six stages (screening, chemistry, quantum, quantum_ml, optimization, additives), the LLM analyzes results and decides:
+After each round of inner-loop results, the **EvaluatorAgent** uses an LLM to analyze results and decide:
 
-- **CONVERGED**: All objectives met—TBR > 1.05, T₂ yield > 85%, DFT accuracy > 95%
-- **CONTINUE_CYCLE**: Progress made but targets not yet reached; try refined parameters
-- **FAILED**: Maximum cycles reached without meeting objectives
+- **converge**: All objectives met—TBR > 1.05, T₂ yield > 85%, DFT accuracy > 95%
+- **continue**: Progress made but targets not yet reached; try refined parameters
+- **fail**: Maximum cycles reached without meeting objectives
+
+The LLM receives the current-round objective scores, the full campaign history, and the multi-objective spec. It responds with structured JSON: `{decision, reason, next_cycle_parameters}`.
+
+### ExpGenerationAgent — Parameter Selection
+
+Before each round, the **ExpGenerationAgent** calls VISTA-Backend (a future external model) to select the next parameter points. In development, a **VISTABackendStub** uses an LLM with `CAMPAIGN_SYSTEM_PROMPT` to generate suggestions. Latin Hypercube-style perturbations around the current best fill out the batch for parallel exploration.
+
+### Topical Inner Flow — Per-Candidate Execution
+
+Within each inner-loop run, the configured **FlowRunnerClient** launches an isolated
+`OrchestratorAgent` plus the topical agents:
+
+- `DataAgent` provides material records and provenance
+- `NeutronicsAgent` computes tritium production and heat metrics
+- `ChemistryAgent` computes tritium speciation and retention
+- `QuantumAgent` computes or approximates binding-energy corrections
+
+The inner flow returns raw outputs, per-step outputs, status, errors, timing,
+parameters, and provenance. It does not score objectives or make convergence
+decisions; that responsibility belongs to `EvaluatorAgent`.
 
 ### Parameter Recommendations
 
-When continuing to another cycle, the LLM recommends specific parameter adjustments based on the physics:
+When continuing to another round, the EvaluatorAgent LLM recommends parameter adjustments:
 
 - Increase Li-6 enrichment to improve TBR
 - Raise temperature for better T₂ kinetics
 - Add beryllium up to solubility limit for TF→T₂ conversion
 - Adjust blanket thickness for heat transport vs. shielding trade-offs
 
-### Prompts and Reasoning
-
-The LLM receives a domain-specific system prompt explaining tritium breeding physics, the optimization levers, and trade-offs. The user prompt provides current cycle results, objectives, constraints, and history from previous cycles. The LLM responds with structured JSON containing its decision, reasoning, and recommended next parameters.
-
 ### Further Reading
 
-- **[System Architecture](architecture.md)**: DirectorAgent methods and implementation status
+- **[System Architecture](architecture.md)**: Full agent descriptions and production readiness
 - **[Example Campaign Report](../examples/sample-output/beck-campaign-report.md)**: Full LLM prompts and responses from a real optimization run
 - **[Source: prompts.py](../src/prompts.py)**: LLM prompt templates
-- **[Source: director.py](../src/agents/director.py)**: DirectorAgent implementation
+- **[Source: evaluator.py](../src/agents/evaluator.py)**: EvaluatorAgent LLM decision logic
+- **[Source: exp_generation.py](../src/agents/exp_generation.py)**: ExpGenerationAgent parameter selection
+- **[Source: inner_loop.py](../src/inner_loop.py)**: Shared topical-agent inner-flow implementation
+- **[Source: flow_runner.py](../src/flow_runner.py)**: Local, Globus Compute, and MCP Genesis flow runners

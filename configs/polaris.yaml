@@ -10,6 +10,13 @@ workflow:
   always_run_quantum: true
   dft_accuracy_threshold: 0.95
 
+execution:
+  backend: globus_compute
+  default_site: polaris
+  flow_timeout_s: 36000
+  poll_interval_s: 30
+  max_parallel_flows: 4
+
 backends:
   neutronics:
     type: real
@@ -24,10 +31,64 @@ backends:
     type: real      # Materials Project API
     site: local
 
+  # MLP inner-loop pipeline. Training and MD are co-located on polaris;
+  # checkpoints are site-local (SPLASH_ARTIFACTS_DIR in endpoint worker_init).
+  # Risk flags: PBS caps MaxRunning=5/MaxQueued=20 — keep endpoint max_blocks
+  # <= 4 and never run job-per-task; no facility-provided CP2K (self-build).
+  dft:
+    type: cp2k
+    site: polaris
+    options:
+      basis_set: DZVP-MOLOPT-SR-GTH
+      cutoff_ry: 600
+  mlff:
+    type: mace
+    site: polaris
+    options:
+      max_num_epochs: 50
+      parallel_members: true
+      gpus_per_node: 4            # 4x A100 per node
+      device: cuda
+      foundation_checkpoint_path: ${SPLASH_ROOT:-/lus/eagle/projects/splash}/checkpoints/mace-mpa-0.model
+  md:
+    type: lammps
+    site: polaris
+    options:
+      timestep_fs: 1.0
+      n_formula_units: 8
+      kokkos: true                # -k on g 1 -sf kk (single GPU per MACE job)
+      foundation_checkpoint_path: ${SPLASH_ROOT:-/lus/eagle/projects/splash}/checkpoints/mace-mpa-0.model
+  delta:
+    type: surrogate               # flip to mp2 once GPU4PySCF is staged (CUDA ok here)
+    site: local
+
 sites:
   polaris:
-    endpoint: "9a947ba5-f537-4681-acf3-cc66485aadec"
-    account: "APSDataAnalysis"    # Update with your allocation
-    queue: "debug"                 # or "prod", "preemptable"
-    # Load conda environment with MACE, PySCF, compatible Python
+    kind: globus_compute
+    facility: ALCF
+    system: polaris
+    scheduler: pbspro
+    gpu_vendor: nvidia
+    endpoint: ${POLARIS_GLOBUS_ENDPOINT:-9a947ba5-f537-4681-acf3-cc66485aadec}
+    account: ${ALCF_PROJECT:-APSDataAnalysis}
+    queue: debug
     config_key: "module load conda; conda activate gc_test"
+    user_endpoint_config:
+      account: ${ALCF_PROJECT:-APSDataAnalysis}
+      queue: debug
+      config_key: "module load conda; conda activate gc_test"
+
+exchange:
+  type: cloud
+  url: https://exchange.academy-agents.org
+  auth: globus
+
+agents:
+  coordinator: local
+  exp_generation: local
+  evaluator: local
+  data: local                     # Materials Project API runs locally
+  orchestrator: polaris
+  neutronics: polaris
+  chemistry: polaris
+  quantum: polaris

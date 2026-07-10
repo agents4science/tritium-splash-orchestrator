@@ -86,6 +86,16 @@ class CampaignState:
     pareto_front: list[dict] = field(default_factory=list)  # Non-dominated solutions
     # Detailed trace log for agent/LLM activity
     trace_log: list[dict] = field(default_factory=list)
+    # Search space the campaign explores (persisted so --resume can continue
+    # without the original --campaign-config).
+    search_space: dict | None = None
+    # Campaign JSON schema version. External consumers (e.g. VISTA reads
+    # campaign-*.json from the filesystem) rely on additive-only evolution;
+    # bump this on any non-additive change.
+    schema_version: int = 1
+    # Informational neutronics data provenance for the campaign
+    # ({"backends": [...], "synthetic": bool}); set via evaluator state_patch.
+    neutronics_provenance: dict | None = None
 
     @classmethod
     def create(
@@ -103,10 +113,20 @@ class CampaignState:
 
     @classmethod
     def load(cls, path: Path) -> "CampaignState":
-        """Load campaign state from JSON file."""
+        """Load campaign state from JSON file.
+
+        Key-filtered for compatibility: older JSONs missing newer fields get
+        dataclass defaults; newer JSONs with unknown fields load cleanly.
+        """
         with open(path) as f:
             data = json.load(f)
-        return cls(**data)
+        return cls.load_dict(data)
+
+    @classmethod
+    def load_dict(cls, data: dict) -> "CampaignState":
+        """Rebuild a CampaignState from a plain dict (same key filter as load)."""
+        known = cls.__dataclass_fields__
+        return cls(**{k: v for k, v in data.items() if k in known})
 
     def save(self, directory: Path) -> Path:
         """Save campaign state to JSON file."""
@@ -143,14 +163,8 @@ class CampaignState:
 
         self.history.append(record.to_dict())
 
-        # Update best if this is better
-        if self._is_better(result):
-            self.best_result = result
-            self.best_parameters = parameters
-
-        # Update Pareto front for multi-objective campaigns
-        if self.multi_objective:
-            self.update_pareto_front(result, parameters)
+        # Best-result and Pareto updates are evaluator-owned in the new
+        # architecture. Coordinator applies evaluator-returned state patches.
 
     def _is_better(self, result: dict) -> bool:
         """Check if result is better than current best.
