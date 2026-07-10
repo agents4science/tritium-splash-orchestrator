@@ -66,9 +66,14 @@ class OpenMMMDBackend(MDBackend):
         else:
             # Bootstrap cycle: drive dynamics with the pretrained mace-mp
             # foundation checkpoint (no committee yet — all frames flagged).
+            # A pre-staged foundation_checkpoint_path wins (offline HPC).
             from .mlff_mace import foundation_checkpoint_path
 
-            model_paths = [foundation_checkpoint_path(str(opts.get("foundation_model", "small")))]
+            model_paths = [
+                str(opts.get("foundation_checkpoint_path"))
+                if opts.get("foundation_checkpoint_path")
+                else foundation_checkpoint_path(str(opts.get("foundation_model", "small")))
+            ]
             print("[openMM] No fine-tuned committee — using pretrained mace-mp checkpoint")
 
         initial = build_initial_structure(

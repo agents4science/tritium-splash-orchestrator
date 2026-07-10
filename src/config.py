@@ -67,6 +67,11 @@ class SiteConfig:
     worker_init: str | None = None
     workdir: str | None = None
     python: str = "python"
+    # Cross-site artifact fetch (fallback path — see src/transfer.py):
+    # Globus Transfer collection UUID + the POSIX prefix of the collection
+    # root that corresponds to this site's artifact-store root.
+    transfer_collection: str | None = None
+    transfer_base_path: str | None = None
     env: dict[str, str] = field(default_factory=dict)
     user_endpoint_config: dict[str, Any] = field(default_factory=dict)
     submit_kwargs: dict[str, Any] = field(default_factory=dict)
@@ -408,6 +413,8 @@ def _parse_sites(data: dict) -> dict[str, SiteConfig]:
             env=dict(site_data.get("env", {}) or {}),
             user_endpoint_config=user_endpoint_config,
             submit_kwargs=submit_kwargs,
+            transfer_collection=site_data.get("transfer_collection"),
+            transfer_base_path=site_data.get("transfer_base_path"),
         )
 
     return sites
@@ -684,6 +691,8 @@ def validate_config(config: SplashConfig | None = None) -> None:
     config = config or get_config()
     selected_site = config.sites.get(config.execution.default_site)
 
+    _validate_mlp_backend_placement(config)
+
     if config.execution.backend == "local":
         return
 
@@ -740,6 +749,57 @@ def validate_config(config: SplashConfig | None = None) -> None:
             "Remote Globus Compute agent placement requires exchange.type to be cloud, "
             "http, or redis; local exchange cannot cross processes/sites"
         )
+
+
+def _validate_mlp_backend_placement(config: SplashConfig) -> None:
+    """Fail fast on MLP backend/site combinations that cannot work.
+
+    MLFF checkpoints and MD trajectories are site-local artifacts, so:
+      * real mlff and md must share a site (co-location);
+      * a real mlff/md on a non-local site requires the ChemistryAgent to be
+        placed on that same site (they run in-process in the ChemistryAgent —
+        there is no per-backend remote dispatch for them);
+      * real remote dft needs either chemistry placement on the site or a
+        Globus Compute endpoint (labels-by-value dispatch);
+      * VASP on a site DECLARED amd/intel is a config error (NVIDIA-only).
+    """
+    mlff, md, dft = config.mlff, config.md, config.dft
+
+    if mlff.type != "surrogate" and md.type != "surrogate" and mlff.site != md.site:
+        raise ValueError(
+            f"backends.mlff.site ({mlff.site!r}) must equal backends.md.site "
+            f"({md.site!r}) — MLFF checkpoints are site-local; co-locate training and MD"
+        )
+
+    for name, backend in (("mlff", mlff), ("md", md)):
+        if (
+            backend.type != "surrogate"
+            and backend.site != "local"
+            and config.agents.chemistry != backend.site
+        ):
+            raise ValueError(
+                f"backends.{name}.site={backend.site!r} requires agents.chemistry: "
+                f"{backend.site} (mlff/md run in-process in the ChemistryAgent; "
+                "there is no per-backend remote dispatch for them)"
+            )
+
+    if dft.type != "surrogate" and dft.site != "local":
+        site = config.sites.get(dft.site)
+        if config.agents.chemistry != dft.site and not (site and site.endpoint):
+            raise ValueError(
+                f"backends.dft.site={dft.site!r} requires either agents.chemistry: "
+                f"{dft.site} or a Globus Compute endpoint on sites.{dft.site} "
+                "(labels-by-value dispatch)"
+            )
+
+    if dft.type == "vasp":
+        site = config.sites.get(dft.site)
+        vendor = getattr(site, "gpu_vendor", "none") if site else "none"
+        if vendor in ("amd", "intel"):
+            raise ValueError(
+                f"backends.dft.type=vasp on site {dft.site!r} (gpu_vendor={vendor}): "
+                "VASP is licensed and NVIDIA-only; use cp2k on this site"
+            )
 
 
 def _ensure_no_unexpanded_env(value: str, field_name: str) -> None:

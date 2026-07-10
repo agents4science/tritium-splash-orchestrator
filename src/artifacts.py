@@ -78,6 +78,15 @@ class ArtifactStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self._index_path = self.root / "index.json"
         self._lock_path = self.root / "index.lock"
+        self._transfer: Any = None
+
+    def set_transfer_adapter(self, adapter: Any) -> None:
+        """Install a cross-site fetch adapter (see src/transfer.py).
+
+        Fires only on a manifest-resolution MISS; co-location stays the
+        default data-movement contract.
+        """
+        self._transfer = adapter
 
     # ------------------------------------------------------------------
     # Registration
@@ -220,10 +229,17 @@ class ArtifactStore:
             if path.exists():
                 return path
         if manifest.site != self.site:
+            if self._transfer is not None:
+                print(
+                    f"[Artifacts] Cross-site fetch {manifest.kind}/{manifest.tag} "
+                    f"v{manifest.version} from {manifest.site}"
+                )
+                return self._transfer.fetch(manifest, self.root)
             raise FileNotFoundError(
                 f"Artifact {manifest.kind}/{manifest.tag} v{manifest.version} lives on site "
                 f"{manifest.site!r}; cross-site transfer is not configured. Co-locate the "
-                "producing and consuming backends on one site."
+                "producing and consuming backends on one site, or set "
+                "sites.<site>.transfer_collection plus SPLASH_GLOBUS_TRANSFER_REFRESH_TOKEN."
             )
         raise FileNotFoundError(f"Artifact payload missing: {manifest.uri}")
 
@@ -323,6 +339,17 @@ def get_artifact_store() -> ArtifactStore:
     root = os.environ.get("SPLASH_ARTIFACTS_DIR") or _root_from_config()
     if _store is None or str(_store.root) != str(Path(root)):
         _store = ArtifactStore(root=root)
+        # Optional cross-site fetch fallback (env + config gated; see
+        # src/transfer.py — None unless explicitly configured).
+        try:
+            from .transfer import create_transfer_adapter
+
+            adapter = create_transfer_adapter()
+            if adapter is not None:
+                _store.set_transfer_adapter(adapter)
+                print("[Artifacts] Globus Transfer cross-site fetch enabled")
+        except Exception:
+            pass
     return _store
 
 

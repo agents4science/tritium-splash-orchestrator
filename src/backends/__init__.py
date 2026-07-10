@@ -40,6 +40,7 @@ from ..config import (
     get_config,
     get_backend_config,
     get_site_config,
+    get_agent_placement,
     is_remote,
     reset_config,
     load_config,
@@ -186,8 +187,8 @@ _neutronics_backend_instance: NeutronicsBackend | None = None
 
 
 def configure_backend(
-    backend_type: Literal["surrogate", "real", "openmc", "auto"] = "auto",
-    site: Literal["local", "sophia", "polaris"] = "local",
+    backend_type: Literal["surrogate", "real", "openmc", "shift", "auto"] = "auto",
+    site: str = "local",
 ) -> tuple[str, str]:
     """Configure which neutronics backend to use.
 
@@ -300,7 +301,7 @@ _chemistry_backend_instance: ChemistryBackend | None = None
 
 def configure_chemistry_backend(
     backend_type: Literal["surrogate", "real", "mace", "auto"] = "auto",
-    site: Literal["local", "sophia", "polaris"] = "local",
+    site: str = "local",
 ) -> tuple[str, str]:
     """Configure which chemistry backend to use."""
     global _chemistry_backend_instance
@@ -389,7 +390,7 @@ _quantum_backend_instance: QuantumBackend | None = None
 
 def configure_quantum_backend(
     backend_type: Literal["surrogate", "real", "pyscf", "auto"] = "auto",
-    site: Literal["local", "sophia", "polaris"] = "local",
+    site: str = "local",
 ) -> tuple[str, str]:
     """Configure which quantum backend to use."""
     global _quantum_backend_instance
@@ -540,6 +541,15 @@ def _site_gpu_vendor(site: str) -> str:
     return getattr(site_config, "gpu_vendor", "none") if site_config else "none"
 
 
+def _device_for_vendor(vendor: str) -> str | None:
+    """Default torch device string per site GPU vendor.
+
+    ROCm torch masquerades as cuda; Intel PVC uses torch.xpu (experimental
+    for mace-torch — Aurora configs may override with options.device).
+    """
+    return {"nvidia": "cuda", "amd": "cuda", "intel": "xpu"}.get(vendor)
+
+
 def get_dft_backend() -> DFTBackend:
     """Get or create the configured DFT labeling backend instance."""
     global _dft_backend_instance
@@ -557,7 +567,19 @@ def get_dft_backend() -> DFTBackend:
     if backend_type == "vasp":
         from .dft_surrogate import VASPDFTBackendStub
         vendor = _site_gpu_vendor(site)
-        if vendor not in (VASPDFTBackendStub.compatible_gpu_vendors or {vendor}):
+        supported = VASPDFTBackendStub.compatible_gpu_vendors or {vendor}
+        if vendor == "none":
+            # Undeclared vendor: warn but allow — validate_config escalates
+            # only DECLARED amd/intel sites to a hard error.
+            print(
+                f"[Backend] WARNING: site {site!r} declares no gpu_vendor; VASP "
+                "requires NVIDIA GPUs — proceeding with the VASP stub. Set "
+                f"sites.{site}.gpu_vendor to enforce the guard."
+            )
+            _dft_backend_instance = VASPDFTBackendStub()
+            print(f"[Backend] DFT: vasp-stub @ {site}")
+            return _dft_backend_instance
+        if vendor not in supported:
             print(
                 f"[Backend] WARNING: VASP supports GPU vendors "
                 f"{sorted(VASPDFTBackendStub.compatible_gpu_vendors)} but site "
@@ -567,6 +589,34 @@ def get_dft_backend() -> DFTBackend:
             _dft_backend_instance = VASPDFTBackendStub()
             print(f"[Backend] DFT: vasp-stub @ {site}")
             return _dft_backend_instance
+
+    # Tier-2 remote dispatch: DFT labels travel by value, so a locally-placed
+    # ChemistryAgent may farm labeling to a remote endpoint. When the
+    # ChemistryAgent itself is placed ON the site, the in-process CP2K branch
+    # below is correct — remote dispatch would double-hop.
+    if (
+        backend_type == "cp2k"
+        and site != "local"
+        and get_agent_placement().chemistry != site
+    ):
+        site_config = get_site_config(site)
+        if site_config and site_config.endpoint:
+            try:
+                from .globus_dft import GlobusDFTBackend
+                backend = GlobusDFTBackend(
+                    endpoint_id=site_config.endpoint,
+                    site_name=site,
+                    user_endpoint_config=site_config.user_endpoint_config,
+                )
+                if backend.is_available():
+                    _dft_backend_instance = backend
+                    print(f"[Backend] DFT: cp2k @ {site} (Globus Compute dispatch)")
+                    return _dft_backend_instance
+                print(f"[Backend] WARNING: Globus Compute not available for {site}, falling back to local CP2K/surrogate")
+            except ImportError:
+                print("[Backend] WARNING: Globus Compute SDK not found, falling back to local CP2K/surrogate")
+        else:
+            print(f"[Backend] WARNING: Site {site!r} has no endpoint for DFT dispatch, falling back to local CP2K/surrogate")
 
     if backend_type == "cp2k":
         try:
@@ -623,10 +673,11 @@ def get_mlff_backend() -> MLFFBackend:
     if backend_type == "mace":
         try:
             from .mlff_mace import MACETrainingBackend
-            backend = MACETrainingBackend(options=config.options)
+            device = config.options.get("device") or _device_for_vendor(_site_gpu_vendor(site))
+            backend = MACETrainingBackend(device=device, options=config.options)
             if backend.is_available():
                 _mlff_backend_instance = backend
-                print(f"[Backend] MLFF: mace @ {site}")
+                print(f"[Backend] MLFF: mace @ {site} (device: {device or 'auto'})")
                 return _mlff_backend_instance
             print("[Backend] WARNING: mace-torch not available, falling back to surrogate MLFF")
         except ImportError:

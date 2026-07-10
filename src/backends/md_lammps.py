@@ -11,7 +11,6 @@ value.
 
 from __future__ import annotations
 
-import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -72,6 +71,13 @@ class LAMMPSMDBackend(MDBackend):
         opts = {**self._options, **(options or {})}
         timestep_fs = float(opts.get("timestep_fs", 1.0))
         dump_every = int(opts.get("dump_every", max(1, n_steps // 50)))
+        # SINGLE GPU per MACE job: ML-IAP/Kokkos multi-rank MACE is broken
+        # upstream (ACEsuit/mace#1294) — parallelism happens at the flow
+        # level (one GPU per Globus Compute worker), not at the rank level.
+        use_kokkos = bool(opts.get("kokkos", False))
+        gpu_index = opts.get("gpu_index")
+        velocity_seed = int(opts.get("velocity_seed", 4928459))
+        resume_md = bool(opts.get("resume_md", True))
 
         store = get_artifact_store()
         if model_manifests:
@@ -81,7 +87,11 @@ class LAMMPSMDBackend(MDBackend):
             # foundation checkpoint (no committee yet — all frames flagged).
             from .mlff_mace import foundation_checkpoint_path
 
-            model_paths = [foundation_checkpoint_path(str(opts.get("foundation_model", "small")))]
+            model_paths = [
+                str(opts.get("foundation_checkpoint_path"))
+                if opts.get("foundation_checkpoint_path")
+                else foundation_checkpoint_path(str(opts.get("foundation_model", "small")))
+            ]
             print("[LAMMPS] No fine-tuned committee — using pretrained mace-mp checkpoint")
 
         initial = build_initial_structure(
@@ -93,44 +103,79 @@ class LAMMPSMDBackend(MDBackend):
         )
         elements = sorted({"H" if s == "T" else s for s in initial["symbols"]})
 
-        with tempfile.TemporaryDirectory(prefix="lammps-md-") as workdir_str:
-            workdir = Path(workdir_str)
-            data_file = workdir / "salt.data"
-            dump_file = workdir / "traj.lammpstrj"
-            _write_lammps_data(initial, elements, data_file)
+        # Persistent scratch (NOT a tempdir): the restart file lets a
+        # preempted/retried flow resume dynamics instead of rerunning from
+        # step 0. One dir per (material, T, n_steps) production setting.
+        workdir = (
+            Path(store.root)
+            / "scratch"
+            / "md"
+            / f"{material.lower()}-{int(temperature_k)}K-{n_steps}"
+        )
+        workdir.mkdir(parents=True, exist_ok=True)
+        data_file = workdir / "salt.data"
+        restart_files = sorted(workdir.glob("md.restart*")) if resume_md else []
+        attempt = len(list(workdir.glob("traj-*.lammpstrj")))
+        dump_file = workdir / f"traj-{attempt}.lammpstrj"
+        _write_lammps_data(initial, elements, data_file)
 
-            commands = [
-                "units metal",
-                "atom_style atomic",
-                "boundary p p p",
-                f"read_data {data_file}",
-                "pair_style mace no_domain_decomposition",
-                f"pair_coeff * * {model_paths[0]} {' '.join(elements)}",
-                f"timestep {timestep_fs / 1000.0}",  # metal units: ps
-                f"velocity all create {temperature_k} 4928459 dist gaussian",
-            ]
-            if ensemble == "npt":
-                commands.append(
-                    f"fix md all npt temp {temperature_k} {temperature_k} 0.1 iso 1.0 1.0 1.0"
-                )
-            else:
-                commands.append(f"fix md all nvt temp {temperature_k} {temperature_k} 0.1")
-            commands += [
-                f"dump traj all custom {dump_every} {dump_file} id element xu yu zu",
-                f"dump_modify traj element {' '.join(elements)} sort id",
-                f"run {n_steps}",
-            ]
+        commands = [
+            "units metal",
+            "atom_style atomic",
+            "boundary p p p",
+        ]
+        if restart_files:
+            latest = restart_files[-1]
+            print(f"[LAMMPS] Resuming from restart file {latest.name}")
+            commands.append(f"read_restart {latest}")
+        else:
+            commands.append(f"read_data {data_file}")
+        commands += [
+            "pair_style mace no_domain_decomposition",
+            f"pair_coeff * * {model_paths[0]} {' '.join(elements)}",
+            f"timestep {timestep_fs / 1000.0}",  # metal units: ps
+        ]
+        if not restart_files:
+            commands.append(
+                f"velocity all create {temperature_k} {velocity_seed} dist gaussian"
+            )
+        if ensemble == "npt":
+            commands.append(
+                f"fix md all npt temp {temperature_k} {temperature_k} 0.1 iso 1.0 1.0 1.0"
+            )
+        else:
+            commands.append(f"fix md all nvt temp {temperature_k} {temperature_k} 0.1")
+        commands += [
+            f"restart {max(1, n_steps // 5)} {workdir / 'md.restart'}",
+            f"dump traj all custom {dump_every} {dump_file} id element xu yu zu",
+            f"dump_modify traj element {' '.join(elements)} sort id",
+            f"run {n_steps}",
+        ]
 
-            lmp = lammps_session(cmdargs=["-log", str(workdir / "log.lammps"), "-screen", "none"])
-            try:
-                for command in commands:
-                    lmp.command(command)
-            finally:
-                lmp.close()
+        cmdargs = ["-log", str(workdir / "log.lammps"), "-screen", "none"]
+        if use_kokkos:
+            cmdargs += ["-k", "on", "g", "1", "-sf", "kk"]
+            if gpu_index is not None:
+                import os as _os
 
-            atoms_frames = ase_read(str(dump_file), index=":", format="lammps-dump-text")
-            tritium_indices = {i for i, s in enumerate(initial["symbols"]) if s == "T"}
-            frames = [config_from_atoms(a, tritium_indices) for a in atoms_frames]
+                _os.environ.setdefault("CUDA_VISIBLE_DEVICES", str(gpu_index))
+                _os.environ.setdefault("HIP_VISIBLE_DEVICES", str(gpu_index))
+
+        lmp = lammps_session(cmdargs=cmdargs)
+        try:
+            for command in commands:
+                lmp.command(command)
+        finally:
+            lmp.close()
+
+        atoms_frames = ase_read(str(dump_file), index=":", format="lammps-dump-text")
+        tritium_indices = {i for i, s in enumerate(initial["symbols"]) if s == "T"}
+        frames = [config_from_atoms(a, tritium_indices) for a in atoms_frames]
+
+        # Dynamics finished cleanly: retire restart files so the NEXT
+        # production run starts fresh (the trajectory itself is registered).
+        for restart in workdir.glob("md.restart*"):
+            restart.unlink(missing_ok=True)
 
         return _result_from_frames(
             frames=frames,
