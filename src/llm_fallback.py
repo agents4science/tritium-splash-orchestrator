@@ -65,12 +65,26 @@ class MockLLM(LLMProvider):
         return f"[Mock response to: {user[:50]}...]"
 
 
+def _default_llm_timeout() -> float:
+    """Per-call LLM timeout in seconds (SPLASH_LLM_TIMEOUT_S overrides)."""
+    try:
+        return float(os.getenv("SPLASH_LLM_TIMEOUT_S", "120"))
+    except ValueError:
+        return 120.0
+
+
 class AnthropicLLM(LLMProvider):
     """Anthropic Claude API provider."""
 
-    def __init__(self, model: str = "claude-3-haiku-20240307", api_key: str = None):
+    def __init__(
+        self,
+        model: str = "claude-3-haiku-20240307",
+        api_key: str = None,
+        timeout: float | None = None,
+    ):
         self.model = model
         self.api_key = api_key or os.getenv("ANTHROPIC_API_KEY")
+        self.timeout = timeout if timeout is not None else _default_llm_timeout()
         self._client = None
 
     @property
@@ -81,7 +95,7 @@ class AnthropicLLM(LLMProvider):
     def client(self):
         if self._client is None:
             import anthropic
-            self._client = anthropic.Anthropic(api_key=self.api_key)
+            self._client = anthropic.Anthropic(api_key=self.api_key, timeout=self.timeout)
         return self._client
 
     def complete(self, system: str, user: str, max_tokens: int = 1024) -> str:
@@ -106,10 +120,12 @@ class OpenAICompatibleLLM(LLMProvider):
         model: str = "gpt-4o-mini",
         base_url: str = "https://api.openai.com/v1",
         api_key: str = None,
+        timeout: float | None = None,
     ):
         self.model = model
         self.base_url = base_url
         self.api_key = api_key or os.getenv("OPENAI_API_KEY", "not-needed")
+        self.timeout = timeout if timeout is not None else _default_llm_timeout()
         self._client = None
 
     @property
@@ -120,7 +136,9 @@ class OpenAICompatibleLLM(LLMProvider):
     def client(self):
         if self._client is None:
             from openai import OpenAI
-            self._client = OpenAI(base_url=self.base_url, api_key=self.api_key)
+            self._client = OpenAI(
+                base_url=self.base_url, api_key=self.api_key, timeout=self.timeout
+            )
         return self._client
 
     def complete(self, system: str, user: str, max_tokens: int = 1024) -> str:
@@ -210,7 +228,10 @@ def _detect_lmstudio(base_url: str = LMSTUDIO_DEFAULT_URL) -> bool:
 
 # --- Argonne ALCF helpers ---
 
-ARGONNE_BASE_URL = "https://inference-api.alcf.anl.gov/resource_server/sophia/vllm/v1"
+# ALCF Inference Service (production May 2026): OpenAI-compatible gateway,
+# Globus auth. Legacy per-cluster vLLM path (pre-gateway) if needed:
+#   https://inference-api.alcf.anl.gov/resource_server/sophia/vllm/v1
+ARGONNE_BASE_URL = os.getenv("ARGONNE_BASE_URL", "https://inference.alcf.anl.gov/v1")
 ARGONNE_TOKENS_PATH = os.path.expanduser(
     "~/.globus/app/58fdd3bc-e1c3-4ce5-80ea-8d6b87cfb944/inference_app/tokens.json"
 )
@@ -258,7 +279,155 @@ def _get_argonne_api_key() -> str | None:
     return None
 
 
+class ArgonneLLM(OpenAICompatibleLLM):
+    """ALCF Inference Service provider with per-call Globus-token refresh.
+
+    Globus tokens rotate; checking only at startup means long campaigns die
+    mid-run. Every complete() re-resolves the key and rebuilds the client
+    when it changed; a decisively expired token raises a clean, NON-retryable
+    LLMError so ResilientLLM fails over instead of hammering the gateway.
+    """
+
+    def __init__(self, model: str | None = None, api_key: str | None = None, **kwargs):
+        super().__init__(
+            model=model or os.getenv("ARGONNE_MODEL", "meta-llama/Meta-Llama-3.1-70B-Instruct"),
+            base_url=ARGONNE_BASE_URL,
+            api_key=api_key or _get_argonne_api_key(),
+            **kwargs,
+        )
+
+    @property
+    def name(self) -> str:
+        return f"argonne/{self.model}"
+
+    def _refresh_key(self) -> None:
+        key = _get_argonne_api_key()
+        if key and key != self.api_key:
+            self.api_key = key
+            self._client = None  # rebuild with the rotated token
+        try:
+            from inference_auth_token import get_time_until_token_expiration  # type: ignore
+
+            if get_time_until_token_expiration(units="seconds") <= 0:
+                raise LLMError(
+                    "Argonne token expired — renew with: "
+                    "python inference_auth_token.py authenticate",
+                    "argonne",
+                )
+        except ImportError:
+            pass  # expiry helper not installed; rely on the gateway's 401
+
+    def complete(self, system: str, user: str, max_tokens: int = 1024) -> str:
+        self._refresh_key()
+        return super().complete(system, user, max_tokens)
+
+
+# --- Resilience wrapper ---
+
+#: Error-text markers treated as transient (retried with backoff).
+_RETRYABLE_MARKERS = (
+    "429",
+    "rate limit",
+    "rate_limit",
+    "overloaded",
+    "500",
+    "502",
+    "503",
+    "504",
+    "timeout",
+    "timed out",
+    "connection",
+)
+
+
+def _is_retryable_llm_error(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return any(marker in text for marker in _RETRYABLE_MARKERS)
+
+
+class ResilientLLM(LLMProvider):
+    """Retry-with-backoff + provider-failover wrapper around LLMProvider(s).
+
+    Each provider gets ``max_retries`` attempts (exponential backoff with
+    jitter) on transient errors; non-transient errors, or exhausted retries,
+    move to the next provider when ``failover`` is enabled. Failover events
+    are recorded (and printed) so silent provider substitution never happens.
+    """
+
+    def __init__(
+        self,
+        providers: list[LLMProvider],
+        max_retries: int = 3,
+        base_backoff_s: float = 2.0,
+        failover: bool = True,
+        verbose: bool = True,
+    ) -> None:
+        if not providers:
+            raise ValueError("ResilientLLM requires at least one provider")
+        self.providers = list(providers)
+        self.max_retries = max(1, int(max_retries))
+        self.base_backoff_s = float(base_backoff_s)
+        self.failover = failover
+        self.verbose = verbose
+        self.failover_events: list[str] = []
+        self._current = self.providers[0]
+
+    @property
+    def name(self) -> str:
+        return f"resilient({self._current.name})"
+
+    def complete(self, system: str, user: str, max_tokens: int = 1024) -> str:
+        import random as _random
+        import time as _time
+
+        last_error: Exception | None = None
+        candidates = self.providers if self.failover else self.providers[:1]
+
+        for provider in candidates:
+            self._current = provider
+            for attempt in range(self.max_retries):
+                try:
+                    return provider.complete(system, user, max_tokens)
+                except Exception as exc:
+                    last_error = exc
+                    if not _is_retryable_llm_error(exc) or attempt == self.max_retries - 1:
+                        break
+                    wait = self.base_backoff_s * (2 ** attempt) + _random.uniform(0, 1)
+                    if self.verbose:
+                        print(
+                            f"[LLM] {provider.name} transient error "
+                            f"({str(exc)[:80]}); retry {attempt + 1}/"
+                            f"{self.max_retries - 1} in {wait:.1f}s"
+                        )
+                    _time.sleep(wait)
+            event = f"{provider.name} exhausted: {str(last_error)[:120]}"
+            self.failover_events.append(event)
+            if self.failover and provider is not candidates[-1]:
+                print(f"[LLM] WARNING: failing over from {provider.name} ({str(last_error)[:80]})")
+
+        if isinstance(last_error, LLMError):
+            raise last_error
+        raise LLMError(f"{type(last_error).__name__}: {last_error}", self.name)
+
+
 # --- Factory function ---
+
+def _wrap_resilient(
+    providers: list[LLMProvider],
+    failover: bool,
+    verbose: bool,
+) -> LLMProvider:
+    """Wrap providers in ResilientLLM unless disabled or mock-only.
+
+    SPLASH_LLM_RESILIENT=0 returns the bare first provider (preserves exact
+    legacy behavior for tests that assert provider identity).
+    """
+    if os.getenv("SPLASH_LLM_RESILIENT", "1").strip().lower() in {"0", "false", "no", "off"}:
+        return providers[0]
+    if len(providers) == 1 and isinstance(providers[0], MockLLM):
+        return providers[0]
+    return ResilientLLM(providers, failover=failover, verbose=verbose)
+
 
 def validate_openai_key(api_key: str) -> bool:
     """Validate OpenAI API key by listing models."""
@@ -489,7 +658,8 @@ def create_llm(
     anthropic_key = os.getenv("ANTHROPIC_API_KEY")
     argonne_key = _get_argonne_api_key()
 
-    # If provider is explicitly specified, use it directly
+    # If provider is explicitly specified, use it directly (retries yes,
+    # silent failover to a DIFFERENT provider no).
     if provider:
         provider = provider.lower()
         if provider == "openai":
@@ -498,10 +668,10 @@ def create_llm(
             openai_model = model or os.getenv("OPENAI_MODEL", "gpt-4o-mini")
             if verbose:
                 print(f"[LLM] Using OpenAI ({openai_model})")
-            return OpenAICompatibleLLM(
-                model=openai_model,
-                base_url="https://api.openai.com/v1",
-                api_key=openai_key,
+            return _wrap_resilient(
+                [OpenAICompatibleLLM(model=openai_model, base_url="https://api.openai.com/v1", api_key=openai_key)],
+                failover=False,
+                verbose=verbose,
             )
         elif provider == "anthropic":
             if not anthropic_key:
@@ -509,27 +679,28 @@ def create_llm(
             anthropic_model = model or "claude-3-haiku-20240307"
             if verbose:
                 print(f"[LLM] Using Anthropic ({anthropic_model})")
-            return AnthropicLLM(
-                model=anthropic_model,
-                api_key=anthropic_key,
+            return _wrap_resilient(
+                [AnthropicLLM(model=anthropic_model, api_key=anthropic_key)],
+                failover=False,
+                verbose=verbose,
             )
         elif provider == "argonne":
             if not argonne_key:
                 raise LLMError("No Argonne credentials found", "argonne")
-            argonne_model = model or "meta-llama/Meta-Llama-3.1-70B-Instruct"
+            argonne = ArgonneLLM(model=model)
             if verbose:
-                print(f"[LLM] Using Argonne ALCF ({argonne_model})")
-            return OpenAICompatibleLLM(
-                model=argonne_model,
-                base_url=ARGONNE_BASE_URL,
-                api_key=argonne_key,
-            )
+                print(f"[LLM] Using Argonne ALCF ({argonne.model}) at {ARGONNE_BASE_URL}")
+            return _wrap_resilient([argonne], failover=False, verbose=verbose)
         elif provider == "lmstudio":
             lmstudio_url = os.getenv("LMSTUDIO_BASE_URL", LMSTUDIO_DEFAULT_URL)
             lmstudio_model = model or os.getenv("LMSTUDIO_MODEL")
             if verbose:
                 print(f"[LLM] Using LM Studio ({lmstudio_model or 'auto'}) at {lmstudio_url}")
-            return LMStudioLLM(model=lmstudio_model, base_url=lmstudio_url)
+            return _wrap_resilient(
+                [LMStudioLLM(model=lmstudio_model, base_url=lmstudio_url)],
+                failover=False,
+                verbose=verbose,
+            )
         elif provider == "mock":
             if verbose:
                 print("[LLM] Using Mock")
@@ -544,39 +715,44 @@ def create_llm(
                 print("[LLM] WARNING: OpenAI key validation failed, trying fallback...")
             openai_key = None  # Fall through to next provider
 
+    # Build the failover chain from every configured provider, in the
+    # detection order. The `model` override applies to the FIRST provider
+    # only (model names are provider-specific).
+    chain: list[LLMProvider] = []
     if openai_key:
-        openai_model = model or os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-        if verbose:
-            print(f"[LLM] Using OpenAI ({openai_model})")
-        return OpenAICompatibleLLM(
-            model=openai_model,
-            base_url="https://api.openai.com/v1",
-            api_key=openai_key,
+        chain.append(
+            OpenAICompatibleLLM(
+                model=(model if not chain else None) or os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+                base_url="https://api.openai.com/v1",
+                api_key=openai_key,
+            )
         )
-    elif anthropic_key:
-        anthropic_model = model or "claude-3-haiku-20240307"
-        if verbose:
-            print(f"[LLM] Using Anthropic ({anthropic_model})")
-        return AnthropicLLM(
-            model=anthropic_model,
-            api_key=anthropic_key,
+    if anthropic_key:
+        chain.append(
+            AnthropicLLM(
+                model=(model if not chain else None) or "claude-3-haiku-20240307",
+                api_key=anthropic_key,
+            )
         )
-    elif argonne_key:
-        argonne_model = model or "meta-llama/Meta-Llama-3.1-70B-Instruct"
+    if argonne_key:
+        chain.append(ArgonneLLM(model=model if not chain else None))
+
+    if chain:
         if verbose:
-            print(f"[LLM] Using Argonne ALCF ({argonne_model})")
-        return OpenAICompatibleLLM(
-            model=argonne_model,
-            base_url=ARGONNE_BASE_URL,
-            api_key=argonne_key,
-        )
+            names = " -> ".join(p.name for p in chain)
+            print(f"[LLM] Using {chain[0].name}" + (f" (failover: {names})" if len(chain) > 1 else ""))
+        return _wrap_resilient(chain, failover=True, verbose=verbose)
     else:
         lmstudio_url = os.getenv("LMSTUDIO_BASE_URL", LMSTUDIO_DEFAULT_URL)
         lmstudio_model = model or os.getenv("LMSTUDIO_MODEL")
         if _detect_lmstudio(lmstudio_url):
             if verbose:
                 print(f"[LLM] Using LM Studio ({lmstudio_model or 'auto'}) at {lmstudio_url}")
-            return LMStudioLLM(model=lmstudio_model, base_url=lmstudio_url)
+            return _wrap_resilient(
+                [LMStudioLLM(model=lmstudio_model, base_url=lmstudio_url)],
+                failover=False,
+                verbose=verbose,
+            )
         else:
             if verbose:
                 print("[LLM] Using Mock (no API keys or LM Studio server found)")

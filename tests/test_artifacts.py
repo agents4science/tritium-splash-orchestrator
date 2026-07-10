@@ -145,3 +145,25 @@ def test_concurrent_registration_keeps_index_consistent(tmp_path):
     assert len(entries) == n_workers * n_each
     versions = sorted(e["version"] for e in entries)
     assert versions == list(range(1, n_workers * n_each + 1))
+
+
+def test_corrupt_index_raises(tmp_artifact_store, monkeypatch):
+    """A corrupt index must fail loudly, never silently forget artifacts."""
+    import pytest as _pytest
+
+    monkeypatch.delenv("SPLASH_ARTIFACTS_RECOVER", raising=False)
+    store = tmp_artifact_store
+    store.register_json(kind="dataset", tag="corruption-probe", obj={"x": 1})
+    store._index_path.write_text("{ this is not json")
+    with _pytest.raises(RuntimeError, match="Artifact index corrupt"):
+        store.latest("dataset", "corruption-probe")
+
+
+def test_corrupt_index_recover_env_quarantines(tmp_artifact_store, monkeypatch):
+    store = tmp_artifact_store
+    store.register_json(kind="dataset", tag="corruption-probe", obj={"x": 1})
+    store._index_path.write_text("{ this is not json")
+    monkeypatch.setenv("SPLASH_ARTIFACTS_RECOVER", "1")
+    assert store.latest("dataset", "corruption-probe") is None  # fresh index
+    quarantined = list(store.root.glob("index.json.corrupt-*"))
+    assert len(quarantined) == 1

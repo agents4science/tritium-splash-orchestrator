@@ -477,43 +477,31 @@ def _apply_env_overrides(config: SplashConfig) -> None:
     if neutronics_eval_h5:
         config.neutronics_eval.h5_path = neutronics_eval_h5
 
+    # Env endpoint overrides MERGE into the existing SiteConfig — replacing
+    # it wholesale silently dropped gpu_vendor/facility/partition/worker_init
+    # (and with them the VASP gpu-vendor guard).
     endpoint = os.environ.get("GLOBUS_COMPUTE_ENDPOINT")
     account = os.environ.get("GLOBUS_COMPUTE_ACCOUNT")
     queue = os.environ.get("GLOBUS_COMPUTE_QUEUE")
     config_key = os.environ.get("GLOBUS_COMPUTE_CONFIG_KEY")
     if endpoint:
         site_name = config.execution.default_site
-        config.sites[site_name] = SiteConfig(
-            name=site_name,
-            kind="globus_compute",
-            facility="other",
-            system=site_name,
-            endpoint=endpoint,
-            account=account,
-            queue=queue,
-            config_key=config_key,
-            user_endpoint_config={
-                k: v
-                for k, v in {
-                    "account": account,
-                    "queue": queue,
-                    "config_key": config_key,
-                }.items()
-                if v
-            },
-        )
+        site = config.sites.get(site_name) or SiteConfig(name=site_name, system=site_name)
+        site.kind = "globus_compute"
+        site.endpoint = endpoint
+        for key, value in (("account", account), ("queue", queue), ("config_key", config_key)):
+            if value:
+                setattr(site, key, value)
+                site.user_endpoint_config[key] = value
+        config.sites[site_name] = site
 
     mcp_url = os.environ.get("SPLASH_MCP_SERVER_URL")
     if mcp_url:
         site_name = config.execution.default_site
-        existing = config.sites.get(site_name)
-        config.sites[site_name] = SiteConfig(
-            name=site_name,
-            kind="mcp_genesis",
-            facility=existing.facility if existing else "other",
-            system=existing.system if existing else site_name,
-            mcp_server_url=mcp_url,
-        )
+        site = config.sites.get(site_name) or SiteConfig(name=site_name, system=site_name)
+        site.kind = "mcp_genesis"
+        site.mcp_server_url = mcp_url
+        config.sites[site_name] = site
 
 
 def load_config(reload: bool = False) -> SplashConfig:

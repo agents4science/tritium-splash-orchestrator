@@ -88,3 +88,60 @@ def test_workflow_section_knobs(clean_config):
 def test_artifacts_section(clean_config, tmp_path):
     write_config(clean_config, f"artifacts:\n  dir: {tmp_path / 'store'}\n")
     assert get_config().artifacts.dir == str(tmp_path / "store")
+
+
+def test_globus_endpoint_env_merges_preserving_gpu_vendor(clean_config, monkeypatch):
+    """GLOBUS_COMPUTE_ENDPOINT must merge into the yaml site, not replace it
+    (replacing dropped gpu_vendor and disabled the VASP guard)."""
+    write_config(
+        clean_config,
+        "execution:\n"
+        "  backend: local\n"
+        "  default_site: frontier\n"
+        "sites:\n"
+        "  frontier:\n"
+        "    kind: globus_compute\n"
+        "    facility: OLCF\n"
+        "    gpu_vendor: amd\n"
+        "    partition: batch\n"
+        "    worker_init: module load rocm\n"
+        "    endpoint: 00000000-0000-0000-0000-000000000000\n",
+    )
+    monkeypatch.setenv("GLOBUS_COMPUTE_ENDPOINT", "11111111-1111-1111-1111-111111111111")
+    monkeypatch.setenv("GLOBUS_COMPUTE_ACCOUNT", "FUS123")
+    from src.config import reset_config
+
+    reset_config()
+    site = get_config().sites["frontier"]
+    assert site.endpoint == "11111111-1111-1111-1111-111111111111"
+    assert site.account == "FUS123"
+    # Pre-existing yaml fields survive the env override.
+    assert site.gpu_vendor == "amd"
+    assert site.partition == "batch"
+    assert site.facility == "OLCF"
+    assert site.worker_init == "module load rocm"
+
+
+def test_mcp_url_env_preserves_site_fields(clean_config, monkeypatch):
+    write_config(
+        clean_config,
+        "execution:\n"
+        "  backend: local\n"
+        "  default_site: genesis\n"
+        "sites:\n"
+        "  genesis:\n"
+        "    kind: globus_compute\n"
+        "    facility: OTHERLAB\n"
+        "    gpu_vendor: nvidia\n"
+        "    workdir: /scratch/splash\n",
+    )
+    monkeypatch.setenv("SPLASH_MCP_SERVER_URL", "http://gateway:8000/mcp")
+    from src.config import reset_config
+
+    reset_config()
+    site = get_config().sites["genesis"]
+    assert site.kind == "mcp_genesis"
+    assert site.mcp_server_url == "http://gateway:8000/mcp"
+    assert site.gpu_vendor == "nvidia"
+    assert site.facility == "OTHERLAB"
+    assert site.workdir == "/scratch/splash"

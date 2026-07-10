@@ -16,6 +16,48 @@ from ..telemetry import get_tracer
 _UNRESOLVED = object()
 
 
+def _safe_eval_arithmetic(expr: str, variables: dict[str, Any]) -> float:
+    """Evaluate a pure-arithmetic formula over named variables.
+
+    AST-whitelisted replacement for eval(): only numeric constants, variable
+    names, + - * / ** and unary minus are allowed — a formula can never call
+    code. Name resolution beats the old textual substitution, which also
+    mis-substituted overlapping variable names.
+    """
+    import ast
+
+    allowed_binops = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow)
+
+    def _walk(node: ast.AST) -> float:
+        if isinstance(node, ast.Expression):
+            return _walk(node.body)
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, (int, float)):
+                return float(node.value)
+            raise ValueError(f"non-numeric constant {node.value!r}")
+        if isinstance(node, ast.Name):
+            if node.id in variables:
+                return float(variables[node.id])
+            raise ValueError(f"unknown variable {node.id!r}")
+        if isinstance(node, ast.BinOp) and isinstance(node.op, allowed_binops):
+            left, right = _walk(node.left), _walk(node.right)
+            if isinstance(node.op, ast.Add):
+                return left + right
+            if isinstance(node.op, ast.Sub):
+                return left - right
+            if isinstance(node.op, ast.Mult):
+                return left * right
+            if isinstance(node.op, ast.Div):
+                return left / right
+            return left ** right
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+            value = _walk(node.operand)
+            return -value if isinstance(node.op, ast.USub) else value
+        raise ValueError(f"disallowed expression element: {type(node).__name__}")
+
+    return _walk(ast.parse(expr, mode="eval"))
+
+
 def _get_service_classes() -> dict:
     """Get service name to agent class mapping.
 
@@ -481,25 +523,16 @@ class OrchestratorAgent(Agent):
             print(f"[Orchestrator] Aggregating: {formula}")
             print(f"[Orchestrator] Variables: {result_vars}")
 
-            # Very simple expression evaluation for the demo
-            # In production, use a proper expression parser
             aggregated = {}
-            if formula:
+            if formula and "=" in formula:
                 # Parse "tbr = tritium_produced * (1 - tritium_retained)"
-                if "=" in formula:
-                    var_name, expr = formula.split("=", 1)
-                    var_name = var_name.strip()
-
-                    # Substitute values
-                    for k, v in result_vars.items():
-                        expr = expr.replace(k, str(v))
-
-                    try:
-                        # Safe eval for simple math
-                        value = eval(expr, {"__builtins__": {}}, {})
-                        aggregated[var_name] = round(value, 4)
-                    except Exception as e:
-                        aggregated["formula_error"] = str(e)
+                var_name, expr = formula.split("=", 1)
+                var_name = var_name.strip()
+                try:
+                    value = _safe_eval_arithmetic(expr.strip(), result_vars)
+                    aggregated[var_name] = round(value, 4)
+                except Exception as e:
+                    aggregated["formula_error"] = str(e)
 
             aggregated.update(result_vars)
 

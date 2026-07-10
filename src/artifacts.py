@@ -241,8 +241,23 @@ class ArtifactStore:
         try:
             with open(self._index_path) as f:
                 return json.load(f)
-        except json.JSONDecodeError:
-            return {"artifacts": []}
+        except json.JSONDecodeError as exc:
+            # Silently returning an empty index would forget every artifact
+            # and let the next write overwrite the (recoverable) file.
+            if os.environ.get("SPLASH_ARTIFACTS_RECOVER") == "1":
+                quarantine = self._index_path.with_name(
+                    f"index.json.corrupt-{int(time.time())}"
+                )
+                self._index_path.rename(quarantine)
+                print(
+                    f"[Artifacts] WARNING: corrupt index quarantined to {quarantine}; "
+                    "starting a fresh index"
+                )
+                return {"artifacts": []}
+            raise RuntimeError(
+                f"Artifact index corrupt: {self._index_path} ({exc}). "
+                "Set SPLASH_ARTIFACTS_RECOVER=1 to quarantine it and start fresh."
+            ) from exc
 
     @contextmanager
     def _locked_index(self):
