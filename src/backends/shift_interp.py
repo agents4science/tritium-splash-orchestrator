@@ -53,9 +53,13 @@ class ShiftInterpolatorProtocol(Protocol):
 
 
 class ShiftTable:
-    """Trilinear interpolation over a JSON SHIFT table.
+    """Trilinear interpolation over a JSON or HDF5 SHIFT table.
 
-    Table file schema::
+    ``load``/``save`` dispatch on file suffix: ``.h5``/``.hdf5`` use the HDF5
+    layout below (requires h5py — ``pip install -e '.[neutronics]'``); any
+    other suffix uses the JSON schema.
+
+    JSON table file schema::
 
         {
             "axes": {
@@ -75,6 +79,21 @@ class ShiftTable:
             "flux_profile": {"<multiplier>": [...]},   # optional
             "provenance": "shift/<version> or synthetic"
         }
+
+    HDF5 layout (mirrors the JSON schema)::
+
+        root attrs:
+            provenance       str   (REQUIRED — "shift/<version>" or "synthetic*")
+            schema_version   int   (currently 1)
+        /axes/li6_enrichment       float64 [n_li6]   (sorted ascending)
+        /axes/thickness_cm         float64 [n_thk]
+        /axes/temperature_k        float64 [n_tmp]
+        /multipliers               vlen str [n_mult] (e.g. ["none", "Be", "Pb"])
+        /values/<mult>/tbr                   float64 [n_li6, n_thk, n_tmp]
+        /values/<mult>/tbr_std               float64 [n_li6, n_thk, n_tmp]
+        /values/<mult>/heat_deposition_frac  float64 [n_li6, n_thk, n_tmp]
+        /values/<mult>/neutron_leakage       float64 [n_li6, n_thk, n_tmp]
+        /flux_profile/<mult>       float64 [n_cells]  (optional group)
     """
 
     def __init__(self, table: dict[str, Any]):
@@ -86,11 +105,18 @@ class ShiftTable:
 
     @classmethod
     def load(cls, path: str | Path) -> ShiftTable:
+        path = Path(path)
+        if path.suffix.lower() in {".h5", ".hdf5"}:
+            return cls(_read_h5_table(path))
         with open(path) as f:
             return cls(json.load(f))
 
     def save(self, path: str | Path) -> None:
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.suffix.lower() in {".h5", ".hdf5"}:
+            _write_h5_table(self._table, path)
+            return
         with open(path, "w") as f:
             json.dump(self._table, f)
 
@@ -170,6 +196,101 @@ def _bracket(grid: list[float], value: float) -> tuple[int, int, float]:
     lo = hi - 1
     weight = (value - grid[lo]) / (grid[hi] - grid[lo])
     return lo, hi, weight
+
+
+#: Tally datasets stored per multiplier in both the JSON and HDF5 layouts.
+_TALLIES = ("tbr", "tbr_std", "heat_deposition_frac", "neutron_leakage")
+
+#: Grid axes, in array-nesting order.
+_AXES = ("li6_enrichment", "thickness_cm", "temperature_k")
+
+
+def _import_h5py():
+    """Import h5py lazily with an actionable error message."""
+    try:
+        import h5py
+    except ImportError as exc:
+        raise ImportError(
+            "h5py is required to read/write .h5/.hdf5 SHIFT tables; "
+            "install it with: pip install -e '.[neutronics]'"
+        ) from exc
+    return h5py
+
+
+def _read_h5_table(path: str | Path) -> dict[str, Any]:
+    """Read an HDF5 SHIFT table (layout documented on :class:`ShiftTable`)."""
+    h5py = _import_h5py()
+
+    def _as_str(value: Any) -> str:
+        return value.decode() if isinstance(value, bytes) else str(value)
+
+    with h5py.File(path, "r") as f:
+        table: dict[str, Any] = {
+            "axes": {
+                axis: [float(v) for v in f["axes"][axis][()]] for axis in f["axes"]
+            },
+            "multipliers": [_as_str(m) for m in f["multipliers"][()]],
+            "values": {},
+            "provenance": _as_str(f.attrs.get("provenance", "unknown")),
+            "schema_version": int(f.attrs.get("schema_version", 1)),
+        }
+        for mult in f["values"]:
+            group = f["values"][mult]
+            table["values"][_as_str(mult)] = {
+                tally: group[tally][()].tolist() for tally in _TALLIES
+            }
+        if "flux_profile" in f:
+            table["flux_profile"] = {
+                _as_str(mult): [float(v) for v in f["flux_profile"][mult][()]]
+                for mult in f["flux_profile"]
+            }
+    return table
+
+
+def _write_h5_table(table: dict[str, Any], path: str | Path) -> None:
+    """Write an HDF5 SHIFT table (layout documented on :class:`ShiftTable`).
+
+    ``track_times=False`` keeps files byte-deterministic for fixtures.
+    """
+    h5py = _import_h5py()
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with h5py.File(path, "w") as f:
+        f.attrs["provenance"] = str(table.get("provenance", "unknown"))
+        f.attrs["schema_version"] = int(table.get("schema_version", 1))
+        axes = f.create_group("axes")
+        for axis in _AXES:
+            axes.create_dataset(
+                axis,
+                data=[float(v) for v in table["axes"][axis]],
+                dtype="float64",
+                track_times=False,
+            )
+        f.create_dataset(
+            "multipliers",
+            data=[str(m) for m in table["multipliers"]],
+            dtype=h5py.string_dtype(),
+            track_times=False,
+        )
+        values = f.create_group("values")
+        for mult, tallies in table["values"].items():
+            group = values.create_group(str(mult))
+            for tally in _TALLIES:
+                group.create_dataset(
+                    tally, data=tallies[tally], dtype="float64", track_times=False
+                )
+        flux_profiles = table.get("flux_profile") or {}
+        flux_profiles = {
+            mult: profile for mult, profile in flux_profiles.items() if profile
+        }
+        if flux_profiles:
+            flux_group = f.create_group("flux_profile")
+            for mult, profile in flux_profiles.items():
+                flux_group.create_dataset(
+                    str(mult),
+                    data=[float(v) for v in profile],
+                    dtype="float64",
+                    track_times=False,
+                )
 
 
 class SyntheticShiftTable(ShiftTable):
@@ -254,9 +375,18 @@ def create_shift_interpolator(
 
     path = table_path or os.environ.get("SHIFT_TABLE_PATH")
     if path and Path(path).exists():
+        table = ShiftTable.load(path)
         if verbose:
-            print(f"[Backend] SHIFT: table file {path}")
-        return ShiftTable.load(path)
+            print(
+                f"[Backend] SHIFT: table file {path} "
+                f"(provenance: {table.provenance})"
+            )
+            if "synthetic" in table.provenance:
+                print(
+                    "[Backend] WARNING: SHIFT table provenance is SYNTHETIC — "
+                    "values are NOT SHIFT transport data"
+                )
+        return table
     if path and verbose:
         print(f"[Backend] WARNING: SHIFT_TABLE_PATH={path} not found, using synthetic table")
 

@@ -18,7 +18,7 @@ scores, we also interpolate the SHIFT tritium ratio at that result's parameters
 and report the discrepancy against the result's own predicted TBR. None of the
 evaluator's existing scoring, best-selection, or decision logic depends on it.
 
-Two deliberate adaptations of the raw ORNL interface:
+Three deliberate adaptations of the raw ORNL interface:
 
 * **Clamp, never extrapolate.** ``RegularGridInterpolator`` raises on
   out-of-domain queries; the repo convention (see :class:`ShiftTable`) is to
@@ -28,6 +28,15 @@ Two deliberate adaptations of the raw ORNL interface:
   cell center. We instead interpolate each cell's flux slice over
   (enrichment, multiplier) directly — the same interpolation, indexed by cell
   number — so a full profile can be reported without a boundary crash.
+* **Thickness/temperature collapse.** The ORNL table is gridded on
+  (li6_enrichment, be_multiplier) ONLY: the campaign's other search dimensions
+  — ``blanket_thickness_cm`` and ``temperature_k`` — are silently ignored by
+  the interpolation, so two results differing only in thickness or temperature
+  receive the *same* SHIFT tritium ratio. This is known, flagged behavior:
+  every result carries ``axes_covered`` / ``ignored_parameters`` so consumers
+  can see the collapse, and ``saturated`` flags queries pinned to a grid
+  boundary (no gradient information). An extended table has been requested —
+  see ``Docs/data-requests/shift-eval-h5-request.md``.
 
 Beryllium multiplier mapping from result parameters (first match wins):
 
@@ -49,6 +58,13 @@ DEFAULT_H5_PATH = "neutronics-eval/neutronics_isotopics.h5"
 
 #: Nominal beryllium atom fraction in FLiBe (Li2BeF4: 2 Li + 1 Be + 4 F).
 NOMINAL_BE_AT_FRACTION = 1.0 / 7.0
+
+#: Search-space axes the ORNL eval table actually covers.
+AXES_COVERED = ("li6_enrichment", "be_multiplier")
+
+#: Campaign parameters the table has NO axis for — silently collapsed
+#: (see the "thickness/temperature collapse" adaptation in the module docstring).
+IGNORED_PARAMETERS = ("blanket_thickness_cm", "temperature_k")
 
 
 def _load_processor_class(h5_path: Path):
@@ -153,6 +169,10 @@ class ShiftH5NeutronicsEval:
             round(predicted_tbr - shift_ratio, 6) if predicted_tbr is not None else None
         )
 
+        # A query sitting ON a grid boundary (after clamping) carries no
+        # gradient information along that axis — flag it as saturated.
+        saturated = li6_c in self._li6_bounds or be_c in self._be_bounds
+
         return {
             "shift_tritium_ratio": round(shift_ratio, 6),
             "predicted_tbr": predicted_tbr,
@@ -161,6 +181,11 @@ class ShiftH5NeutronicsEval:
             "be_multiplier_used": round(be_c, 6),
             "clamped": bool(warnings),
             "clamp_warnings": warnings,
+            # Axis-coverage flags (see the thickness/temperature-collapse
+            # adaptation in the module docstring).
+            "axes_covered": list(AXES_COVERED),
+            "ignored_parameters": [p for p in IGNORED_PARAMETERS if p in parameters],
+            "saturated": saturated,
             "provenance": self.provenance,
         }
 

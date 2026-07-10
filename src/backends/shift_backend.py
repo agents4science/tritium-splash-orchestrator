@@ -35,8 +35,23 @@ class SHIFTNeutronicsBackend(NeutronicsBackend):
     def location(self) -> str:
         return "local"
 
+    @property
+    def provenance(self) -> str:
+        """Data provenance of the underlying interpolator.
+
+        The ORNL interpolator package exposes no ``provenance`` attribute;
+        it is real SHIFT data, reported as ``"ornl-package"``.
+        """
+        return getattr(self._interp, "provenance", None) or "ornl-package"
+
     def is_available(self) -> bool:
-        return True
+        """True when serving real SHIFT data (ORNL package or a table file).
+
+        False when only the synthetic-Beck fallback stub is loaded — the
+        backend still *works* (the factory ``type: shift`` branch never
+        consults this), but the data is not SHIFT transport output.
+        """
+        return self.provenance != "synthetic-beck"
 
     def create_geometry(
         self,

@@ -170,6 +170,23 @@ class EvaluatorAgent(Agent):
             usable_results, best_idx
         )
 
+        # Informational neutronics data provenance: which backends served this
+        # cycle's neutronics steps, and whether any of them are synthetic.
+        # None when the flows carried no recognizable neutronics step.
+        neutronics_provenance = self._neutronics_provenance_from_results(
+            usable_results
+        )
+        if (
+            neutronics_provenance is not None
+            and neutronics_provenance.get("synthetic")
+            and self._verbose
+        ):
+            print(
+                f"[Evaluator] WARNING cycle {cycle_number}: neutronics served by "
+                f"SYNTHETIC data ({', '.join(neutronics_provenance['backends'])}) "
+                "— TBR values are NOT SHIFT transport data"
+            )
+
         parallel_summary = self._build_parallel_summary(
             usable_results, all_scores, best_idx, objectives, neutronics_per_usable
         )
@@ -235,6 +252,8 @@ class EvaluatorAgent(Agent):
             "pareto_front": pareto_front,
             "convergence_reason": summary if decision in {"converged", "failed", "paused"} else None,
         }
+        if neutronics_provenance is not None:
+            state_patch["neutronics_provenance"] = neutronics_provenance
 
         # Map each usable result to its SHIFT cross-check entry (by identity)
         # so the returned all_scores list can carry it alongside the scores.
@@ -244,7 +263,7 @@ class EvaluatorAgent(Agent):
             if entry is not None
         }
 
-        return {
+        evaluation = {
             "decision": decision,
             "reason": summary,
             "best_result": best_overall_result,
@@ -277,6 +296,11 @@ class EvaluatorAgent(Agent):
             "neutronics_eval": neutronics_block,
             "state_patch": state_patch,
         }
+        # Additive key: present only when the flows carried a recognizable
+        # neutronics step, so evaluations without one are byte-identical.
+        if neutronics_provenance is not None:
+            evaluation["neutronics_provenance"] = neutronics_provenance
+        return evaluation
 
     @action
     async def analyze_results(
@@ -580,6 +604,49 @@ class EvaluatorAgent(Agent):
     # ------------------------------------------------------------------
     # SHIFT neutronics cross-check (additional, informational)
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _neutronics_provenance_from_results(results: list[dict]) -> dict | None:
+        """Scan results' ``stage_results`` for the neutronics backends used.
+
+        A step counts as a neutronics step when its id is a known neutronics
+        step id (``screening-neutronics`` / ``shift-neutronics``) or its
+        ``metrics.backend`` starts with ``shift`` or equals
+        ``surrogate``/``openmc``.
+
+        Returns ``{"backends": sorted list, "synthetic": bool}`` or ``None``
+        when no neutronics step was found. Purely informational — never feeds
+        into scoring, best-selection, or the decision.
+        """
+        neutronics_step_ids = {"screening-neutronics", "shift-neutronics"}
+        backends: set[str] = set()
+        found = False
+        for result in results or []:
+            stage_results = result.get("stage_results")
+            if not isinstance(stage_results, dict):
+                continue
+            for step_id, step in stage_results.items():
+                if not isinstance(step, dict):
+                    continue
+                metrics = step.get("metrics")
+                backend = ""
+                if isinstance(metrics, dict):
+                    backend = str(metrics.get("backend") or "")
+                is_neutronics = step_id in neutronics_step_ids or (
+                    backend.startswith("shift") or backend in {"surrogate", "openmc"}
+                )
+                if not is_neutronics:
+                    continue
+                found = True
+                if backend:
+                    backends.add(backend)
+        if not found:
+            return None
+        backend_list = sorted(backends)
+        synthetic = any(
+            "synthetic" in b or b == "surrogate" for b in backend_list
+        )
+        return {"backends": backend_list, "synthetic": synthetic}
 
     def _get_neutronics_eval(self) -> Any:
         """Return the SHIFT cross-check adapter (resolved lazily, cached).
