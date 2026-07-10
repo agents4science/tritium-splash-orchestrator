@@ -169,3 +169,54 @@ Deployment constraints:
 4. **VISTA-UI integration**: Campaign started via `POST /campaigns`, monitored via `GET /campaigns/{id}`, stopped via `POST /campaigns/{id}/stop`
 5. **Resilience**: System recovers from job failure or interruption; campaign state reloaded from JSON
 6. **Provenance**: Every result traceable to input parameters and code versions
+
+---
+
+## Status update (2026-07-09)
+
+The plan above is retained as written for historical context. Since it was
+drafted, the following has landed on the `new_arch` branch, and several
+original assumptions have deliberately diverged.
+
+### Diverged from the original plan (by design)
+
+- **Live SHIFT service → interpolation tables.** SHIFT is export-controlled,
+  so the plan's "wrap Shift code with API layer" became a table-interpolation
+  backend (`src/backends/shift_interp.py`, JSON/HDF5 via `SHIFT_TABLE_PATH`).
+  A synthetic development table serves until ORNL delivers a real one; runs on
+  the synthetic table are loudly flagged and `neutronics_provenance` is
+  recorded in evaluations and campaign JSON. The concrete asks to ORNL are in
+  `Docs/data-requests/shift-table-request.md` and
+  `Docs/data-requests/shift-eval-h5-request.md`.
+- **IBM Quantum / SuperSalt absent — out of scope.** The Week 2 quantum
+  deliverables (SuperSalt DFT wrapper, IBM Quantum queue management) were
+  descoped. The quantum slot is filled by PySCF MP2 delta corrections plus a
+  schema-only precomputed quantum-features store
+  (`src/backends/quantum_features.py`; ask in
+  `Docs/data-requests/quantum-features-request.md`).
+- **VISTA REST server → integration sketch.** VISTA re-implemented campaigns
+  natively and consumes SPLASH as a read-only subprocess skill rather than
+  through `POST /campaigns`. The REST spec (`apis/orchestrator.openapi.yaml`)
+  remains spec-only; the real integration seams and their blockers are
+  documented in `Docs/vista-integration.md`.
+- **MSTDB data-backend integration** remains a plan-level gap (DataAgent still
+  runs the surrogate catalog or Materials Project).
+
+### Completed since the original plan
+
+- **MCP runner functional**: `MCPGenesisRunner` now opens a real MCP session
+  (SSE/streamable-HTTP, `SPLASH_MCP_AUTH_TOKEN`), uses a result-file contract
+  (`--result-json` with stdout fallback), and resubmits failed Slurm jobs.
+- **Six-site matrix**: configs and setup scripts for Perlmutter, Polaris,
+  Sophia, Frontier, Aurora (GPU attempt experimental), and Lux (env-gated
+  pending OLCF docs), with `gpu_vendor`-aware placement validation and
+  per-stage `dft`/`mlff`/`md`/`delta` blocks.
+- **Retry/resume hardening**: per-flow timeouts wired end-to-end
+  (`--flow-timeout`, `execution.flow_timeout_s`), a flow retry policy
+  (`max_flow_retries`, `min_successful_flows`, `max_failed_cycles`), and a
+  real `--resume` that continues the same campaign id, history, and Pareto
+  front.
+- **Quantum-features schema slot**: interface + JSON/HDF5 table format landed;
+  no production data ships until the collaborator delivery.
+- **ORNL data-request docs**: `Docs/data-requests/` records the exact table
+  formats and validation expectations this plan depends on.

@@ -81,14 +81,23 @@ The patterns explored here—schema-driven composition, explicit provenance, LLM
 │   │   ├── chemistry.py             # Chemistry WG service
 │   │   └── quantum.py               # Quantum WG service
 │   ├── backends/                    # Pluggable physics backends
-│   │   ├── vista_backend.py         # VISTA-Backend interface + LLM stub (new)
+│   │   ├── vista_backend.py         # VISTA-Backend stub + OpenAI-compliant responses client
 │   │   ├── genesis_runner.py        # Compatibility exports for flow_runner.py
 │   │   ├── base.py                  # Neutronics backend interface
 │   │   ├── surrogate_backend.py     # BeckPhysicsModel wrapper
 │   │   ├── openmc_backend.py        # OpenMC Monte Carlo
+│   │   ├── shift_backend.py         # SHIFT-table neutronics backend
+│   │   ├── shift_interp.py          # SHIFT table interpolation (JSON/HDF5)
 │   │   ├── chemistry_base.py        # Chemistry backend interface
 │   │   ├── chemistry_surrogate.py   # Chemistry surrogate
 │   │   ├── chemistry_mace.py        # MACE neural network potential
+│   │   ├── dft_base.py / dft_cp2k.py / dft_surrogate.py       # DFT labeling (CP2K + fallback)
+│   │   ├── globus_dft.py            # Remote CP2K labeling via Globus Compute
+│   │   ├── mlff_base.py / mlff_mace.py / mlff_surrogate.py    # MLFF committee training (MACE + fallback)
+│   │   ├── md_base.py / md_lammps.py / md_openmm.py / md_surrogate.py  # MD transport engines
+│   │   ├── md_analysis.py           # Engine-independent committee frame analysis
+│   │   ├── delta_base.py / quantum_mp2_delta.py               # Delta-learning corrections (PySCF MP2 + fallback)
+│   │   ├── quantum_features.py      # Precomputed quantum-features store (schema-only)
 │   │   ├── quantum_base.py          # Quantum backend interface
 │   │   ├── quantum_surrogate.py     # Quantum surrogate
 │   │   ├── quantum_pyscf.py         # PySCF CCSD(T)
@@ -97,22 +106,31 @@ The patterns explored here—schema-driven composition, explicit provenance, LLM
 │   │   └── data_mp.py               # Materials Project API
 │   ├── workflows/                   # Workflow execution
 │   │   └── runner.py                # run_coordinator_campaign() + legacy run_beck_workflow()
-│   ├── flow_runner.py               # Local, Globus Compute, and MCP flow runners
-│   ├── inner_loop.py                 # Shared topical-agent Beck inner flow
+│   ├── flow_runner.py               # Local, pooled, Globus Compute, and MCP flow runners
+│   ├── inner_loop.py                 # Shared topical-agent inner flows (beck + mlp compositions)
+│   ├── artifacts.py                  # Versioned artifact store (manifests by value, payloads site-local)
+│   ├── transfer.py                   # Globus Transfer adapter for cross-site artifact fallback
+│   ├── neutronics_eval.py            # SHIFT evaluation-table cross-check
 │   ├── runtime.py                    # Academy exchange/executor/placement factory
 │   ├── physics_model.py             # BeckPhysicsModel (surrogate physics)
 │   ├── prompts.py                   # LLM system prompts
 │   ├── campaign.py                  # Campaign state persistence
 │   ├── telemetry.py                 # OpenTelemetry instrumentation (optional)
 │   └── main.py                      # CLI entry point
+├── configs/                         # Per-site configs (perlmutter, polaris, sophia, frontier, aurora, lux, ...)
+├── scripts/hpc/                     # Per-site setup scripts (install | config | endpoint | preflight ...)
+├── tests/                           # Pytest suite (185 tests; run in CI)
 ├── examples/
 │   ├── golden/                      # Canonical valid compositions
+│   ├── mlp/                         # MLP campaign configs (e.g. campaign-flibe.yaml)
 │   └── sample-output/               # Example CLI output
 ├── docker-compose.yml               # Jaeger for trace visualization
 ├── Docs/
 │   ├── architecture.md              # System architecture documentation
 │   ├── beck-physics-model.md        # Physics model documentation
 │   ├── beck-workflow-diagram.png    # Beck workflow visualization
+│   ├── vista-integration.md         # VISTA <-> SPLASH integration sketch
+│   ├── data-requests/               # ORNL data asks (SHIFT tables, eval h5, quantum features)
 │   └── ...                          # Additional documentation
 └── campaigns/                       # Saved campaign states (JSON)
 ```
@@ -147,6 +165,23 @@ python -m src.main --beck --max-cycles 5
 ```
 
 **What happens**: The coordinator requests parameter sets from VISTA-Backend (or falls back to LLM sampling), launches them in parallel through `FlowRunnerClient`, collects raw results including failures, and passes the full batch to the evaluator. The evaluator validates results, scores objectives, updates the Pareto front, and uses an LLM to decide whether to continue, converge, or fail.
+
+### Key CLI Flags
+
+| Flag | Description |
+|------|-------------|
+| `--beck` | Run the cyclic optimization campaign (the main demonstration) |
+| `--max-cycles N` | Maximum campaign cycles (default 10) |
+| `--parallel N` / `-j N` | Parallel candidate flows per cycle |
+| `--inner-composition {beck,mlp}` | Inner-loop composition: `beck` (heuristic surrogate flow) or `mlp` (collaborator-code pipeline: CP2K labels, MACE fine-tuning with active learning, LAMMPS/openMM MD, SHIFT-table neutronics) |
+| `--campaign-config FILE` | JSON/YAML campaign config submitted by the scientist (search space, objectives, constraints, composition, preset, max_cycles, parallel) — typically derived from VISTA exploration, e.g. `examples/mlp/campaign-flibe.yaml` |
+| `--flow-timeout SECONDS` | Per-flow timeout; overrides campaign-config and `execution.flow_timeout_s` (defaults: 36000 for `mlp`, 3600 for `beck`) |
+| `--resume PATH` | Resume a saved campaign state file — continues the **same** campaign id, history, and Pareto front, appending new cycles to the same campaign JSON |
+| `--dry-run` | Validate remote execution config, report agent placement, and probe endpoints without launching agents or submitting jobs |
+| `--check-sites` | Probe HPC sites at startup for availability |
+| `--preset {default,AL}` | Search-space preset (`AL` = Atomic Landscape, variable FLiBe composition) |
+
+Precedence for shared settings: explicit CLI value > campaign-config value > `splash.yaml` config > built-in default.
 
 ### Using a Real LLM
 
@@ -200,20 +235,18 @@ The current implementation is a working prototype. Key areas for development:
 - Review LLM prompts for scientific accuracy and appropriate domain context
 
 **HPC Integration**
-- Deploy OpenMC for real Monte Carlo neutronics (currently surrogate only)
-- Run on ALCF systems (Polaris, Sophia) via Globus Compute—infrastructure is in place, pending access
+- Site configs and setup scripts now cover six sites (Perlmutter, Polaris, Sophia, Frontier, Aurora, Lux) — first real runs per site remain to be executed (see [HPC Site Configurations](#hpc-site-configurations))
 - Enable LBNL and OLCF to run components as part of multi-site demo
-- Switch from OpenAI to Argonne inference service for LLM calls
+- The Argonne ALCF Inference Service (`https://inference.alcf.anl.gov/v1`) is wired as an LLM provider with per-call token refresh; OpenAI/Anthropic remain alternatives
 
 **Architecture**
-- Implement `MCPGenesisRunner` MCP session initialization for production Slurm submission
-- Implement `VISTABackendHTTPClient` when the real VISTA-Backend API is accessible
-- Add provenance tracking for full reproducibility
-- Align data sources and codes with broader Splash project components
+- ~~Implement `MCPGenesisRunner` MCP session initialization~~ — done: real MCP session (SSE/streamable-HTTP), result-file contract, and Slurm resubmission are in place
+- VISTA integration: `VISTAResponsesBackend` (OpenAI-compliant responses API) exists; the concrete integration path against VISTA's actual code is sketched in [Docs/vista-integration.md](Docs/vista-integration.md)
+- Align data sources and codes with broader Splash project components (real SHIFT tables and quantum-features data are pending ORNL delivery — see [Docs/data-requests/](Docs/data-requests/))
 
 **Testing**
 - Validate physics outputs against known benchmarks
-- Add unit tests for scientific correctness (not just integration tests)
+- A 185-test pytest suite (`tests/`, run in CI) covers the MLP DAG, artifact store, backend fallbacks, SHIFT interpolation, and campaign spine; scientific-correctness benchmarks are still open
 
 ---
 
@@ -352,6 +385,53 @@ If a production backend is requested but not available (missing dependencies or 
 [Backend] WARNING: OpenMC not available, falling back to surrogate
 [Backend] Using surrogate neutronics backend
 ```
+
+## MLP Inner Composition (Collaborator Codes)
+
+`--inner-composition mlp` (or `workflow.composition: mlp`) replaces the Beck heuristics with the production physics pipeline: CP2K DFT labeling → MACE committee fine-tuning → LAMMPS/openMM tritium-transport MD → committee-uncertainty active-learning selection, plus SHIFT-table neutronics and an optional MP2 delta-correction step. Every real code has a loudly-marked surrogate fallback (`stub: true` in results) so the full loop runs anywhere:
+
+| Stage | Real backend | Surrogate fallback | Config key |
+|-------|--------------|--------------------|------------|
+| DFT labeling | CP2K (`dft_cp2k.py`, local or remote via `globus_dft.py`) | Synthetic labels | `backends.dft` |
+| MLFF training | MACE committee fine-tune (`mlff_mace.py`) | Pseudo-checkpoints | `backends.mlff` |
+| MD transport | LAMMPS `pair_style mace` / openMM (`md_lammps.py`, `md_openmm.py`) | Arrhenius transport | `backends.md` |
+| Delta corrections | PySCF MP2 (`quantum_mp2_delta.py`) | Gaussian corrections | `backends.delta` |
+| Neutronics | SHIFT table interpolation (`shift_interp.py`, JSON/HDF5 via `SHIFT_TABLE_PATH`) | Beck-derived synthetic table | `neutronics.type: shift` |
+
+Notes:
+
+- **Neutronics provenance is surfaced, not hidden**: when the synthetic SHIFT table is in use, the evaluator prints a per-cycle SYNTHETIC warning and records `neutronics_provenance` in each evaluation and in the campaign JSON. An independent cross-check against a SHIFT evaluation table lives in `src/neutronics_eval.py` (see `neutronics-eval/`). Real tables are pending ORNL delivery ([Docs/data-requests/](Docs/data-requests/)).
+- **Quantum-features store** (`src/backends/quantum_features.py`): a schema-only slot for precomputed quantum features (T2-fraction corrections, JSON/HDF5). No data ships with the repo — the store resolves to disabled until the Quantum WG delivers a table ([Docs/data-requests/quantum-features-request.md](Docs/data-requests/quantum-features-request.md)). Purely informational; never affects scoring.
+- **Artifact contract** (`src/artifacts.py`): manifests travel by value; large payloads (checkpoints, trajectories) stay site-local, so MLFF training and MD must be co-located. `src/transfer.py` provides an optional Globus Transfer fallback for cross-site resolution.
+
+See [Docs/architecture.md](Docs/architecture.md#mlp-inner-composition-collaborator-codes) for the full step table and active-learning loop description.
+
+## Execution Backends (Flow Runners)
+
+Candidate inner flows are launched through a `FlowRunnerClient` selected by `execution.backend`:
+
+| Runner | Backend key | Status | Notes |
+|--------|-------------|--------|-------|
+| `PooledAcademyFlowRunner` | `local` (default) | Ready | N persistent topical-agent stacks reused across cycles; keeps MLFF models and artifact-store state warm for the active-learning loop |
+| `LocalAcademyFlowRunner` | `local` (one-shot paths) | Ready | Fresh agents per flow |
+| `GlobusComputeAcademyFlowRunner` | `globus_compute` | Ready (pooled) | Persistent stacks on Globus Compute endpoints; supports `--dry-run` endpoint probing and 8 MB result-size truncation |
+| `MCPGenesisRunner` | `mcp_genesis` | Functional | Real MCP session (SSE/streamable-HTTP, `SPLASH_MCP_AUTH_TOKEN`); whole-flow Slurm jobs with a result-file contract (`--result-json`, stdout last-line fallback) and automatic resubmission |
+| `RestBatchFlowRunner` | `rest_batch` | Reserved | Not yet implemented — will target facility REST batch APIs (OLCF S3M, NERSC SF-API) |
+
+## HPC Site Configurations
+
+Per-site configs live in `configs/` and matching setup scripts in `scripts/hpc/`:
+
+| Site | Facility | Config | Setup script | Notes |
+|------|----------|--------|--------------|-------|
+| Perlmutter | NERSC | `configs/perlmutter.yaml` | `setup_perlmutter.sh` | NVIDIA; CUDA builds |
+| Polaris | ALCF | `configs/polaris.yaml` | `setup_polaris.sh` | NVIDIA |
+| Sophia | ALCF | `configs/sophia.yaml` | `setup_sophia.sh` | NVIDIA; also hosts the Redis-distributed demo |
+| Frontier | OLCF | `configs/frontier.yaml` | `setup_frontier.sh` | AMD (ROCm); user-managed endpoint |
+| Aurora | ALCF | `configs/aurora.yaml` | `setup_aurora.sh` | Intel; GPU (xpu) attempt is experimental — falls back to CPU |
+| Lux | OLCF | `configs/lux.yaml` | `setup_lux.sh` | Env-gated pending OLCF user docs |
+
+Each setup script supports `install | build-notes | stage-checkpoints | config | endpoint | preflight` subcommands. All site configs declare `gpu_vendor` and per-stage `dft`/`mlff`/`md`/`delta` blocks; `validate_config` fail-fasts on invalid placements (e.g. VASP on an AMD/Intel site, remote MLFF/MD without a chemistry placement, MLFF/MD not co-located). Frontier/Aurora/Lux configs reference environment variables (endpoint UUIDs, accounts) and fail loudly until those are exported.
 
 ## Distributed Execution
 
@@ -538,8 +618,10 @@ Splash auto-selects an LLM provider based on available API keys:
 
 1. **OpenAI** (if `OPENAI_API_KEY` is set)
 2. **Anthropic** (if `ANTHROPIC_API_KEY` is set)
-3. **Argonne ALCF** (if `ARGONNE_API_KEY` or Globus tokens available)
+3. **Argonne ALCF Inference Service** (if `ARGONNE_API_KEY` or Globus tokens available; endpoint `https://inference.alcf.anl.gov/v1`, overridable via `ARGONNE_BASE_URL`/`ARGONNE_MODEL`)
 4. **Mock** (fallback for testing without API access)
+
+Providers are wrapped in a resilient chain with per-call timeout, retry/backoff, and failover to the next available provider (`SPLASH_LLM_TIMEOUT_S` tunes the timeout; `SPLASH_LLM_RESILIENT=0` disables the wrapper).
 
 ## Observability (OpenTelemetry)
 
@@ -660,7 +742,9 @@ This workflow crosses WG boundaries seamlessly because all services speak the sa
 - **[Beck Physics Model](Docs/beck-physics-model.md)**: Detailed documentation of the surrogate physics model
 - **[Backend Comparison Report](BACKEND_COMPARISON_REPORT.md)**: Historical comparison of physics backends and LLM evaluation paths with results
 - **[Example Campaign Report](examples/sample-output/beck-campaign-report.md)**: Generated via `python -m src.report -a`
-- **[HPC Deployment Plan](Docs/HPC_DEPLOYMENT_PLAN.md)**: 4-week implementation plan for production deployment
+- **[HPC Deployment Plan](Docs/HPC_DEPLOYMENT_PLAN.md)**: 4-week implementation plan for production deployment (with dated status updates)
+- **[VISTA Integration Sketch](Docs/vista-integration.md)**: The subprocess-skill contract VISTA relies on today and the candidate future integration seams
+- **[Data Requests](Docs/data-requests/)**: Concrete asks to ORNL collaborators (SHIFT interpolation table, SHIFT evaluation h5, quantum-features table)
 - **[Governance](Docs/GOVERNANCE.md)**: Schema ownership, change processes, and versioning
 
 ## Acknowledgments

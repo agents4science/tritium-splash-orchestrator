@@ -1,5 +1,11 @@
 # Orchestrator API Contract
 
+> **Status note**: the campaign REST surface described here remains
+> **spec-only** — no HTTP server ships in this repository. The concrete
+> integration sketch against VISTA's actual API (the subprocess-skill
+> contract VISTA relies on today, plus the candidate REST/MCP seams and
+> their blockers) lives in [Docs/vista-integration.md](Docs/vista-integration.md).
+
 This document defines two contracts:
 
 1. **Campaign API** — between VISTA-UI and the Splash campaign coordination layer (CoordinatorAgent)

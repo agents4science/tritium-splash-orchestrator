@@ -210,8 +210,10 @@ VISTABackendClient (Protocol)
 FlowRunnerClient (Protocol)
 ├── PooledAcademyFlowRunner         — N persistent topical-agent stacks (campaign default)
 ├── LocalAcademyFlowRunner          — fresh agents per flow (one-shot paths)
-├── GlobusComputeAcademyFlowRunner  — launches configured agents via Academy + Globus Compute
-└── MCPGenesisRunner                — submits whole-flow Slurm jobs via Genesis Runner MCP
+├── GlobusComputeAcademyFlowRunner  — pooled persistent stacks via Academy + Globus Compute
+├── MCPGenesisRunner                — submits whole-flow Slurm jobs via Genesis Runner MCP
+└── RestBatchFlowRunner             — RESERVED (not implemented): facility REST batch APIs
+                                      (OLCF S3M, NERSC SF-API)
 ```
 
 | Method | Description |
@@ -221,7 +223,13 @@ FlowRunnerClient (Protocol)
 | `cancel(job_id)` | Best-effort cancellation |
 | `health()` | Runner health/status |
 
-`PooledAcademyFlowRunner` (the default for local campaign execution) launches `n_parallel` persistent stacks once and reuses them for every flow of every cycle until campaign end. Persistence keeps backend state warm across cycles — loaded MLFF models, MD engines, and the chemistry agent's artifact-store handles — which the MLP active-learning loop depends on. `LocalAcademyFlowRunner` keeps the original fresh-agents-per-flow behavior for one-shot paths. `GlobusComputeAcademyFlowRunner` uses Academy `Manager(..., executors=...)` with Globus Compute executors for YAML-selected agent placements. `MCPGenesisRunner` invokes `python -m src.main --inner-loop-json '<payload>'` in the submitted Slurm job.
+`PooledAcademyFlowRunner` (the default for local campaign execution) launches `n_parallel` persistent stacks once and reuses them for every flow of every cycle until campaign end. Persistence keeps backend state warm across cycles — loaded MLFF models, MD engines, and the chemistry agent's artifact-store handles — which the MLP active-learning loop depends on. `LocalAcademyFlowRunner` keeps the original fresh-agents-per-flow behavior for one-shot paths.
+
+`GlobusComputeAcademyFlowRunner` subclasses the pooled runner: it uses Academy `Manager(..., executors=...)` with Globus Compute executors for YAML-selected agent placements, keeps the same persistent stacks across cycles, supports `--dry-run` (validate config, report placement, probe endpoints — no agents launched), and truncates oversized results at 8 MB.
+
+`MCPGenesisRunner` is functional: it opens a real MCP session (SSE or streamable HTTP, optional bearer auth via `SPLASH_MCP_AUTH_TOKEN`), submits whole-flow Slurm jobs that invoke `python -m src.main --inner-loop-json '<payload>' --result-json <path>`, reads results through a result-file contract (JSON result file, with a stdout last-line fallback), and resubmits failed jobs per the retry policy.
+
+Failed flows across all runners are governed by the `execution` retry policy (`max_flow_retries`, `retry_backoff_s`, `retry_on_timeout`, `min_successful_flows`, `max_failed_cycles`): the evaluator marks failures as retryable or not, and the coordinator tolerates a bounded number of retryable-failed cycles before failing the campaign.
 
 ---
 
@@ -250,6 +258,10 @@ Replaces the Beck heuristics with the production physics codes:
 **Artifact contract** (`src/artifacts.py`): manifests travel by value, payloads stay with their owner; small data (AL configs, DFT labels) goes by value; large payloads (checkpoints, trajectories) are site-local — training and MD must be co-located (the backend factory warns when `backends.mlff.site != backends.md.site`).
 
 Fallback stubs (loudly marked, `stub: True` in results) stand in for every code that is unavailable: synthetic DFT labels, pseudo-checkpoints, Arrhenius MD transport, a Beck-derived synthetic SHIFT table, and Gaussian delta corrections. Real codes drop in behind the same abstract base classes (`dft_base`, `mlff_base`, `md_base`, `delta_base`).
+
+**Neutronics provenance surfacing**: `SHIFTNeutronicsBackend` reports whether it is running on a real ORNL table or the synthetic fallback (`is_available()` / provenance fields). The evaluator prints a per-cycle SYNTHETIC warning when applicable and records a top-level `neutronics_provenance` field in each evaluation and in the persisted campaign JSON. `src/neutronics_eval.py` provides an independent cross-check against a SHIFT evaluation table (with `axes_covered` / `ignored_parameters` / `saturated` flags). SHIFT tables load from JSON or HDF5 (`SHIFT_TABLE_PATH`); the `.h5` layout and the asks to ORNL are documented in `Docs/data-requests/`.
+
+**Quantum-features store** (`src/backends/quantum_features.py`): a schema-only interface (`QuantumFeaturesProtocol`, JSON/HDF5 `QuantumFeaturesTable`) for precomputed quantum features such as T2-fraction corrections. No production data ships with the repo — `create_quantum_features_store()` returns `None` until a table path is configured (`quantum_features` config block, `SPLASH_QUANTUM_FEATURES_PATH`). `QuantumAgent` exposes `query_features` / `get_t2_ratio` actions and prefixes `compute_delta_corrections` with a precomputed-delta preamble when the store is enabled. Purely informational; never affects scoring or decisions.
 
 ---
 
@@ -440,25 +452,27 @@ The inner-loop pipeline is implemented in `src/inner_loop.py` and executed by `O
 
 | Component | Status | Notes |
 |-----------|--------|-------|
-| CoordinatorAgent | **Production-ready** | Campaign loop, state persistence, VISTA-UI interface |
-| ExpGenerationAgent | **Production-ready** | LHS sampling, parallel flow launch, VISTA-Backend stub |
-| EvaluatorAgent | **Production-ready** | Pareto scoring, LLM decisions |
-| VISTABackendStub | Development stub | Replace with `VISTABackendHTTPClient` when API is available |
-| LocalAcademyFlowRunner | **Production-ready** | In-process topical-agent flow launch for development/testing |
-| GlobusComputeAcademyFlowRunner | Dry-run ready | Academy remote-agent placement through Globus Compute executors |
-| MCPGenesisRunner | Partial | MCP session wiring pending; Slurm polling logic complete |
-| OpenAPI spec | **Complete** | `apis/orchestrator.openapi.yaml` — VISTA-UI contract |
+| CoordinatorAgent | **Production-ready** | Campaign loop, retry/resume policy, state persistence (schema_version 1), VISTA-UI interface |
+| ExpGenerationAgent | **Production-ready** | LHS sampling, parallel flow launch, VISTA-Backend fallback |
+| EvaluatorAgent | **Production-ready** | Pareto scoring, retryable-failure classification, neutronics-provenance surfacing, LLM decisions |
+| VISTABackendStub | Development stub | LLM-based stand-in; `VISTAResponsesBackend` (OpenAI-compliant responses API) exists for `vista.mode: responses`; integration path in `Docs/vista-integration.md` |
+| PooledAcademyFlowRunner | **Production-ready** | Campaign default; persistent stacks keep MLP state warm across cycles |
+| LocalAcademyFlowRunner | **Production-ready** | Fresh-agents-per-flow launch for one-shot paths |
+| GlobusComputeAcademyFlowRunner | Pooled, dry-run ready | Persistent remote stacks through Globus Compute executors; `--dry-run` probing; 8 MB result truncation |
+| MCPGenesisRunner | **Functional** | Real MCP session (SSE/streamable-HTTP, `SPLASH_MCP_AUTH_TOKEN`), result-file contract, Slurm resubmission |
+| RestBatchFlowRunner | Reserved | Not implemented; slot for facility REST batch APIs (OLCF S3M, NERSC SF-API) |
+| OpenAPI spec | **Complete** | `apis/orchestrator.openapi.yaml` — VISTA-UI contract (spec-only; see `Docs/vista-integration.md`) |
 
 ### Inner-Loop Physics
 
 | Component | Status | Notes |
 |-----------|--------|-------|
-| OrchestratorAgent | **Production-ready** | Full workflow execution engine |
+| OrchestratorAgent | **Production-ready** | Full workflow execution engine; AST-whitelisted formula evaluation |
 | DirectorAgent | Compatibility | Legacy planning/adaptive-control wrapper only |
-| NeutronicsAgent | Surrogate | Needs OpenMC/MCNP integration |
-| ChemistryAgent | Surrogate | Needs VASP/MACE integration |
-| QuantumAgent | Surrogate | Needs IBM Quantum/IonQ integration |
-| DataAgent | Surrogate | Needs MSTDB database integration |
+| NeutronicsAgent | Surrogate default + SHIFT interpolation | OpenMC backend available; SHIFT table backend integrated but runs on a **synthetic** table until ORNL delivers a real one (loudly flagged, provenance recorded) |
+| ChemistryAgent | Surrogate default + MLP backends integrated | CP2K labeling (local + remote Globus dispatch), MACE committee training (offline checkpoint staging, parallel members), LAMMPS/openMM MD with checkpoint-restart; awaiting first real HPC runs. VASP remains a stub (licensed, NVIDIA-only) |
+| QuantumAgent | Surrogate default + MP2 delta | PySCF MP2 delta corrections integrated; quantum-features store is schema-only pending collaborator data. IBM Quantum/IonQ out of scope |
+| DataAgent | Surrogate | Materials Project backend available; MSTDB database integration out of scope |
 | BeckPhysicsModel | Development tool | Enables testing without HPC |
 
 ---
@@ -499,11 +513,57 @@ python -m src.report -t  # View execution timeline
 |----------|-------------|
 | `OPENAI_API_KEY` | OpenAI API key for LLM calls |
 | `ANTHROPIC_API_KEY` | Anthropic API key (alternative) |
+| `ARGONNE_API_KEY` | Argonne ALCF Inference Service key (per-call Globus token refresh also supported) |
+| `ARGONNE_BASE_URL` | ALCF inference endpoint (default `https://inference.alcf.anl.gov/v1`) |
+| `ARGONNE_MODEL` | Model served by the ALCF Inference Service |
+| `SPLASH_LLM_TIMEOUT_S` | Per-call LLM timeout in seconds (default 120) |
+| `SPLASH_LLM_RESILIENT` | Set `0` to disable the retry/backoff/failover LLM wrapper |
 | `SPLASH_NEUTRONICS_BACKEND` | `surrogate` (default) or `openmc` |
+| `SPLASH_NEUTRONICS_TYPE` | Neutronics backend type override (e.g. `shift`) |
+| `SHIFT_TABLE_PATH` | Path to a SHIFT interpolation table (JSON or HDF5); synthetic fallback if unset |
 | `SPLASH_CHEMISTRY_BACKEND` | `surrogate` (default) or `mace` |
 | `SPLASH_QUANTUM_BACKEND` | `surrogate` (default) or `pyscf` |
+| `SPLASH_QUANTUM_FEATURES` | Kill-switch for the quantum-features store (`off`/`false`/`0`/`no` disables) |
+| `SPLASH_QUANTUM_FEATURES_PATH` | Path to a quantum-features table (JSON or HDF5); store disabled if unset |
 | `SPLASH_DATA_BACKEND` | `surrogate` (default) or `mp` |
 | `MP_API_KEY` | Materials Project API key |
+| `SPLASH_MCP_AUTH_TOKEN` | Bearer token for the Genesis Runner MCP session |
+| `SPLASH_GLOBUS_TRANSFER_REFRESH_TOKEN` | Globus Transfer refresh token (enables the cross-site artifact transfer adapter) |
+| `SPLASH_GLOBUS_CLIENT_ID` | Globus Native App client UUID for the transfer adapter |
+| `MACE_OFFLINE` | Forbid foundation-checkpoint downloads; require a locally staged checkpoint |
+| `SPLASH_ARTIFACTS_RECOVER` | Set `1` to quarantine a corrupt artifact index and start fresh (default: raise) |
+
+### Execution Block (`splash.yaml`)
+
+```yaml
+execution:
+  backend: local            # local | globus_compute | mcp_genesis (rest_batch reserved)
+  flow_timeout_s: 36000     # per-flow timeout; CLI --flow-timeout overrides
+  max_flow_retries: 1       # resubmissions per failed flow (0 disables)
+  retry_backoff_s: 30.0     # sleep = retry_backoff_s * 2**attempt
+  retry_on_timeout: false   # per-flow timeouts are NOT retried by default
+  min_successful_flows: 1   # cycle usable iff >= this many flows completed
+  max_failed_cycles: 2      # consecutive retryable-failed cycles before campaign fails
+```
+
+### Quantum Features Block (`splash.yaml`)
+
+```yaml
+quantum_features:
+  enabled: true             # SPLASH_QUANTUM_FEATURES env overrides
+  path: null                # JSON/HDF5 table; store resolves to None until set
+```
+
+### Site Keys (`sites.<name>` in `splash.yaml` / `configs/*.yaml`)
+
+Beyond endpoint/account/queue, each site may declare:
+
+- `gpu_vendor` — `nvidia` | `amd` | `intel`; drives placement validation (e.g. VASP on AMD/Intel is a hard error)
+- `transfer_collection` / `transfer_base_path` — Globus collection UUID and POSIX root for the cross-site artifact transfer adapter (`src/transfer.py`)
+- `rest_api_url` — reserved for the future `rest_batch` execution backend
+- Per-stage `dft` / `mlff` / `md` / `delta` blocks with backend-specific options
+
+Environment endpoint overrides **merge** into configured sites rather than replacing them.
 
 ### Campaign Presets
 
@@ -530,28 +590,50 @@ src/
 │   ├── quantum.py        # Quantum corrections
 │   └── data.py           # Material catalogs
 ├── backends/
-│   ├── vista_backend.py  # VISTA-Backend interface + stub (new)
+│   ├── vista_backend.py  # VISTA-Backend stub + OpenAI-compliant responses client
 │   ├── genesis_runner.py # Compatibility exports for flow_runner.py
 │   ├── base.py           # Neutronics backend interface
 │   ├── surrogate_backend.py
 │   ├── openmc_backend.py
+│   ├── shift_backend.py  # SHIFT-table neutronics backend
+│   ├── shift_interp.py   # SHIFT table interpolation (JSON/HDF5)
 │   ├── chemistry_base.py
 │   ├── chemistry_surrogate.py
 │   ├── chemistry_mace.py
+│   ├── dft_base.py       # DFT labeling interface
+│   ├── dft_cp2k.py       # CP2K labeling
+│   ├── dft_surrogate.py  # Synthetic labels fallback
+│   ├── globus_dft.py     # Remote CP2K labeling via Globus Compute (labels by value)
+│   ├── mlff_base.py      # MLFF training interface
+│   ├── mlff_mace.py      # MACE committee fine-tuning
+│   ├── mlff_surrogate.py # Pseudo-checkpoint fallback
+│   ├── md_base.py        # MD engine interface
+│   ├── md_lammps.py      # LAMMPS pair_style mace
+│   ├── md_openmm.py      # openMM / openmm-ml
+│   ├── md_surrogate.py   # Arrhenius transport fallback
+│   ├── md_analysis.py    # Engine-independent committee frame analysis
+│   ├── delta_base.py     # Delta-correction interface
+│   ├── quantum_mp2_delta.py  # PySCF MP2 delta corrections
+│   ├── quantum_features.py   # Precomputed quantum-features store (schema-only)
 │   ├── quantum_base.py
 │   ├── quantum_surrogate.py
 │   ├── quantum_pyscf.py
 │   ├── data_base.py
 │   ├── data_surrogate.py
 │   └── data_mp.py
-├── flow_runner.py        # Local, Globus Compute, and MCP flow runners
-├── inner_loop.py         # Shared topical-agent Beck inner flow
+├── compute/
+│   └── endpoint_config.py # SITE_ENDPOINT_CONFIGS registry + write_endpoint_config
+├── flow_runner.py        # Local, pooled, Globus Compute, and MCP flow runners (+ reserved rest_batch)
+├── inner_loop.py         # Shared topical-agent inner flows (beck + mlp compositions)
+├── artifacts.py          # Versioned artifact store (manifests by value, payloads site-local)
+├── transfer.py           # Globus Transfer adapter (cross-site artifact fallback)
+├── neutronics_eval.py    # SHIFT evaluation-table cross-check
 ├── runtime.py            # Academy exchange/executor/placement helper
 ├── workflows/
 │   └── runner.py         # run_coordinator_campaign() + legacy run_beck_workflow()
 ├── physics_model.py      # BeckPhysicsModel (surrogate physics)
 ├── prompts.py            # LLM system prompts
-├── campaign.py           # CampaignState persistence
+├── campaign.py           # CampaignState persistence (schema_version 1)
 ├── telemetry.py          # OpenTelemetry instrumentation (optional)
 └── main.py               # CLI entry point
 
@@ -561,6 +643,11 @@ apis/
 ├── chemistry.openapi.yaml
 └── neutronics.openapi.yaml
 
+configs/                 # Per-site configs: perlmutter, polaris, sophia, frontier, aurora, lux, ...
+scripts/hpc/             # Per-site setup scripts (install | build-notes | stage-checkpoints | config | endpoint | preflight)
+tests/                   # Pytest suite (185 tests; run in CI)
 campaigns/               # Saved campaign states (JSON)
 Docs/                    # Documentation
+├── vista-integration.md # VISTA <-> SPLASH integration sketch
+└── data-requests/       # ORNL data asks (SHIFT table, eval h5, quantum features)
 ```
