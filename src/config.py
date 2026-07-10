@@ -42,9 +42,12 @@ BackendType = Literal[
     "ornl_delta",
 ]
 GpuVendor = Literal["nvidia", "amd", "intel", "none"]
-ExecutionBackend = Literal["local", "globus_compute", "mcp_genesis"]
+# "rest_batch" is a reserved slot for the future facility-REST runner
+# (OLCF S3M / NERSC Superfacility API); create_flow_runner raises
+# NotImplementedError for it today.
+ExecutionBackend = Literal["local", "globus_compute", "mcp_genesis", "rest_batch"]
 ExchangeType = Literal["local", "redis", "http", "cloud"]
-SiteKind = Literal["local", "globus_compute", "mcp_genesis"]
+SiteKind = Literal["local", "globus_compute", "mcp_genesis", "rest_batch"]
 
 
 @dataclass
@@ -72,6 +75,10 @@ class SiteConfig:
     # root that corresponds to this site's artifact-store root.
     transfer_collection: str | None = None
     transfer_base_path: str | None = None
+    # Future facility-REST batch runner (OLCF S3M / NERSC SF-API). Parsed and
+    # carried today; consumed by RestBatchFlowRunner when it lands.
+    rest_api_url: str | None = None
+    rest_token_env: str | None = None
     env: dict[str, str] = field(default_factory=dict)
     user_endpoint_config: dict[str, Any] = field(default_factory=dict)
     submit_kwargs: dict[str, Any] = field(default_factory=dict)
@@ -335,9 +342,10 @@ def _normalise_backend(name: str) -> ExecutionBackend:
     value = name.replace("-", "_")
     if value == "mcp":
         value = "mcp_genesis"
-    if value not in {"local", "globus_compute", "mcp_genesis"}:
+    if value not in {"local", "globus_compute", "mcp_genesis", "rest_batch"}:
         raise ValueError(
-            f"Unknown execution backend {name!r}; expected local, globus_compute, or mcp_genesis"
+            f"Unknown execution backend {name!r}; expected local, globus_compute, "
+            "mcp_genesis, or rest_batch"
         )
     return value  # type: ignore[return-value]
 
@@ -415,6 +423,8 @@ def _parse_sites(data: dict) -> dict[str, SiteConfig]:
             submit_kwargs=submit_kwargs,
             transfer_collection=site_data.get("transfer_collection"),
             transfer_base_path=site_data.get("transfer_base_path"),
+            rest_api_url=site_data.get("rest_api_url"),
+            rest_token_env=site_data.get("rest_token_env"),
         )
 
     return sites

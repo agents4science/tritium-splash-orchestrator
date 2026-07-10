@@ -719,9 +719,23 @@ def create_flow_runner(
             **kwargs,
         )
 
+    if backend == "rest_batch":
+        raise NotImplementedError(
+            "RestBatchFlowRunner is a reserved slot, not yet implemented. It will "
+            "submit flow job scripts through facility REST batch APIs (OLCF S3M, "
+            "NERSC Superfacility API) using SiteConfig.rest_api_url with a bearer "
+            "token read from the env var named by SiteConfig.rest_token_env. "
+            "Token acquisition reuses the Globus Native App refresh-token machinery "
+            "prototyped in ~/vista/scripts/get_olcf_token.py, and results come back "
+            "via the same result-file contract as MCPGenesisRunner: the job script "
+            "runs `python -m src.main --inner-loop-json ... --result-json <path>` "
+            "and the runner reads the JSON result file (never job stdout)."
+        )
+
     raise ValueError(
         f"Unknown execution backend: {execution_backend!r}. "
-        "Use local, globus_compute, or mcp_genesis."
+        "Use local, globus_compute, or mcp_genesis (rest_batch is reserved, "
+        "not yet implemented)."
     )
 
 

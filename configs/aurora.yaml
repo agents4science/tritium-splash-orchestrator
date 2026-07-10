@@ -1,0 +1,95 @@
+# Aurora @ ALCF config - real physics on HPC (Intel PVC, GPU-ATTEMPT).
+# Usage:
+#   export AURORA_GLOBUS_ENDPOINT=<uuid>    # strict: validation fails until set
+#   export ALCF_PROJECT=<project>
+#   python -m src.main -c configs/aurora.yaml --beck
+#
+# GPU-attempt status (fall back to CPU if the probe fails):
+#   - MACE training on native torch-XPU is unvalidated (ACEsuit/mace#1302).
+#   - LAMMPS Kokkos-SYCL runs single-tile only (ACEsuit/mace#1294).
+#   - CP2K on Aurora is CPU-ONLY (no SYCL offload) — dft always runs on CPU.
+#   - CPU fallback for mlff/md: set mlff.options.device: null and
+#     md.options.kokkos: false.
+
+workflow:
+  always_run_quantum: true
+  dft_accuracy_threshold: 0.95
+
+execution:
+  backend: globus_compute
+  default_site: aurora
+  flow_timeout_s: 36000
+  poll_interval_s: 30
+  max_parallel_flows: 4
+
+backends:
+  neutronics:
+    type: real
+    site: aurora
+  chemistry:
+    type: real
+    site: aurora
+  quantum:
+    type: real
+    site: aurora
+  data:
+    type: real      # Materials Project API (runs locally)
+    site: local
+
+  # MLP inner-loop pipeline. Training and MD are co-located on aurora;
+  # checkpoints are site-local (SPLASH_ARTIFACTS_DIR in endpoint worker_init).
+  dft:
+    type: cp2k                    # CPU-only on Aurora (no SYCL offload)
+    site: aurora
+    options:
+      basis_set: DZVP-MOLOPT-SR-GTH
+      cutoff_ry: 600
+  mlff:
+    type: mace
+    site: aurora
+    options:
+      max_num_epochs: 50
+      parallel_members: true
+      gpus_per_node: 12           # 6 PVC GPUs x 2 tiles (ZE_AFFINITY_MASK pinning)
+      device: xpu                 # GPU-attempt; set to null for CPU fallback
+      foundation_checkpoint_path: ${SPLASH_ROOT:-/lus/flare/projects/splash}/checkpoints/mace-mpa-0.model
+  md:
+    type: lammps
+    site: aurora
+    options:
+      timestep_fs: 1.0
+      n_formula_units: 8
+      kokkos: true                # Kokkos-SYCL, single tile; false for CPU fallback
+      foundation_checkpoint_path: ${SPLASH_ROOT:-/lus/flare/projects/splash}/checkpoints/mace-mpa-0.model
+  delta:
+    type: surrogate               # GPU4PySCF is CUDA-only; no XPU build
+    site: local
+
+exchange:
+  type: cloud
+  url: https://exchange.academy-agents.org
+  auth: globus
+
+agents:
+  coordinator: local
+  exp_generation: local
+  evaluator: local
+  data: local
+  orchestrator: aurora
+  neutronics: aurora
+  chemistry: aurora
+  quantum: aurora
+
+sites:
+  aurora:
+    kind: globus_compute
+    facility: ALCF
+    system: aurora
+    scheduler: pbspro
+    gpu_vendor: intel
+    endpoint: ${AURORA_GLOBUS_ENDPOINT}     # strict: no default, export before use
+    account: ${ALCF_PROJECT}
+    queue: debug
+    workdir: ${SPLASH_ROOT:-/lus/flare/projects/splash}
+    python: python
+    config_key: "module load frameworks; source $SPLASH_ROOT/envs/splash/bin/activate"

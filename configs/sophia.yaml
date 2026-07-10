@@ -5,10 +5,21 @@
 #   - Globus Compute SDK: pip install globus-compute-sdk
 #   - Globus auth: globus-compute-endpoint login
 #   - gc_test conda env on Sophia with MACE and PySCF installed
+#
+# Note: Sophia is primarily an LLM/inference host (DGX A100); the MLP
+# pipeline blocks below are optional — flip them to surrogate to keep
+# Sophia inference-only.
 
 workflow:
   always_run_quantum: true
   dft_accuracy_threshold: 0.95
+
+execution:
+  backend: globus_compute
+  default_site: sophia
+  flow_timeout_s: 36000
+  poll_interval_s: 30
+  max_parallel_flows: 4
 
 backends:
   neutronics:
@@ -24,8 +35,58 @@ backends:
     type: real      # Materials Project API
     site: local
 
+  # MLP inner-loop pipeline (optional on Sophia). Training and MD are
+  # co-located; checkpoints are site-local (SPLASH_ARTIFACTS_DIR in
+  # endpoint worker_init).
+  dft:
+    type: cp2k
+    site: sophia
+    options:
+      basis_set: DZVP-MOLOPT-SR-GTH
+      cutoff_ry: 600
+  mlff:
+    type: mace
+    site: sophia
+    options:
+      max_num_epochs: 50
+      parallel_members: true
+      gpus_per_node: 8            # DGX A100: 8 GPUs per node (by-gpu queue)
+      device: cuda
+      foundation_checkpoint_path: ${SPLASH_ROOT:-/eagle/projects/AuroraGPT/foster/Splash}/checkpoints/mace-mpa-0.model
+  md:
+    type: lammps
+    site: sophia
+    options:
+      timestep_fs: 1.0
+      n_formula_units: 8
+      kokkos: true                # -k on g 1 -sf kk (single GPU per MACE job)
+      foundation_checkpoint_path: ${SPLASH_ROOT:-/eagle/projects/AuroraGPT/foster/Splash}/checkpoints/mace-mpa-0.model
+  delta:
+    type: surrogate               # flip to mp2 once GPU4PySCF is staged (CUDA ok here)
+    site: local
+
+exchange:
+  type: cloud
+  url: https://exchange.academy-agents.org
+  auth: globus
+
+agents:
+  coordinator: local
+  exp_generation: local
+  evaluator: local
+  data: local                     # Materials Project API runs locally
+  orchestrator: sophia
+  neutronics: sophia
+  chemistry: sophia
+  quantum: sophia
+
 sites:
   sophia:
+    kind: globus_compute
+    facility: ALCF
+    system: sophia
+    scheduler: pbspro
+    gpu_vendor: nvidia
     endpoint: "fad4d968-8c9a-45ce-9fb4-60a9ab90be60"
     account: "APSDataAnalysis"
     queue: "by-gpu"

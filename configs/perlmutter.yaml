@@ -26,6 +26,36 @@ backends:
     type: real
     site: local
 
+  # MLP inner-loop pipeline. Training and MD are co-located on perlmutter;
+  # checkpoints are site-local (SPLASH_ARTIFACTS_DIR in endpoint worker_init).
+  # Risk flag: CP2K-in-Shifter under a Globus Compute worker is unvalidated.
+  dft:
+    type: cp2k
+    site: perlmutter
+    options:
+      basis_set: DZVP-MOLOPT-SR-GTH
+      cutoff_ry: 600
+  mlff:
+    type: mace
+    site: perlmutter
+    options:
+      max_num_epochs: 50
+      parallel_members: true
+      gpus_per_node: 4            # 4x A100 per GPU node
+      device: cuda
+      foundation_checkpoint_path: ${SPLASH_ROOT:-/pscratch/sd/splash}/checkpoints/mace-mpa-0.model
+  md:
+    type: lammps
+    site: perlmutter
+    options:
+      timestep_fs: 1.0
+      n_formula_units: 8
+      kokkos: true                # -k on g 1 -sf kk (single GPU per MACE job)
+      foundation_checkpoint_path: ${SPLASH_ROOT:-/pscratch/sd/splash}/checkpoints/mace-mpa-0.model
+  delta:
+    type: surrogate               # flip to mp2 once GPU4PySCF is staged (CUDA ok here)
+    site: local
+
 exchange:
   type: cloud
   url: https://exchange.academy-agents.org
@@ -35,8 +65,8 @@ agents:
   coordinator: local
   exp_generation: local
   evaluator: local
+  data: local                     # Materials Project API runs locally
   orchestrator: perlmutter
-  data: perlmutter
   neutronics: perlmutter
   chemistry: perlmutter
   quantum: perlmutter
@@ -47,6 +77,7 @@ sites:
     facility: NERSC
     system: perlmutter
     scheduler: slurm
+    gpu_vendor: nvidia
     endpoint: ${PERLMUTTER_GLOBUS_ENDPOINT:-9cd5e058-4ded-4f68-bb34-7e9df7efccee}
     account: ${NERSC_ACCOUNT:-m2845}
     partition: gpu

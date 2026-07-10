@@ -1,0 +1,94 @@
+# Frontier @ OLCF config - real physics on HPC (AMD MI250X, ROCm).
+# Usage:
+#   export FRONTIER_GLOBUS_ENDPOINT=<uuid>   # strict: validation fails until set
+#   export OLCF_PROJECT=<project>
+#   python -m src.main -c configs/frontier.yaml --beck
+#
+# Risk flags:
+#   - OLCF does not document Globus Compute endpoints; this relies on a
+#     user-managed single-user endpoint (scripts/hpc/setup_frontier.sh endpoint).
+#     Verify it stays alive >= 24h before long campaigns.
+#   - CP2K is a self-build (Spack: cp2k +rocm amdgpu_target=gfx90a).
+
+workflow:
+  always_run_quantum: true
+  dft_accuracy_threshold: 0.95
+
+execution:
+  backend: globus_compute
+  default_site: frontier
+  flow_timeout_s: 36000
+  poll_interval_s: 30
+  max_parallel_flows: 4
+
+backends:
+  neutronics:
+    type: real
+    site: frontier
+  chemistry:
+    type: real
+    site: frontier
+  quantum:
+    type: real
+    site: frontier
+  data:
+    type: real      # Materials Project API (runs locally)
+    site: local
+
+  # MLP inner-loop pipeline. Training and MD are co-located on frontier;
+  # checkpoints are site-local (SPLASH_ARTIFACTS_DIR in endpoint worker_init).
+  dft:
+    type: cp2k
+    site: frontier
+    options:
+      basis_set: DZVP-MOLOPT-SR-GTH
+      cutoff_ry: 600
+  mlff:
+    type: mace
+    site: frontier
+    options:
+      max_num_epochs: 50
+      parallel_members: true
+      gpus_per_node: 8            # 8 MI250X GCDs per node
+      device: cuda                # ROCm torch exposes HIP devices as "cuda"
+      foundation_checkpoint_path: ${SPLASH_ROOT:-/lustre/orion/splash}/checkpoints/mace-mpa-0.model
+  md:
+    type: lammps
+    site: frontier
+    options:
+      timestep_fs: 1.0
+      n_formula_units: 8
+      kokkos: true                # -k on g 1 -sf kk (single GPU per MACE job)
+      foundation_checkpoint_path: ${SPLASH_ROOT:-/lustre/orion/splash}/checkpoints/mace-mpa-0.model
+  delta:
+    type: surrogate               # GPU4PySCF is CUDA-only; no ROCm build
+    site: local
+
+exchange:
+  type: cloud
+  url: https://exchange.academy-agents.org
+  auth: globus
+
+agents:
+  coordinator: local
+  exp_generation: local
+  evaluator: local
+  data: local
+  orchestrator: frontier
+  neutronics: frontier
+  chemistry: frontier
+  quantum: frontier
+
+sites:
+  frontier:
+    kind: globus_compute
+    facility: OLCF
+    system: frontier
+    scheduler: slurm
+    gpu_vendor: amd
+    endpoint: ${FRONTIER_GLOBUS_ENDPOINT}   # strict: no default, export before use
+    account: ${OLCF_PROJECT}
+    partition: batch
+    workdir: ${SPLASH_ROOT:-/lustre/orion/splash}
+    python: python
+    config_key: "module load PrgEnv-gnu rocm; source $SPLASH_ROOT/envs/splash/bin/activate"

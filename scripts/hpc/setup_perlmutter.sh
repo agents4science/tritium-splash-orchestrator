@@ -3,7 +3,10 @@
 #
 # Usage:
 #   ./scripts/hpc/setup_perlmutter.sh install
+#   ./scripts/hpc/setup_perlmutter.sh build-notes        # MACE-LAMMPS/CP2K recipe POINTERS
+#   ./scripts/hpc/setup_perlmutter.sh stage-checkpoints  # login-node MACE checkpoint staging
 #   ./scripts/hpc/setup_perlmutter.sh config
+#   ./scripts/hpc/setup_perlmutter.sh endpoint           # writes + starts the GC endpoint
 #   ./scripts/hpc/setup_perlmutter.sh preflight
 #
 # This script writes configs/perlmutter_live.yaml using the shared execution
@@ -17,6 +20,10 @@ SPLASH_ROOT="${PSCRATCH:-$HOME}/splash"
 REPO_DIR="${REPO_DIR:-$SPLASH_ROOT/tritium-splash-orchestrator}"
 CONDA_ENV="${CONDA_ENV:-$SPLASH_ROOT/envs/splash}"
 PERLMUTTER_GLOBUS_ENDPOINT="${PERLMUTTER_GLOBUS_ENDPOINT:-9cd5e058-4ded-4f68-bb34-7e9df7efccee}"
+CHECKPOINT_DIR="$SPLASH_ROOT/checkpoints"
+# MIT-licensed MACE foundation checkpoint (MPA-0). LICENSING: MPA-0 and MP-0b
+# are MIT; NEVER stage the ASL-licensed OMAT/MATPES checkpoints without review.
+MACE_MPA0_URL="https://github.com/ACEsuit/mace-foundations/releases/download/mace_mpa_0/mace-mpa-0-medium.model"
 
 log() { printf '[perlmutter] %s\n' "$*"; }
 
@@ -114,12 +121,64 @@ PY
   test -f "$REPO_DIR/configs/perlmutter_live.yaml" || write_config
 }
 
+build_notes() {
+  cat <<'EOF'
+[perlmutter] Build recipe POINTERS (multi-hour builds — NOT run by this script):
+
+  MACE-LAMMPS (Kokkos/CUDA, A100 = sm_80):
+    - Recipe: https://mace-docs.readthedocs.io/en/latest/guide/lammps.html
+    - Build LAMMPS with -DKokkos_ENABLE_CUDA=ON -DKokkos_ARCH_AMPERE80=ON
+      and the MACE pair style (pair_style mace).
+    - CONSTRAINT: single GPU per MACE-LAMMPS job — multi-rank MACE is broken
+      (ACEsuit/mace#1294). SPLASH parallelises at the flow level instead
+      (endpoint available_accelerators: 4).
+
+  CP2K (NGC container via Shifter — no build needed):
+    - shifterimg pull docker:nvcr.io/hpc/cp2k:v9.1.0
+    - CP2K_COMMAND (set in endpoint worker_init):
+      srun -n 4 --module=gpu shifter --image=docker:nvcr.io/hpc/cp2k:v9.1.0 cp2k_shell.psmp
+    - Risk flag: CP2K-in-Shifter under a Globus Compute worker is unvalidated.
+EOF
+}
+
+stage_checkpoints() {
+  # Compute nodes have no internet: stage foundation checkpoints on the LOGIN
+  # node; workers run with MACE_OFFLINE=1 (endpoint worker_init).
+  mkdir -p "$CHECKPOINT_DIR"
+  local dest="$CHECKPOINT_DIR/mace-mpa-0.model"
+  if [ -f "$dest" ]; then
+    log "checkpoint already staged: $dest"
+  else
+    log "downloading MACE MPA-0 (MIT license) -> $dest"
+    curl -fL --retry 3 -o "$dest" "$MACE_MPA0_URL"
+  fi
+  log "LICENSING: MPA-0/MP-0b are MIT. Never stage ASL-licensed OMAT/MATPES checkpoints without review."
+}
+
+setup_endpoint() {
+  export PATH="$CONDA_ENV/bin:$PATH"
+  local cfg
+  cfg=$(python3 -c "from src.compute.endpoint_config import write_endpoint_config; print(write_endpoint_config('perlmutter'))")
+  sed -i "s|\${NERSC_ACCOUNT}|$NERSC_ACCOUNT|g" "$cfg"
+  log "wrote $cfg"
+  if command -v globus-compute-endpoint >/dev/null 2>&1; then
+    globus-compute-endpoint start splash-perlmutter
+    globus-compute-endpoint list
+    log "export PERLMUTTER_GLOBUS_ENDPOINT=<uuid from the list above>"
+  else
+    log "globus-compute-endpoint not on PATH; run '$0 install' first"
+  fi
+}
+
 case "${1:-config}" in
   install) install_deps; write_config ;;
+  build-notes) build_notes ;;
+  stage-checkpoints) stage_checkpoints ;;
   config) write_config ;;
+  endpoint) setup_endpoint ;;
   preflight) preflight ;;
   *)
-    echo "Usage: $0 {install|config|preflight}"
+    echo "Usage: $0 {install|build-notes|stage-checkpoints|config|endpoint|preflight}"
     exit 2
     ;;
 esac
