@@ -22,6 +22,10 @@ from academy.agent import Agent, action
 
 from ..backends import get_quantum_backend
 
+#: Sentinel distinguishing "features store not yet resolved" from a
+#: resolved-``None`` (unavailable) store.
+_FEATURES_UNSET = object()
+
 
 class QuantumAgent(Agent):
     """Quantum computing service agent for high-accuracy energy calculations.
@@ -45,6 +49,9 @@ class QuantumAgent(Agent):
         self._last_correction_ev: float | None = None
         # Delta-learning backend (MLP pipeline), created on first use.
         self._delta_backend = None
+        # Precomputed quantum-features store: an instance, ``None``
+        # (unavailable), or the UNSET sentinel (resolve lazily on first use).
+        self._features_store = _FEATURES_UNSET
 
     def _delta(self):
         if self._delta_backend is None:
@@ -52,6 +59,119 @@ class QuantumAgent(Agent):
 
             self._delta_backend = get_delta_backend()
         return self._delta_backend
+
+    def _features(self):
+        """Return the quantum-features store (resolved lazily, cached).
+
+        ``None`` means no table is configured/available; the result
+        (including a ``None`` outcome) is cached so resolution runs once.
+        Mirrors ``EvaluatorAgent._get_neutronics_eval``.
+        """
+        if self._features_store is _FEATURES_UNSET:
+            try:
+                from ..backends.quantum_features import create_quantum_features_store
+
+                self._features_store = create_quantum_features_store()
+            except Exception as exc:
+                print(f"[Quantum] features store unavailable: {exc}")
+                self._features_store = None
+        return self._features_store
+
+    @staticmethod
+    def _features_unavailable_result() -> dict:
+        """Uniform action result when no quantum-features store is configured.
+
+        A missing store must NEVER fail a flow: the action completes with an
+        explicit skipped/unavailable payload.
+        """
+        return {
+            "status": "completed",
+            "outputs": {
+                "available": False,
+                "skipped": True,
+                "reason": (
+                    "quantum-features store not configured — awaiting "
+                    "collaborator data (see "
+                    "Docs/data-requests/quantum-features-request.md)"
+                ),
+            },
+            "metrics": {"backend": "quantum-features-table"},
+        }
+
+    @action
+    async def query_features(
+        self,
+        temperature_k: float,
+        be_at_fraction: float | None = None,
+        li6_enrichment: float | None = None,
+        species: list | None = None,
+    ) -> dict:
+        """Query the precomputed quantum-features table (informational only).
+
+        Interpolates species fractions (T2/TF/T+/T0), binding energies,
+        delta corrections, and DFT accuracy at the query point. Out-of-domain
+        queries are clamped and flagged; a missing store never fails the flow.
+        """
+        store = self._features()
+        if store is None:
+            return self._features_unavailable_result()
+
+        out = store.query(
+            temperature_k,
+            be_at_fraction=be_at_fraction,
+            li6_enrichment=li6_enrichment,
+            species=species,
+        )
+        return {
+            "status": "completed",
+            "outputs": out,
+            "metrics": {
+                "backend": "quantum-features-table",
+                "stub": "synthetic" in str(out.get("provenance") or ""),
+            },
+        }
+
+    @action
+    async def get_t2_ratio(
+        self,
+        temperature_k: float,
+        be_at_fraction: float | None = None,
+        li6_enrichment: float | None = None,
+    ) -> dict:
+        """Convenience lookup of the molecular T2 species fraction.
+
+        Returns ``t2_fraction`` plus the full species block from the
+        precomputed quantum-features table. Informational only; a missing
+        store never fails the flow.
+        """
+        store = self._features()
+        if store is None:
+            return self._features_unavailable_result()
+
+        out = store.query(
+            temperature_k,
+            be_at_fraction=be_at_fraction,
+            li6_enrichment=li6_enrichment,
+        )
+        return {
+            "status": "completed",
+            "outputs": {
+                "available": out.get("available", False),
+                "t2_fraction": out.get("t2_fraction"),
+                "species_fractions": out.get("species_fractions"),
+                "temperature_k_used": out.get("temperature_k_used"),
+                "be_at_fraction_used": out.get("be_at_fraction_used"),
+                "li6_enrichment_used": out.get("li6_enrichment_used"),
+                "clamped": out.get("clamped"),
+                "clamp_warnings": out.get("clamp_warnings"),
+                "defaults_used": out.get("defaults_used"),
+                "provenance": out.get("provenance"),
+            },
+            "metrics": {
+                "backend": "quantum-features-table",
+                "stub": "synthetic" in str(out.get("provenance") or ""),
+            },
+        }
 
     @action
     async def compute_delta_corrections(
@@ -61,13 +181,87 @@ class QuantumAgent(Agent):
         method: str = "mp2",
         material: str = "FLiBe",
         max_clusters: int = 4,
+        temperature_k: float | None = None,
+        be_at_fraction: float | None = None,
+        prefer_precomputed: bool | None = None,
     ) -> dict:
         """Compute MP2 delta-learning corrections on extracted clusters.
 
         Refines the trained MLFF with high-level corrections (MP2 vs the DFT
         baseline). When no clusters are supplied, small representative salt
         clusters are synthesized for the correction estimate.
+
+        Optionally (``prefer_precomputed``; ``None`` resolves from
+        ``workflow.prefer_precomputed_delta``, default off) the correction is
+        served from the precomputed quantum-features table instead — only
+        when a store is available and the table's delta carries convention
+        ``mlp-delta`` with a ``delta_correction_method`` matching ``method``.
+        Any miss falls through to the live computation below unchanged.
         """
+        if prefer_precomputed is None:
+            try:
+                from ..config import get_workflow_config
+
+                prefer_precomputed = bool(
+                    get_workflow_config().prefer_precomputed_delta
+                )
+            except Exception:
+                prefer_precomputed = False
+        if prefer_precomputed:
+            store = self._features()
+            if store is None:
+                print(
+                    "[Quantum] prefer_precomputed_delta set but no "
+                    "quantum-features store available — computing delta live"
+                )
+            else:
+                lookup = store.query(
+                    temperature_k if temperature_k is not None else 900.0,
+                    be_at_fraction=be_at_fraction,
+                )
+                if (
+                    lookup.get("available")
+                    and lookup.get("delta_correction_ev") is not None
+                    and lookup.get("delta_correction_convention") == "mlp-delta"
+                    and lookup.get("delta_correction_method") == method
+                ):
+                    provenance = str(lookup.get("provenance") or "")
+                    print(
+                        "[Quantum] Delta correction served from "
+                        f"quantum-features table (provenance: {provenance})"
+                    )
+                    self._computation_count += 1
+                    self._last_correction_ev = lookup["delta_correction_ev"]
+                    return {
+                        "status": "completed",
+                        "outputs": {
+                            "average_correction_ev": lookup["delta_correction_ev"],
+                            "corrections": [],
+                            "n_clusters": 0,
+                            "method": lookup["delta_correction_method"],
+                            "delta_applied": True,
+                            "precomputed": True,
+                            "delta_correction_convention": lookup[
+                                "delta_correction_convention"
+                            ],
+                            "temperature_k_used": lookup.get("temperature_k_used"),
+                            "be_at_fraction_used": lookup.get("be_at_fraction_used"),
+                            "clamped": lookup.get("clamped"),
+                            "clamp_warnings": lookup.get("clamp_warnings"),
+                            "defaults_used": lookup.get("defaults_used"),
+                        },
+                        "metrics": {
+                            "backend": "quantum-features-table",
+                            "stub": "synthetic" in provenance,
+                            "compute_time_ms": 0,
+                            "provenance": provenance,
+                        },
+                    }
+                print(
+                    "[Quantum] precomputed delta unavailable or "
+                    "convention/method mismatch — computing delta live"
+                )
+
         if not configurations:
             from ..backends.dft_surrogate import synthesize_salt_configurations
 

@@ -8,6 +8,8 @@ workflow:
   composition: beck              # beck | mlp (inner-loop composition)
   al_uncertainty_threshold: 0.25 # committee-disagreement AL trigger (mlp)
   enable_delta_learning: false   # MP2 delta corrections step (mlp)
+  prefer_precomputed_delta: false # serve delta corrections from the quantum-features
+                                  # table when available + convention/method match (mlp)
 
 execution:
   backend: local                 # local | globus_compute | mcp_genesis
@@ -27,6 +29,18 @@ artifacts:
 neutronics_eval:
   enabled: true
   h5_path: neutronics-eval/neutronics_isotopics.h5
+
+# Precomputed quantum-features table (T2/TF/T+/T0 species fractions, T-X binding
+# energies, delta corrections, DFT accuracy) gridded on temperature_k x
+# be_at_fraction (optional li6_enrichment axis). SCHEMA-ONLY today: no
+# production data ships, so with path null the store resolves to None until
+# the quantum WG delivers a table — see
+# Docs/data-requests/quantum-features-request.md. Purely informational.
+# Env overrides: disable with SPLASH_QUANTUM_FEATURES=off; point at a table
+# with SPLASH_QUANTUM_FEATURES_PATH.
+quantum_features:
+  enabled: true
+  path: null                     # JSON or .h5/.hdf5 table from the quantum WG
 
 # VISTA per-cycle callback. The scientist submits the initial search space
 # as a campaign config (--campaign-config); the outer loop then refines

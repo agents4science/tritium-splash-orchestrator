@@ -62,6 +62,9 @@ from .quantum_surrogate import SurrogateQuantumBackend
 from .data_base import DataBackend, MaterialRecord, PhaseDiagramData, ExperimentRecord
 from .data_surrogate import SurrogateDataBackend
 
+# Quantum-features precomputed table (schema-only interface + fixture)
+from .quantum_features import create_quantum_features_store
+
 # MLP pipeline backends (DFT labeling, MLFF training, MD, delta learning)
 from .dft_base import DFTBackend, DFTLabelingResult
 from .mlff_base import MLFFBackend, TrainingResult
@@ -96,6 +99,8 @@ __all__ = [
     "configure_quantum_backend",
     "is_pyscf_available",
     "reset_quantum_backend",
+    # Quantum-features table (schema-only)
+    "create_quantum_features_store",
     # Data
     "DataBackend",
     "MaterialRecord",

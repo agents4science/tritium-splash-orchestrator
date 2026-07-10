@@ -48,7 +48,7 @@ Trade-offs:
 - data: Material catalogs and experimental data (query_materials, get_material_properties, get_phase_diagram)
 - neutronics: Monte Carlo neutron transport (create_geometry, run_transport)
 - chemistry: Tritium retention/release modeling (analyze_retention)
-- quantum: Energy corrections via VQE (select_clusters, run_adapt_vqe, compute_energy_corrections)
+- quantum: Energy corrections via VQE (select_clusters, run_adapt_vqe, compute_energy_corrections, query_features, get_t2_ratio)
 - orchestrator: Workflow coordination and aggregation
 """
 

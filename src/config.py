@@ -109,6 +109,10 @@ class WorkflowConfig:
     composition: str = "beck"
     al_uncertainty_threshold: float = 0.25
     enable_delta_learning: bool = False
+    # Serve delta corrections from the precomputed quantum-features table when
+    # one is available and its convention/method match (default OFF: the live
+    # delta path is byte-identical when False).
+    prefer_precomputed_delta: bool = False
 
 
 @dataclass
@@ -128,6 +132,21 @@ class NeutronicsEvalConfig:
 
     enabled: bool = True
     h5_path: str = "neutronics-eval/neutronics_isotopics.h5"
+
+
+@dataclass
+class QuantumFeaturesConfig:
+    """Configuration for the precomputed quantum-features table.
+
+    Schema-only interface: no production data ships with the repo, so ``path``
+    defaults to ``None`` and the store factory resolves to ``None`` until the
+    quantum WG delivers a table (see
+    ``Docs/data-requests/quantum-features-request.md``). Purely informational:
+    never affects scoring or decisions.
+    """
+
+    enabled: bool = True
+    path: str | None = None
 
 
 @dataclass
@@ -214,6 +233,7 @@ class SplashConfig:
     agents: AgentPlacementConfig = field(default_factory=AgentPlacementConfig)
     artifacts: ArtifactsConfig = field(default_factory=ArtifactsConfig)
     neutronics_eval: NeutronicsEvalConfig = field(default_factory=NeutronicsEvalConfig)
+    quantum_features: QuantumFeaturesConfig = field(default_factory=QuantumFeaturesConfig)
     vista: VistaConfig = field(default_factory=VistaConfig)
     sites: dict[str, SiteConfig] = field(default_factory=dict)
 
@@ -312,6 +332,7 @@ def _parse_workflow_config(data: dict) -> WorkflowConfig:
         composition=workflow_data.get("composition", "beck"),
         al_uncertainty_threshold=float(workflow_data.get("al_uncertainty_threshold", 0.25)),
         enable_delta_learning=workflow_data.get("enable_delta_learning", False),
+        prefer_precomputed_delta=bool(workflow_data.get("prefer_precomputed_delta", False)),
     )
 
 
@@ -325,6 +346,14 @@ def _parse_neutronics_eval_config(data: dict) -> NeutronicsEvalConfig:
     return NeutronicsEvalConfig(
         enabled=bool(eval_data.get("enabled", True)),
         h5_path=eval_data.get("h5_path", "neutronics-eval/neutronics_isotopics.h5"),
+    )
+
+
+def _parse_quantum_features_config(data: dict) -> QuantumFeaturesConfig:
+    features_data = data.get("quantum_features", {}) or {}
+    return QuantumFeaturesConfig(
+        enabled=bool(features_data.get("enabled", True)),
+        path=features_data.get("path"),
     )
 
 
@@ -494,6 +523,15 @@ def _apply_env_overrides(config: SplashConfig) -> None:
     if neutronics_eval_h5:
         config.neutronics_eval.h5_path = neutronics_eval_h5
 
+    quantum_features_env = os.environ.get("SPLASH_QUANTUM_FEATURES")
+    if quantum_features_env is not None:
+        config.quantum_features.enabled = (
+            quantum_features_env.strip().lower() not in {"off", "false", "0", "no"}
+        )
+    quantum_features_path = os.environ.get("SPLASH_QUANTUM_FEATURES_PATH")
+    if quantum_features_path:
+        config.quantum_features.path = quantum_features_path
+
     # Env endpoint overrides MERGE into the existing SiteConfig — replacing
     # it wholesale silently dropped gpu_vendor/facility/partition/worker_init
     # (and with them the VASP gpu-vendor guard).
@@ -548,6 +586,7 @@ def load_config(reload: bool = False) -> SplashConfig:
         config.agents = _parse_agents_config(data)
         config.artifacts = _parse_artifacts_config(data)
         config.neutronics_eval = _parse_neutronics_eval_config(data)
+        config.quantum_features = _parse_quantum_features_config(data)
         config.vista = _parse_vista_config(data)
         config.sites = _parse_sites(data)
 
@@ -575,6 +614,10 @@ def get_site_config(site_name: str) -> SiteConfig | None:
 
 def get_workflow_config() -> WorkflowConfig:
     return get_config().workflow
+
+
+def get_quantum_features_config() -> QuantumFeaturesConfig:
+    return get_config().quantum_features
 
 
 def get_vista_config() -> VistaConfig:
