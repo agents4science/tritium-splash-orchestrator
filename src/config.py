@@ -147,6 +147,12 @@ class ExecutionConfig:
     flow_timeout_s: float | None = None
     poll_interval_s: float = 30.0
     max_parallel_flows: int = 1
+    # Retry policy (all overridable per-campaign via same-named constraint keys)
+    max_flow_retries: int = 1        # resubmissions per failed flow (0 disables)
+    retry_backoff_s: float = 30.0    # sleep = retry_backoff_s * 2**attempt
+    retry_on_timeout: bool = False   # per-flow timeouts are NOT retried by default
+    min_successful_flows: int = 1    # cycle usable iff >= this many flows completed
+    max_failed_cycles: int = 2       # consecutive retryable-failed cycles before campaign fails
 
 
 @dataclass
@@ -340,6 +346,11 @@ def _parse_execution_config(data: dict) -> ExecutionConfig:
         flow_timeout_s=float(raw_timeout) if raw_timeout is not None else None,
         poll_interval_s=float(execution_data.get("poll_interval_s", 30.0)),
         max_parallel_flows=int(execution_data.get("max_parallel_flows", 1)),
+        max_flow_retries=int(execution_data.get("max_flow_retries", 1)),
+        retry_backoff_s=float(execution_data.get("retry_backoff_s", 30.0)),
+        retry_on_timeout=bool(execution_data.get("retry_on_timeout", False)),
+        min_successful_flows=int(execution_data.get("min_successful_flows", 1)),
+        max_failed_cycles=int(execution_data.get("max_failed_cycles", 2)),
     )
 
 

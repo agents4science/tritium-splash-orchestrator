@@ -124,11 +124,75 @@ class ExpGenerationAgent(Agent):
             cycle_number=cycle_number,
         )
 
-        # Step 3: Collect results
-        results = await self.get_flow_results(
+        # Step 3: Collect results, resubmitting failed flows per retry policy
+        results = await self._collect_with_retries(
             job_ids=job_ids,
+            param_sets=param_sets,
+            objectives=objectives,
+            constraints=constraints,
+            cycle_number=cycle_number,
             timeout_s=float(constraints.get("flow_timeout_s", 3600)),
         )
+
+        return results
+
+    async def _collect_with_retries(
+        self,
+        job_ids: list[str],
+        param_sets: list[dict[str, Any]],
+        objectives: dict[str, Any],
+        constraints: dict[str, Any],
+        cycle_number: int,
+        timeout_s: float,
+    ) -> list[dict[str, Any]]:
+        """Collect flow results, resubmitting failures with bounded backoff.
+
+        Runner-agnostic flow-level retries (the retry policy lives here so
+        every FlowRunnerClient implementation benefits). Timeouts are only
+        retried when ``retry_on_timeout`` is set — a flow that exhausted a
+        long timeout usually indicates a sizing problem, not a transient one.
+        Policy keys resolve constraint value > execution config default.
+        """
+        from ..config import get_config
+
+        exec_cfg = get_config().execution
+        max_retries = int(constraints.get("max_flow_retries", exec_cfg.max_flow_retries))
+        backoff = float(constraints.get("retry_backoff_s", exec_cfg.retry_backoff_s))
+        retry_on_timeout = bool(constraints.get("retry_on_timeout", exec_cfg.retry_on_timeout))
+
+        results = list(await self.get_flow_results(job_ids=job_ids, timeout_s=timeout_s))
+
+        for i, result in enumerate(results):
+            attempt = 0
+            while (
+                result.get("status") == "error"
+                and attempt < max_retries
+                and (retry_on_timeout or not _is_timeout_error(result))
+            ):
+                wait = backoff * (2 ** attempt)
+                if self._verbose:
+                    print(
+                        f"[ExpGen] Flow {i + 1} failed ({str(result.get('error', ''))[:80]}); "
+                        f"retrying in {wait:.0f}s (attempt {attempt + 1}/{max_retries})"
+                    )
+                await asyncio.sleep(wait)
+                new_job = await self._runner.submit_flow(
+                    parameters=param_sets[i],
+                    objectives=objectives,
+                    constraints=constraints,
+                    metadata={
+                        "flow_index": i + 1,
+                        "cycle_number": cycle_number,
+                        "retry_of": result.get("job_id"),
+                        "attempt": attempt + 1,
+                    },
+                )
+                result = (await self.get_flow_results(job_ids=[new_job], timeout_s=timeout_s))[0]
+                attempt += 1
+            if attempt:
+                result = dict(result)
+                result["attempts"] = attempt
+            results[i] = result
 
         return results
 
@@ -318,6 +382,12 @@ _ROUNDING: dict[str, int] = {
     "be_at_fraction": 2,
     "blanket_thickness_cm": 1,
 }
+
+
+def _is_timeout_error(result: dict) -> bool:
+    """True when a flow error result reflects a per-flow timeout."""
+    err = str(result.get("error", "")).lower()
+    return "timeout" in err or "timed out" in err
 
 
 def _generate_variations(

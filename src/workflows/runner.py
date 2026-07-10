@@ -439,6 +439,7 @@ async def run_coordinator_campaign(
     genesis_runner_kwargs: dict | None = None,
     vista_backend_kwargs: dict | None = None,
     resume_from: str | Path | None = None,
+    dry_run: bool = False,
 ) -> dict:
     """Run a campaign using the new CoordinatorAgent architecture.
 
@@ -592,6 +593,16 @@ async def run_coordinator_campaign(
         verbose=verbose,
         **(vista_backend_kwargs or {}),
     )
+
+    # Dry run: validate + probe, never launch agents or submit jobs.
+    if dry_run:
+        report_fn = getattr(runner, "dry_run_report", None)
+        if report_fn is not None:
+            return await report_fn()
+        return {
+            "status": "dry_run",
+            "note": f"runner {type(runner).__name__} has no dry-run support; config validated",
+        }
 
     # Start the persistent stack pool from this task context, not from
     # inside an agent action (whose child tasks die when the action returns).

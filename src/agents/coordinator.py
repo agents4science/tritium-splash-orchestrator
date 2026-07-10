@@ -276,6 +276,17 @@ class CoordinatorAgent(Agent):
         objectives = campaign.multi_objective or {}
         max_cycles = constraints.get("max_cycles", 10)
 
+        # Bounded tolerance for evaluator-declared retryable failures
+        # (e.g. every flow in a cycle hit a transient HPC error).
+        from ..config import get_config
+
+        try:
+            _default_max_failed = get_config().execution.max_failed_cycles
+        except Exception:
+            _default_max_failed = 2
+        max_failed_cycles = int(constraints.get("max_failed_cycles", _default_max_failed))
+        consecutive_failed = 0
+
         # Resume continues the numbering: a campaign with N recorded
         # iterations picks up at cycle N+1 (fresh campaigns start at 1).
         cycle = int(campaign.iteration)
@@ -334,18 +345,44 @@ class CoordinatorAgent(Agent):
                 or evaluation.get("best_result", {}),
                 analysis=evaluation_record,
             )
-            self._apply_evaluation_patch(campaign, evaluation.get("state_patch", {}))
+
+            decision = evaluation.get("decision", "running")
+
+            # Bounded tolerance: an evaluator-declared *retryable* failure
+            # (all flows in the cycle unusable — typically transient HPC
+            # errors) does not kill the campaign until max_failed_cycles
+            # consecutive occurrences. The failure status is stripped from
+            # the state patch so the campaign stays runnable; the evaluator
+            # remains the sole owner of what "failed" means.
+            tolerated_failure = False
+            state_patch = dict(evaluation.get("state_patch", {}))
+            if (
+                decision == "failed"
+                and evaluation.get("retryable")
+                and consecutive_failed + 1 < max_failed_cycles
+            ):
+                tolerated_failure = True
+                consecutive_failed += 1
+                state_patch.pop("status", None)
+                state_patch.pop("convergence_reason", None)
+                print(
+                    f"[Coordinator] Cycle {cycle} produced no usable flows "
+                    f"(tolerated {consecutive_failed}/{max_failed_cycles}): "
+                    f"{str(evaluation.get('reason', ''))[:120]}"
+                )
+            elif decision != "failed":
+                consecutive_failed = 0
+
+            self._apply_evaluation_patch(campaign, state_patch)
 
             # Persist after every cycle
             campaign.save(self._campaign_dir)
 
             # ----- Step 4: act on decision -----
-            decision = evaluation.get("decision", "running")
-
             if decision == "converged":
                 print(f"[Coordinator] Campaign converged: {campaign.best_parameters}")
                 break
-            elif decision == "failed":
+            elif decision == "failed" and not tolerated_failure:
                 print(f"[Coordinator] Campaign failed: {evaluation.get('reason')}")
                 break
             elif decision == "paused":

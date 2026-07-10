@@ -110,8 +110,11 @@ class EvaluatorAgent(Agent):
         constraints = constraints or {}
 
         if not new_results:
+            # retryable: the coordinator may tolerate a bounded number of
+            # empty cycles (transient infrastructure failures) before failing.
             return {
                 "decision": "failed",
+                "retryable": True,
                 "reason": "No results provided",
                 "best_result": {},
                 "best_parameters": {},
@@ -125,11 +128,21 @@ class EvaluatorAgent(Agent):
 
         classified = [self._classify_result(r, objectives) for r in new_results]
         usable_results = [r for r, c in zip(new_results, classified) if c["usable"]]
-        if not usable_results:
-            failures = [c.get("reason", "unknown failure") for c in classified]
-            reason = f"All {len(new_results)} inner flows failed or were unusable: {failures}"
+        min_successful = int(constraints.get("min_successful_flows", 1))
+        if len(usable_results) < max(1, min_successful):
+            failures = [
+                c.get("reason", "unknown failure") for c in classified if not c["usable"]
+            ]
+            if not usable_results:
+                reason = f"All {len(new_results)} inner flows failed or were unusable: {failures}"
+            else:
+                reason = (
+                    f"Only {len(usable_results)}/{len(new_results)} inner flows usable "
+                    f"(min_successful_flows={min_successful}): {failures}"
+                )
             return {
                 "decision": "failed",
+                "retryable": True,
                 "reason": reason,
                 "best_result": {},
                 "best_parameters": {},

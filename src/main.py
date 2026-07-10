@@ -119,6 +119,14 @@ Examples:
         help=argparse.SUPPRESS,
     )
 
+    # Remote whole-flow jobs write their result JSON here (see
+    # MCPGenesisRunner); stdout remains a fallback channel only.
+    parser.add_argument(
+        "--result-json",
+        dest="result_json",
+        help=argparse.SUPPRESS,
+    )
+
     # Basic options
     parser.add_argument(
         "--param",
@@ -250,6 +258,16 @@ Examples:
     )
 
     parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        dest="dry_run",
+        help=(
+            "Validate remote execution config, report agent placement, and "
+            "probe endpoints without launching agents or submitting jobs"
+        ),
+    )
+
+    parser.add_argument(
         "--plot",
         action="store_true",
         help="Generate timeline visualization after run completes",
@@ -374,6 +392,10 @@ async def main() -> int:
         from .inner_loop import execute_inner_flow_json
 
         result = await execute_inner_flow_json(args.inner_loop_json)
+        if args.result_json:
+            result_path = Path(args.result_json)
+            result_path.parent.mkdir(parents=True, exist_ok=True)
+            result_path.write_text(json.dumps(result, default=str))
         print(json.dumps(result, default=str))
         return 0 if result.get("status") == "completed" else 1
 
@@ -640,7 +662,12 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
             verbose=verbose,
             log_llm=log_llm,
             execution_backend=config.execution.backend,
+            dry_run=args.dry_run,
         )
+
+        if result.get("status") == "dry_run":
+            print(json.dumps(result, indent=2, default=str))
+            return 0
 
         if args.json:
             print(json.dumps(result, indent=2, default=str))
