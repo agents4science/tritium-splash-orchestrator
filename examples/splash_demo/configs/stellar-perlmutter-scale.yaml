@@ -6,9 +6,9 @@
 # Placement (each remote agent holds one endpoint slot for the whole campaign):
 #   stellar-ai  ThreadPoolEngine: all agents are threads in ONE process, so they
 #               add no processes; the cost is that process's CPU time.
-#               neutronics + chemistry -> 2N threads (+1 for the usage sampler)
+#               neutronics + chemistry -> 2N threads (+1 for the usage watchdog)
 #   perlmutter  GlobusComputeEngine: one process per agent.
-#               quantum -> N worker processes (+1 sampler) <= 8, single-threaded math
+#               quantum -> N worker processes <= 8, single-threaded math
 # Quantum stays off stellar-ai: its splash-worker.yaml selects real PySCF, too
 # heavy for a 5 CPU-min budget. Both sites' agents run surrogate physics.
 #
@@ -19,7 +19,8 @@
 #
 #   cd tritium-splash-orchestrator
 #   ../.venv/bin/python -m src.main -c ../configs/stellar-perlmutter-scale.yaml --beck --dry-run
-#   ../.venv/bin/python -m src.main -c ../configs/stellar-perlmutter-scale.yaml --beck --max-cycles 5 --parallel 7
+#   ../.venv/bin/python -m src.main -c ../configs/stellar-perlmutter-scale.yaml --beck --max-cycles 100 --parallel 8
+#   or with the watchdog: .venv/bin/python bin/scale_run.py configs/stellar-perlmutter-scale.yaml 8 100 beck-scale-main
 
 workflow:
   composition: beck
@@ -31,7 +32,7 @@ execution:
   default_site: perlmutter
   flow_timeout_s: 1800
   poll_interval_s: 30
-  max_parallel_flows: 7
+  max_parallel_flows: 8
 
 backends:
   neutronics: {type: surrogate, site: local}
@@ -64,7 +65,7 @@ sites:
     gpu_vendor: none
     endpoint: ${STELLAR_AI_GLOBUS_ENDPOINT}
     user_endpoint_config:
-      max_workers: 15             # 2 x 7 agents + 1 sampler (threads, not processes)
+      max_workers: 17             # 2 x 8 agents + 1 watchdog (threads, not processes)
 
   perlmutter:
     kind: globus_compute
@@ -74,5 +75,5 @@ sites:
     gpu_vendor: none
     endpoint: ${PERLMUTTER_GLOBUS_ENDPOINT}
     user_endpoint_config:
-      max_workers_per_node: 8     # 7 quantum agents + 1 sampler = the 8-thread budget
+      max_workers_per_node: 8     # 8 quantum agents = the 8-thread budget (pilot: 7 + 1 sampler)
       blas_threads: 1             # OMP/OPENBLAS/MKL = 1 per worker
