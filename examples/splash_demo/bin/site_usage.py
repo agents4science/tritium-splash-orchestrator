@@ -8,22 +8,37 @@ directly, so it forks nothing, and reports peaks over a window:
   cores    - CPU in use, as (delta of summed utime+stime) / wall time
   max_cpu_min - largest cumulative CPU time of any one process, with its command
 
-    .venv/bin/python bin/site_usage.py SECONDS [site ...]    # default: both sites
+    .venv/bin/python bin/site_usage.py [-c CONFIG] SECONDS [site ...]   # default: all GC sites
 
-A window of 0 gives a single snapshot. The sampler occupies one worker on
-each site for the length of the window.
+A window of 0 gives a single snapshot. Endpoints and user_endpoint_config
+come from the SPLASH config (default configs/stellar-perlmutter.yaml), so
+the sampler lands in the same user-endpoint process as that config's agents.
+It occupies one worker or thread on each site for the length of the window.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import re
 import sys
 from concurrent.futures import as_completed
 
-SITES = {
-    "stellar-ai": "<uuid>",
-    "perlmutter": "<uuid>",
-}
+DEFAULT_CONFIG = os.path.join(os.path.dirname(__file__), "..", "configs", "stellar-perlmutter.yaml")
+
+
+def load_sites(path: str) -> dict:
+    import yaml
+
+    def expand(v: str) -> str:
+        return re.sub(r"\$\{([^}:]+)(?::-(.*?))?\}", lambda m: os.environ.get(m.group(1), m.group(2) or ""), v)
+
+    sites = yaml.safe_load(open(path))["sites"]
+    return {
+        name: (expand(s["endpoint"]), s.get("user_endpoint_config") or None)
+        for name, s in sites.items()
+        if s.get("kind", "globus_compute") == "globus_compute" and s.get("endpoint")
+    }
 
 
 def sample_usage(window_s: float = 0.0, interval_s: float = 2.0) -> dict:
@@ -100,10 +115,18 @@ def main() -> None:
     from globus_compute_sdk import Executor
     from globus_compute_sdk.serialize import CombinedCode, ComputeSerializer
 
-    window = float(sys.argv[1]) if len(sys.argv) > 1 else 0.0
-    names = sys.argv[2:] or list(SITES)
+    args = sys.argv[1:]
+    config = DEFAULT_CONFIG
+    if args[:1] == ["-c"]:
+        config, args = args[1], args[2:]
+    sites = load_sites(config)
+    window = float(args[0]) if args else 0.0
+    names = args[1:] or list(sites)
     ser = ComputeSerializer(strategy_code=CombinedCode())
-    executors = {n: Executor(endpoint_id=SITES[n], serializer=ser) for n in names}
+    executors = {
+        n: Executor(endpoint_id=sites[n][0], user_endpoint_config=sites[n][1], serializer=ser)
+        for n in names
+    }
     futures = {executors[n].submit(sample_usage, window): n for n in names}
     for fut in as_completed(futures, timeout=window + 240):
         print(f"== {futures[fut]}")
