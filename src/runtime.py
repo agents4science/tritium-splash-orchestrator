@@ -50,14 +50,17 @@ def create_globus_executor(site: SiteConfig):
 
     try:
         from globus_compute_sdk import Executor
-        from globus_compute_sdk.serialize import CombinedCode, ComputeSerializer
+        from globus_compute_sdk.serialize import ComputeSerializer, DillCode
     except ImportError as exc:
         raise ImportError(
             "globus-compute-sdk is required for Globus Compute execution. "
             "Install with: pip install 'splash-orchestrator[hpc]'"
         ) from exc
 
-    serializer = ComputeSerializer(strategy_code=CombinedCode())
+    # By-reference pickling: Academy submits academy.manager._run_agent_on_worker,
+    # which needs its module globals. CombinedCode deserializes the source-text
+    # variant first and fails with NameError (log_context) on the worker.
+    serializer = ComputeSerializer(strategy_code=DillCode())
     return Executor(
         endpoint_id=site.endpoint,
         user_endpoint_config=site.user_endpoint_config or None,
