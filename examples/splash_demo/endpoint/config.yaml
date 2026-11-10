@@ -1,0 +1,28 @@
+# Globus Compute endpoint config for a LOGIN-NODE SPLASH endpoint
+# (use the same file on stellar-ai and perlmutter).
+#
+# Install as ~/.globus_compute/splash-login/config.yaml after
+#   globus-compute-endpoint configure splash-login
+# then: globus-compute-endpoint start splash-login
+#
+# Workers run on the login node itself (LocalProvider, no scheduler). Each
+# SPLASH agent occupies one worker for the whole campaign, so
+# max_workers_per_node must be at least (agents on this site) x --parallel:
+#   stellar-ai: N    perlmutter: 2N    (8 covers --parallel up to 4)
+# Without this cap, GlobusComputeEngine starts one worker per core on the
+# login node.
+
+display_name: splash-login
+
+engine:
+  type: GlobusComputeEngine
+  max_workers_per_node: 8
+
+  provider:
+    type: LocalProvider
+    init_blocks: 0
+    min_blocks: 0
+    max_blocks: 1
+    # Workers inherit the endpoint's env. If globus-compute-endpoint is NOT
+    # installed in the same env as the SPLASH repo, activate that env here:
+    worker_init: ""
