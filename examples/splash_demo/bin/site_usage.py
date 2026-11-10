@@ -111,6 +111,68 @@ def sample_usage(window_s: float = 0.0, interval_s: float = 2.0) -> dict:
     }
 
 
+def watch_usage(window_s: float, cpu_limit_s: float, proc_limit: int, rss_limit_gb: float,
+                interval_s: float = 2.0) -> dict:
+    """Watchdog for a thread-pool endpoint (runs inside the user-endpoint process).
+
+    Returns early with reason "limit" if any Globus Compute endpoint process
+    passes cpu_limit_s, the user's process count passes proc_limit, or summed
+    RSS passes rss_limit_gb. Returns with reason "idle" once this process's
+    thread count has risen by >= 10 (agents arrived) and then fallen back
+    (agents left), held for 10 s. Otherwise returns at the end of window_s.
+    """
+    import os
+    import time
+
+    uid, hz = os.getuid(), os.sysconf("SC_CLK_TCK")
+    page_kb = os.sysconf("SC_PAGE_SIZE") // 1024
+    me = os.getpid()
+
+    def snap():
+        out = {}
+        for d in os.listdir("/proc"):
+            if not d.isdigit():
+                continue
+            try:
+                if os.stat(f"/proc/{d}").st_uid != uid:
+                    continue
+                s = open(f"/proc/{d}/stat").read()
+                r = s[s.rfind(")") + 2:].split()
+                cmd = open(f"/proc/{d}/cmdline", "rb").read().replace(b"\0", b" ").decode(errors="replace")
+                out[int(d)] = ((int(r[11]) + int(r[12])) / hz, int(r[17]), int(r[21]) * page_kb, cmd[:100])
+            except Exception:
+                continue
+        return out
+
+    t0 = time.time()
+    base_threads = snap().get(me, (0, 0, 0, ""))[1]
+    peak = {"procs": 0, "rss_gb": 0.0, "own_threads": base_threads, "gc_cpu_s": 0.0, "gc_cpu_cmd": ""}
+    arrived, idle_since, reason = False, None, "window"
+    while time.time() - t0 < window_s:
+        s = snap()
+        own = s.get(me, (0, 0, 0, ""))
+        peak["procs"] = max(peak["procs"], len(s))
+        peak["rss_gb"] = max(peak["rss_gb"], sum(v[2] for v in s.values()) / 1024**2)
+        peak["own_threads"] = max(peak["own_threads"], own[1])
+        for cpu, _, _, cmd in s.values():
+            if "Globus Compute Endpoint" in cmd and cpu > peak["gc_cpu_s"]:
+                peak["gc_cpu_s"], peak["gc_cpu_cmd"] = cpu, cmd
+        if peak["gc_cpu_s"] > cpu_limit_s or len(s) > proc_limit or peak["rss_gb"] > rss_limit_gb:
+            reason = "limit"
+            break
+        if own[1] >= base_threads + 10:
+            arrived, idle_since = True, None
+        elif arrived and own[1] <= base_threads + 3:
+            idle_since = idle_since or time.time()
+            if time.time() - idle_since >= 10:
+                reason = "idle"
+                break
+        time.sleep(interval_s)
+    return {"reason": reason, "elapsed_s": round(time.time() - t0, 1), "base_threads": base_threads,
+            "peak": {k: (round(v, 2) if isinstance(v, float) else v) for k, v in peak.items()},
+            "own_cpu_s_end": round(snap().get(me, (0,))[0], 1)}
+
+
 def main() -> None:
     from globus_compute_sdk import Executor
     from globus_compute_sdk.serialize import CombinedCode, ComputeSerializer
