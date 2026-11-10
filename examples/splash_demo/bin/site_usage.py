@@ -173,6 +173,27 @@ def watch_usage(window_s: float, cpu_limit_s: float, proc_limit: int, rss_limit_
             "own_cpu_s_end": round(snap().get(me, (0,))[0], 1)}
 
 
+def cgroup_usage() -> dict:
+    """Per-user cgroup v2 counters for the whole user slice: memory.peak covers
+    the whole session, including page cache; pids.* count tasks (threads); also
+    the enforced cpu.max and memory.max."""
+    import os
+    import pathlib
+
+    rel = [l.split(":", 2)[2] for l in open("/proc/self/cgroup").read().splitlines() if l.startswith("0::")]
+    p = pathlib.Path("/sys/fs/cgroup" + rel[0]) if rel else None
+    while p is not None and p != pathlib.Path("/sys/fs/cgroup") and not p.name.startswith("user-"):
+        p = p.parent
+    out = {"host": os.uname().nodename, "slice": str(p)}
+    for f in ("memory.peak", "memory.current", "memory.max", "pids.peak", "pids.current", "cpu.max"):
+        try:
+            v = (p / f).read_text().strip()
+            out[f] = f"{int(v) / 1024**3:.2f} GB" if f.startswith("memory.") and v.isdigit() else v
+        except Exception as e:
+            out[f] = f"n/a ({type(e).__name__})"
+    return out
+
+
 def main() -> None:
     from globus_compute_sdk import Executor
     from globus_compute_sdk.serialize import CombinedCode, ComputeSerializer
