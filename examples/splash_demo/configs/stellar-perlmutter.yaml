@@ -1,0 +1,78 @@
+# Laptop-driven SPLASH Beck campaign across two login-node Globus Compute
+# endpoints: Stellar-AI (Princeton) and Perlmutter (NERSC).
+#
+# The laptop runs the campaign layer (coordinator, exp_generation, evaluator)
+# plus orchestrator and data. Topical agents run as long-lived Globus Compute
+# tasks on each site's login-node LocalProvider endpoint, and all messages go
+# through the Academy cloud exchange.
+#
+#   export STELLAR_AI_GLOBUS_ENDPOINT=<uuid>     # from `globus-compute-endpoint list` on stellar-ai
+#   export PERLMUTTER_GLOBUS_ENDPOINT=<uuid>     # from `globus-compute-endpoint list` on perlmutter
+#   cd tritium-splash-orchestrator
+#   ../.venv/bin/python -m src.main -c ../configs/stellar-perlmutter.yaml --beck --dry-run
+#   ../.venv/bin/python -m src.main -c ../configs/stellar-perlmutter.yaml --beck --max-cycles 3 --parallel 2
+#
+# Physics is surrogate on purpose. Each agent builds its backend on the
+# endpoint and reads config there, not from this file. With no SPLASH_CONFIG
+# in the endpoint's environment, it falls back to the built-in defaults
+# (surrogate, in-process), which is light enough for a login node.
+#
+# Workers needed per endpoint = (agents placed there) x --parallel:
+#   stellar-ai: 1 x N (neutronics), perlmutter: 2 x N (chemistry + quantum).
+# Every agent holds one worker for the whole campaign.
+
+workflow:
+  composition: beck
+  always_run_quantum: true        # always exercise the quantum agent on perlmutter
+  dft_accuracy_threshold: 0.95
+
+execution:
+  backend: globus_compute
+  default_site: perlmutter        # validated by --dry-run; both sites are probed
+  flow_timeout_s: 3600
+  poll_interval_s: 30
+  max_parallel_flows: 2
+
+backends:
+  neutronics: {type: surrogate, site: local}
+  chemistry:  {type: surrogate, site: local}
+  quantum:    {type: surrogate, site: local}
+  data:       {type: surrogate, site: local}
+
+# The repo's default URL (no /v1) returns HTTP 502; the exchange API lives
+# under /v1 (checked 2026-11-10: /v1/discover -> 401, /discover -> 502).
+exchange:
+  type: cloud
+  url: https://exchange.academy-agents.org/v1
+  auth: globus
+
+agents:
+  coordinator: local
+  exp_generation: local
+  evaluator: local
+  director: local
+  orchestrator: local
+  data: local
+  neutronics: stellar-ai
+  chemistry: perlmutter
+  quantum: perlmutter
+
+# Login-node LocalProvider endpoints: there are no account/queue/partition/
+# config_key fields because nothing is submitted to a scheduler. Leaving them
+# out also keeps user_endpoint_config empty, so the SDK sends none.
+sites:
+  stellar-ai:
+    kind: globus_compute
+    facility: Princeton
+    system: stellar-ai
+    scheduler: local
+    gpu_vendor: none
+    endpoint: ${STELLAR_AI_GLOBUS_ENDPOINT}
+
+  perlmutter:
+    kind: globus_compute
+    facility: NERSC
+    system: perlmutter
+    scheduler: local
+    gpu_vendor: none
+    endpoint: ${PERLMUTTER_GLOBUS_ENDPOINT}
