@@ -14,7 +14,8 @@ To change who runs where, edit `agents:` in `configs/stellar-perlmutter.yaml`.
 
 ## Layout
 
-- `tritium-splash-orchestrator/`: clone on branch `new_arch` at `1b701d4`. It is unmodified.
+- `tritium-splash-orchestrator/`: clone on branch `new_arch` at `1b701d4`. It has one uncommitted change: `src/runtime.py` now uses the `DillCode` serializer, applied byte for byte from the Perlmutter checkout (blob `d23f61e`). Without it, every remote agent launch fails on the worker with `NameError: name 'log_context' is not defined`.
+- `runs/`: logs of the live runs.
 - `.venv/`: the laptop env (Python 3.12.13, academy-py 1.0.0, globus-compute-sdk 4.20.0). `requirements-laptop.lock` holds the full freeze.
 - `configs/stellar-perlmutter.yaml`: the two-site campaign config.
 - `endpoint/config.yaml`: the login-node endpoint config, the same file on both HPC sites.
