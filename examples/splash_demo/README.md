@@ -79,9 +79,9 @@ surrogate physics computed in-process, which is light enough for a login node.
 ## Run (laptop)
 
 ```bash
+cd ~/Desktop/splash_demo/tritium-splash-orchestrator
 export STELLAR_AI_GLOBUS_ENDPOINT=<uuid>
 export PERLMUTTER_GLOBUS_ENDPOINT=<uuid>
-cd ~/Desktop/splash_demo/tritium-splash-orchestrator
 
 # 1. Probe both endpoints and print the placement. No agents are launched.
 ../.venv/bin/python -m src.main -c ../configs/stellar-perlmutter.yaml --beck --dry-run
@@ -98,6 +98,14 @@ N and perlmutter needs 2N. `endpoint/config.yaml` caps each endpoint at 8
 workers, which allows `--parallel` up to 4.
 
 ## Gotchas found during setup
+
+- The cached Globus Compute token from Feb 2026 was dead (`invalid_grant`),
+  and the SDK raises instead of prompting. Fix: clear the token with
+  `get_globus_app().logout()`, also remove the leftover `funcx_service` entry
+  from the token storage, then rerun `bin/login.py`.
+- The endpoint `setup_login_endpoint.sh` script referenced by the stellar-ai
+  template is not in `new_arch` (1b701d4) or any pushed branch, so the HPC
+  checkouts may be newer than the laptop's.
 
 - The repo's default exchange URL `https://exchange.academy-agents.org`
   returns 502. The API lives under `/v1`, and the config sets it there.
