@@ -98,7 +98,18 @@ Workers per endpoint = agents on that site x `--parallel`: stellar-ai needs
 N and perlmutter needs 2N. `endpoint/config.yaml` caps each endpoint at 8
 workers, which allows `--parallel` up to 4.
 
+## Verified live run (2026-11-10)
+
+`runs/beck-live-2.log` → `campaigns/campaign-6321eeb5.json`. Mock LLM, 1 cycle, `--parallel 1`, surrogate physics. Exit 0, TBR 1.0645, took about 17 s.
+
+- Provenance: orchestrator and data on local; neutronics on stellar-ai; chemistry and quantum on perlmutter. All traffic went through the cloud exchange.
+- Stellar-AI: the endpoint's own log has the neutronics agent's output (`[Neutronics] Creating cylindrical_blanket geometry with FLiBe`, 9 lines).
+- Perlmutter: the manager forwarded work to its user endpoint at 09:14:12 PST, inside the run window. The laptop log has no `[Chemistry]`/`[Quantum]` lines. Their output does not show up on disk either, probably because Perlmutter's `worker_init` lacks `PYTHONUNBUFFERED=1`, which Stellar's has.
+- Run 1 (`runs/beck-live-1.log`) is the failure from before the patch: `NameError: log_context` on all three remote agents.
+
 ## Gotchas found during setup
+
+- `CombinedCode` breaks Academy agent launches. It ships `academy.manager._run_agent_on_worker` as source text, without its module globals. The driver (laptop) must use `DillCode`; see the Layout note.
 
 - The cached Globus Compute token from Feb 2026 was dead (`invalid_grant`),
   and the SDK raises instead of prompting. Fix: clear the token with
