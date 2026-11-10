@@ -1,0 +1,78 @@
+# Scaled two-site SPLASH Beck campaign, sized to the login-node limits set
+# on 2026-11-10:
+#   perlmutter login node: <= 8 threads (read as cores in use), <= 15 GB
+#   stellar-ai login node: < 5 CPU-min per process, <= 15 processes, <= 10 GB total
+#
+# Placement (each remote agent holds one endpoint slot for the whole campaign):
+#   stellar-ai  ThreadPoolEngine: all agents are threads in ONE process, so they
+#               add no processes; the cost is that process's CPU time.
+#               neutronics + chemistry -> 2N threads (+1 for the usage sampler)
+#   perlmutter  GlobusComputeEngine: one process per agent.
+#               quantum -> N worker processes (+1 sampler) <= 8, single-threaded math
+# Quantum stays off stellar-ai: its splash-worker.yaml selects real PySCF, too
+# heavy for a 5 CPU-min budget. Both sites' agents run surrogate physics.
+#
+# Both endpoint templates were changed on 2026-11-10 to expose these knobs, with
+# defaults equal to the old values (stellar max_workers 4, perlmutter
+# max_workers_per_node 6, no BLAS cap). Backups:
+#   ~/.globus_compute/<ep>/user_config_template.yaml.j2.bak-20261110-splash-scale
+#
+#   cd tritium-splash-orchestrator
+#   ../.venv/bin/python -m src.main -c ../configs/stellar-perlmutter-scale.yaml --beck --dry-run
+#   ../.venv/bin/python -m src.main -c ../configs/stellar-perlmutter-scale.yaml --beck --max-cycles 5 --parallel 7
+
+workflow:
+  composition: beck
+  always_run_quantum: true        # every flow exercises perlmutter
+  dft_accuracy_threshold: 0.95
+
+execution:
+  backend: globus_compute
+  default_site: perlmutter
+  flow_timeout_s: 1800
+  poll_interval_s: 30
+  max_parallel_flows: 7
+
+backends:
+  neutronics: {type: surrogate, site: local}
+  chemistry:  {type: surrogate, site: local}
+  quantum:    {type: surrogate, site: local}
+  data:       {type: surrogate, site: local}
+
+exchange:
+  type: cloud
+  url: https://exchange.academy-agents.org/v1
+  auth: globus
+
+agents:
+  coordinator: local
+  exp_generation: local
+  evaluator: local
+  director: local
+  orchestrator: local
+  data: local
+  neutronics: stellar-ai
+  chemistry: stellar-ai
+  quantum: perlmutter
+
+sites:
+  stellar-ai:
+    kind: globus_compute
+    facility: Princeton
+    system: stellar-ai
+    scheduler: local
+    gpu_vendor: none
+    endpoint: ${STELLAR_AI_GLOBUS_ENDPOINT}
+    user_endpoint_config:
+      max_workers: 15             # 2 x 7 agents + 1 sampler (threads, not processes)
+
+  perlmutter:
+    kind: globus_compute
+    facility: NERSC
+    system: perlmutter
+    scheduler: local
+    gpu_vendor: none
+    endpoint: ${PERLMUTTER_GLOBUS_ENDPOINT}
+    user_endpoint_config:
+      max_workers_per_node: 8     # 7 quantum agents + 1 sampler = the 8-thread budget
+      blas_threads: 1             # OMP/OPENBLAS/MKL = 1 per worker
