@@ -30,7 +30,32 @@ cd ~/Desktop/splash_demo
 Log in with the **same Globus identity** that owns both endpoints. A
 single-user endpoint only accepts tasks from its owner.
 
-## Each HPC site (stellar-ai, perlmutter): login node
+## HPC endpoints (already exist)
+
+| Site | Endpoint | UUID | Host | Versions |
+|---|---|---|---|---|
+| stellar-ai | `<stellar-endpoint>` | `<uuid>` | login node | GC 4.20.0, Py 3.12.15 |
+| perlmutter | `<perlmutter-endpoint>` | `<uuid>` | login node | GC 4.20.0, Py 3.12.13 |
+
+Both endpoints are login-node LocalProvider templates.
+
+Start or restart each endpoint **with its venv activated**. The endpoint
+starts its worker process through a `PATH` lookup of `globus-compute-endpoint`.
+Without the venv on `PATH`, every task fails with
+`exit code: 83 ... No such file or directory: b'/opt/cray/pe/bin/globus-compute-endpoint'`
+(the error names the last `PATH` directory searched).
+
+```bash
+# perlmutter login node
+source $HOME/tritium-splash-orchestrator/.venv/bin/activate
+globus-compute-endpoint restart <perlmutter-endpoint>
+
+# stellar-ai login node
+source $HOME/.venvs/splash/bin/activate
+globus-compute-endpoint start <stellar-endpoint>
+```
+
+### Rebuilding an endpoint from scratch (only if needed)
 
 The versions must match the laptop. Agents are pickled by reference, so the
 Python minor version, academy-py, the GC SDK and the repo commit must all
