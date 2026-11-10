@@ -262,9 +262,15 @@ class GlobusNeutronicsBackend(NeutronicsBackend):
             batches=self._batches,
         )
 
-    def create_geometry(self, *args, **kwargs):
-        """Geometry is created remotely - no-op locally."""
-        pass
+    def create_geometry(self, *args, **kwargs) -> dict:
+        """Return the geometry parameter dict; OpenMC builds the model remotely.
+
+        run_transport() reads thickness_cm from this dict, and the agent adds
+        fields to it, so it must not be None.
+        """
+        from .surrogate_backend import SurrogateBackend
+
+        return SurrogateBackend().create_geometry(*args, **kwargs)
 
     def calculate_criticality(self, *args, **kwargs) -> float:
         """Criticality calculation not implemented for fixed-source."""
