@@ -107,7 +107,37 @@ workers, which allows `--parallel` up to 4.
 - Perlmutter: the manager forwarded work to its user endpoint at 09:14:12 PST, inside the run window. The laptop log has no `[Chemistry]`/`[Quantum]` lines. Their output does not show up on disk either, probably because Perlmutter's `worker_init` lacks `PYTHONUNBUFFERED=1`, which Stellar's has.
 - Run 1 (`runs/beck-live-1.log`) is the failure from before the patch: `NameError: log_context` on all three remote agents.
 
+## Scaled run under login-node limits (2026-11-10)
+
+Limits: **perlmutter** ≤ 8 threads, ≤ 15 GB; **stellar-ai** < 5 CPU-min per process, ≤ 15 processes, ≤ 10 GB.
+
+```bash
+.venv/bin/python bin/scale_run.py configs/stellar-perlmutter-scale.yaml 8 100 beck-scale-main
+.venv/bin/python bin/site_usage.py -c configs/stellar-perlmutter-scale.yaml 300   # standalone sampler
+```
+
+- **Placement** (`configs/stellar-perlmutter-scale.yaml`): neutronics and chemistry on stellar-ai. Stellar-ai's endpoint is a ThreadPoolEngine, so agents are threads in one process and add no processes. Quantum runs on perlmutter: one worker process per agent, capped at 8 workers with `OMP/OPENBLAS/MKL=1`. That cap is the 8-thread budget. Quantum stays off stellar because its `splash-worker.yaml` selects real PySCF.
+- **Width N = 8** is the ceiling under that reading of "8 threads" (8 single-threaded worker processes). It is not a ceiling on measured CPU, which stayed under 0.6 cores.
+- **Endpoint templates changed** on both sites. Each hard-coded cap became a variable whose default is the old value:
+  - stellar: `max_workers: {{ max_workers | default(4) }}`
+  - perlmutter: `max_workers_per_node: {{ max_workers_per_node | default(6) }}`, plus an optional `blas_threads`
+
+  Backups are `user_config_template.yaml.j2.bak-20261110-splash-scale`. The perlmutter template's existing `worker_init` variable is unusable for commands, because GC JSON-quotes string values.
+
+| Run | Flows | Failures | Wall | Stellar: agent-process CPU / procs / RSS | Perlmutter: peak cores / RSS |
+|---|---|---|---|---|---|
+| pilot `beck-scale-pilot` (N=7, 3 cycles) | 21 | 0 | 85 s | ≈1.3 s / 10 / 0.82 GB | 0.4 / 1.25 GB (sampled) |
+| main `beck-scale-main` (N=8, 100 cycles) | 800 | 0 | 9 m 20 s (cycles 470 s) | 9.5 s / ≤ 14 (watchdog never tripped) / < 8 GB; 0.71 GB after | structural ≤ 8 threads; user-cgroup peak 1.40 GB |
+| check `beck-scale-check` (N=8, 3 cycles, fixed driver) | 24 | 0 | 144 s | 1.5 s / 9 / 0.71 GB | 0.52 / 1.11 GB |
+
+Caveats:
+- Stellar's user cgroup records `memory.peak` 14.02 GB for the whole session, including page cache and other work there. It did not change during the check run, and sampled RSS stayed under 1 GB. The cause is not attributed.
+- The main run's perlmutter workers had exited before they could be snapshotted, so its perlmutter numbers come from the cgroup and the structural cap.
+- The mock LLM makes VISTA fall back to the midpoint each cycle. Candidates are random variations around that midpoint.
+
 ## Gotchas found during setup
+
+- **ThreadPoolEngine threads never exit**, so a watchdog that waits for "agents left" hangs. GC cannot cancel a running task either. `scale_run.py` therefore resubmits 30 s windows.
 
 - `CombinedCode` breaks Academy agent launches. It ships `academy.manager._run_agent_on_worker` as source text, without its module globals. The driver (laptop) must use `DillCode`; see the Layout note.
 
