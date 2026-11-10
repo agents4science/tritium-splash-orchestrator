@@ -12,13 +12,14 @@
 #   ../.venv/bin/python -m src.main -c ../configs/stellar-perlmutter.yaml --beck --dry-run
 #   ../.venv/bin/python -m src.main -c ../configs/stellar-perlmutter.yaml --beck --max-cycles 3 --parallel 2
 #
-# Physics is surrogate on purpose. Each agent builds its backend on the
-# endpoint and reads config there, not from this file. With no SPLASH_CONFIG
-# in the endpoint's environment, it falls back to the built-in defaults
-# (surrogate, in-process), which is light enough for a login node.
+# Each agent builds its physics backend on the endpoint and reads config
+# there, not from this file:
+#   perlmutter: no SPLASH_CONFIG, so the built-in defaults apply (surrogate, in-process)
+#   stellar-ai: worker_init sets SPLASH_CONFIG to ~/.globus_compute/<stellar-endpoint>/splash-worker.yaml
 #
 # Workers needed per endpoint = (agents placed there) x --parallel:
-#   stellar-ai: 1 x N (neutronics), perlmutter: 2 x N (chemistry + quantum).
+#   stellar-ai: 1 x N (neutronics; 8 workers there), perlmutter: 2 x N
+#   (chemistry + quantum; 6 workers there, so --parallel <= 2 leaves one for probes).
 # Every agent holds one worker for the whole campaign.
 
 workflow:
