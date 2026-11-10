@@ -1,0 +1,83 @@
+# SPLASH Beck demo: laptop driving Stellar-AI + Perlmutter
+
+The laptop runs the campaign. Topical agents run as Globus Compute tasks on
+login-node endpoints (LocalProvider) at two sites and talk to the laptop
+through the Academy cloud exchange.
+
+| Agent | Runs on |
+|---|---|
+| coordinator, exp_generation, evaluator, orchestrator, data | laptop |
+| neutronics | stellar-ai |
+| chemistry, quantum | perlmutter |
+
+To change who runs where, edit `agents:` in `configs/stellar-perlmutter.yaml`.
+
+## Layout
+
+- `tritium-splash-orchestrator/`: clone on branch `new_arch` at `1b701d4`. It is unmodified.
+- `.venv/`: the laptop env (Python 3.12.13, academy-py 1.0.0, globus-compute-sdk 4.20.0). `requirements-laptop.lock` holds the full freeze.
+- `configs/stellar-perlmutter.yaml`: the two-site campaign config.
+- `endpoint/config.yaml`: the login-node endpoint config, the same file on both HPC sites.
+- `bin/login.py`: one-time Globus Compute and Academy exchange logins.
+
+## Laptop: done once
+
+```bash
+cd ~/Desktop/splash_demo
+.venv/bin/python bin/login.py      # interactive: paste two Globus auth codes
+```
+
+Log in with the **same Globus identity** that owns both endpoints. A
+single-user endpoint only accepts tasks from its owner.
+
+## Each HPC site (stellar-ai, perlmutter): login node
+
+The versions must match the laptop. Agents are pickled by reference, so the
+Python minor version, academy-py, the GC SDK and the repo commit must all
+agree.
+
+```bash
+git clone https://github.com/agents4science/tritium-splash-orchestrator.git
+cd tritium-splash-orchestrator && git checkout new_arch      # 1b701d4
+python3.12 -m venv ~/splash-env && source ~/splash-env/bin/activate   # or: conda create -n splash python=3.12
+pip install -e ".[hpc]" academy-py==1.0.0 globus-compute-sdk==4.20.0 globus-compute-endpoint==4.20.0 dill==0.3.9
+
+globus-compute-endpoint configure splash-login
+# replace ~/.globus_compute/splash-login/config.yaml with endpoint/config.yaml from the laptop
+globus-compute-endpoint start splash-login
+globus-compute-endpoint list        # copy the UUID back to the laptop
+```
+
+Do not set `SPLASH_CONFIG` on the endpoints. The agents then fall back to
+surrogate physics computed in-process, which is light enough for a login node.
+
+## Run (laptop)
+
+```bash
+export STELLAR_AI_GLOBUS_ENDPOINT=<uuid>
+export PERLMUTTER_GLOBUS_ENDPOINT=<uuid>
+cd ~/Desktop/splash_demo/tritium-splash-orchestrator
+
+# 1. Probe both endpoints and print the placement. No agents are launched.
+../.venv/bin/python -m src.main -c ../configs/stellar-perlmutter.yaml --beck --dry-run
+
+# 2. Run the campaign. An LLM key (OPENAI_API_KEY / ANTHROPIC_API_KEY / Argonne)
+#    turns on the real director; SPLASH_LLM_PROVIDER=mock forces the mock.
+../.venv/bin/python -m src.main -c ../configs/stellar-perlmutter.yaml --beck --max-cycles 3 --parallel 2
+
+../.venv/bin/python -m src.report -t      # report with execution timeline
+```
+
+Workers per endpoint = agents on that site x `--parallel`: stellar-ai needs
+N and perlmutter needs 2N. `endpoint/config.yaml` caps each endpoint at 8
+workers, which allows `--parallel` up to 4.
+
+## Gotchas found during setup
+
+- The repo's default exchange URL `https://exchange.academy-agents.org`
+  returns 502. The API lives under `/v1`, and the config sets it there.
+- The repo's pinned dev deps (`numpy==2.5.1`) need Python 3.12 or newer, so
+  3.11 will not work.
+- The repo was written against academy-py 0.3–0.5. Under 1.0.0 the local
+  test suite passes (185/185), as does a local one-cycle Beck run, but no
+  cross-site Academy 1.0 run has been done yet.
