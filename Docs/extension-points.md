@@ -19,3 +19,17 @@ talk unless a different presentation is named.
 
 Both names also work as reserved values of `SPLASH_LLM_PROVIDER`.
 Selecting either stops before credential lookup or provider fallback.
+
+## Monitoring and steering
+
+[`src.monitor`](../src/monitor.py) polls health. The
+[demo watchdog](../examples/splash_demo/bin/scale_run.py) stops the driver
+on a resource limit. The [coordinator](../src/agents/coordinator.py)
+already exposes status and stop actions.
+
+Slides 26–28 and 35 add a general-purpose agent as a user entry point.
+`--monitor-agent general` or `monitoring.agent: general` reserves this
+role. It would read traces, logs and the campaign record, diagnose a
+failure and use `monitoring.action` to report, ask, repair or steer.
+`monitoring.skills_dir` reserves a path to reviewed Genesis Skills for
+facility and code knowledge. No skills load and no repairs run today.

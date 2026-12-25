@@ -18,6 +18,12 @@ execution:
   poll_interval_s: 30
   max_parallel_flows: 1
 
+# Reserved general-purpose agent. Leave disabled for status polling.
+monitoring:
+  agent: none                    # none | general
+  action: report                 # report | ask | repair | steer
+  skills_dir: null               # local Genesis Skills directory
+
 artifacts:
   dir: artifacts                 # per-site artifact store (datasets, checkpoints)
 

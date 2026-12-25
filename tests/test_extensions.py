@@ -6,7 +6,7 @@ import pytest
 from conftest import write_config
 
 from src import llm_fallback, main
-from src.config import ExchangeConfig, get_config
+from src.config import ExchangeConfig, get_config, update_config_from_cli, validate_config
 
 
 def test_cloud_exchange_url(clean_config):
@@ -36,3 +36,35 @@ async def test_reserved_provider_fails_before_credentials(provider, monkeypatch,
     assert provider in capsys.readouterr().out
     with pytest.raises(NotImplementedError, match=provider):
         llm_fallback.create_llm()
+
+
+@pytest.mark.parametrize("action", ["report", "ask", "repair", "steer"])
+def test_general_monitor_is_reserved(action, clean_config):
+    write_config(
+        clean_config,
+        f"monitoring: {{agent: general, action: {action}, skills_dir: example-skills}}\n",
+    )
+    config = get_config()
+    assert config.monitoring.action == action
+    assert config.monitoring.skills_dir == "example-skills"
+    with pytest.raises(NotImplementedError, match="monitoring.agent=general"):
+        validate_config(config)
+
+
+async def test_monitor_cli_override(clean_config, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["splash", "--monitor-agent", "general"])
+    assert await main.main() == 1
+    assert "monitoring.agent=general" in capsys.readouterr().out
+    write_config(clean_config, "monitoring: {agent: general}\n")
+    monkeypatch.setattr(sys, "argv", ["splash", "--monitor-agent", "none"])
+    assert update_config_from_cli(main.parse_args()).monitoring.agent == "none"
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    ["[]", "{agent: other}", "{action: run}", "{action: repair}", "{skills_dir: 3}", "{x: 1}"],
+)
+def test_invalid_monitor_options(clean_config, invalid):
+    write_config(clean_config, f"monitoring: {invalid}\n")
+    with pytest.raises(ValueError, match="monitoring"):
+        validate_config()

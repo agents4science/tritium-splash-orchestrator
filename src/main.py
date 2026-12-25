@@ -90,6 +90,11 @@ Examples:
         help="Candidate flow execution backend",
     )
     parser.add_argument("--site", help="Execution site name from config")
+    parser.add_argument(
+        "--monitor-agent",
+        choices=["none", "general"],
+        help="Campaign monitoring agent (general is reserved for diagnosis and steering)",
+    )
     parser.add_argument("--globus-endpoint", metavar="UUID", help="Globus Compute endpoint UUID")
     parser.add_argument("--mcp-server-url", metavar="URL", help="Genesis Runner MCP server URL")
     parser.add_argument(

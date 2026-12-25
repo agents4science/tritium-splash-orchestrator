@@ -167,6 +167,32 @@ class VistaConfig:
 
 
 @dataclass
+class MonitoringConfig:
+    """Reserved general-purpose campaign agent, separate from status polling."""
+
+    agent: str = "none"
+    action: str = "report"
+    skills_dir: str | None = None
+
+    def validate(self) -> None:
+        if self.agent not in ("none", "general"):
+            raise ValueError("monitoring.agent must be none or general")
+        if self.action not in ("report", "ask", "repair", "steer"):
+            raise ValueError("monitoring.action must be report, ask, repair or steer")
+        if self.skills_dir is not None and (
+            not isinstance(self.skills_dir, str) or not self.skills_dir.strip()
+        ):
+            raise ValueError("monitoring.skills_dir must be a path or null")
+        if self.agent == "general":
+            raise NotImplementedError(
+                "monitoring.agent=general is reserved for diagnosis and steering "
+                "and is not implemented yet"
+            )
+        if self.action != "report" or self.skills_dir is not None:
+            raise ValueError("monitoring.action and skills_dir require monitoring.agent=general")
+
+
+@dataclass
 class ExecutionConfig:
     """Configuration for candidate flow execution.
 
@@ -238,6 +264,7 @@ class SplashConfig:
     quantum_features: QuantumFeaturesConfig = field(default_factory=QuantumFeaturesConfig)
     vista: VistaConfig = field(default_factory=VistaConfig)
     sites: dict[str, SiteConfig] = field(default_factory=dict)
+    monitoring: MonitoringConfig = field(default_factory=MonitoringConfig)
 
     def __post_init__(self) -> None:
         self.sites.setdefault(
@@ -591,6 +618,13 @@ def load_config(reload: bool = False) -> SplashConfig:
         config.quantum_features = _parse_quantum_features_config(data)
         config.vista = _parse_vista_config(data)
         config.sites = _parse_sites(data)
+        monitoring = data.get("monitoring", {})
+        if not isinstance(monitoring, dict):
+            raise ValueError("monitoring must be a mapping")
+        try:
+            config.monitoring = MonitoringConfig(**monitoring)
+        except TypeError as e:
+            raise ValueError("Expected monitoring.agent, action and/or skills_dir") from e
 
     _apply_env_overrides(config)
     _config = config
@@ -675,6 +709,9 @@ def update_config_from_cli(args: Any) -> SplashConfig:
 
     config = load_config(reload=True)
 
+    if getattr(args, "monitor_agent", None) is not None:
+        config.monitoring.agent = args.monitor_agent
+
     backend = getattr(args, "execution_backend", None)
     if backend:
         config.execution.backend = _normalise_backend(backend)
@@ -744,6 +781,7 @@ def validate_config(config: SplashConfig | None = None) -> None:
     """Validate selected execution settings."""
 
     config = config or get_config()
+    config.monitoring.validate()
     selected_site = config.sites.get(config.execution.default_site)
 
     _validate_mlp_backend_placement(config)
