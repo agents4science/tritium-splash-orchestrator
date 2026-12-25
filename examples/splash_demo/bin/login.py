@@ -7,7 +7,7 @@ SPLASH needs two separate Globus tokens:
 Each prompts for an auth code only if no valid token is cached. Then the
 script lists your endpoints as a smoke test.
 
-    .venv/bin/python bin/login.py
+    python examples/splash_demo/bin/login.py
 """
 
 from __future__ import annotations
@@ -21,7 +21,8 @@ def main() -> None:
     endpoints = gcc.get_endpoints()
     print(f"OK: {len(endpoints)} endpoint(s) visible to this identity")
     for ep in endpoints:
-        print(f"  {ep.get('uuid')}  {ep.get('name') or ep.get('display_name')}  {ep.get('status', '')}")
+        name = ep.get("name") or ep.get("display_name")
+        print(f"  {ep.get('uuid')}  {name}  {ep.get('status', '')}")
 
     print("\n== Academy cloud exchange login ==")
     from academy.exchange.cloud.login import get_auth_headers
