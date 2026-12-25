@@ -740,6 +740,7 @@ This workflow crosses WG boundaries seamlessly because all services speak the sa
 - **[Architecture](Docs/architecture.md)**: System architecture, agent components, methods, and production vs surrogate implementations
 - [Campaign architecture diagram](Docs/splash-architecture-diagram.pdf) and [figure generator](Docs/splash-architecture-diagram.py)
 - [Two-site Beck demo](examples/splash_demo/README.md) with remote Academy agents, a resource watchdog and surrogate physics
+- [SPLASH extension points](Docs/extension-points.md) covers available interfaces, reserved settings and site examples
 - **[Beck Workflow Narrative](Docs/beck-workflow-narrative.md)**: Detailed explanation of each stage in the BECK cyclic optimization workflow
 - **[Beck Physics Model](Docs/beck-physics-model.md)**: Detailed documentation of the surrogate physics model
 - **[Backend Comparison Report](BACKEND_COMPARISON_REPORT.md)**: Historical comparison of physics backends and LLM evaluation paths with results

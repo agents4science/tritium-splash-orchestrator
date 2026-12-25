@@ -95,3 +95,34 @@ and surrogate physics. Its one cycle completed 16,384 distinct flows on
 16,384 stacks in a single event loop. Five agents per stack plus three
 campaign agents account for the 81,923 agents in the slide. This count
 does not measure simultaneous hardware workers or full-fidelity throughput.
+
+## Existing interfaces and remaining work
+
+- **Quantum results** (slides 36 and 47). The [quantum agent](../src/agents/quantum.py)
+  can query collaborator data through `quantum_features.path`. The
+  [table contract](data-requests/quantum-features-request.md) specifies
+  formats and provenance. The repository includes a synthetic test fixture.
+  It contains neither the production table nor an adapter for live quantum
+  hardware.
+- **VISTA** (Genesis Year-End v2, slide 5). `--campaign-config` supplies
+  search settings. A [callback interface](../src/backends/vista_backend.py)
+  supports a stub and a Responses client. See the [integration notes](vista-integration.md).
+- **Next experiments** (slide 35 and Genesis Year-End v2, slide 5).
+  Fixed-budget optimizer comparisons, validation against experiments,
+  feedback before a batch completes, reuse outside fusion, live VISTA MCP
+  calls and live quantum corrections remain separate follow-up work.
+
+## Missing site files
+
+The November checkout records identify these untracked files. Their
+contents were unavailable when the examples were assembled.
+
+| Checkout | Files to recover and compare |
+| --- | --- |
+| Stellar-AI | `configs/beck-multisite.yaml`, `configs/beck-multisite-functions.yaml` |
+| Perlmutter | `configs/beck-3site.yaml` |
+| Both | `scripts/hpc/setup_login_endpoint.sh` |
+
+Compare placement, worker configuration and endpoint setup against the
+examples before importing any site-specific changes. Keep live endpoint
+identifiers and user settings outside version control.
