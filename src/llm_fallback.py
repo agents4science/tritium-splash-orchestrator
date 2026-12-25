@@ -627,6 +627,15 @@ def print_llm_status():
     print()
 
 
+def validate_provider(provider: str | None) -> None:
+    """Reject reserved providers before credential lookup or automatic fallback."""
+    if provider and provider.lower() == "exaserve":
+        raise NotImplementedError(
+            "exaserve is reserved for batched inference at a shared endpoint "
+            "(EXASERVE_BASE_URL) and is not implemented yet"
+        )
+
+
 def create_llm(
     model: str = None,
     provider: str = None,
@@ -652,6 +661,7 @@ def create_llm(
     """
     # Check environment variables for overrides
     provider = provider or os.getenv("SPLASH_LLM_PROVIDER")
+    validate_provider(provider)
     model = model or os.getenv("SPLASH_LLM_MODEL")
 
     openai_key = os.getenv("OPENAI_API_KEY")

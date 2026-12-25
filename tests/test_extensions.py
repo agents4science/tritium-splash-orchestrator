@@ -1,7 +1,11 @@
 """Offline checks for the SPLASH configuration and campaign entry points."""
 
+import sys
+
+import pytest
 from conftest import write_config
 
+from src import llm_fallback, main
 from src.config import ExchangeConfig, get_config
 
 
@@ -12,3 +16,23 @@ def test_cloud_exchange_url(clean_config):
     assert get_config().exchange.url == default
     write_config(clean_config, "exchange: {type: cloud, url: https://example.org/custom}\n")
     assert get_config().exchange.url == "https://example.org/custom"
+
+
+@pytest.mark.parametrize("provider", ["exaserve"])
+async def test_reserved_provider_fails_before_credentials(provider, monkeypatch, capsys):
+    def unexpected(*args, **kwargs):
+        pytest.fail("A reserved provider must stop before credential lookup or dispatch")
+
+    monkeypatch.setattr(llm_fallback, "_get_argonne_api_key", unexpected)
+    monkeypatch.setattr(main, "handle_beck", unexpected)
+    with pytest.raises(NotImplementedError, match=provider):
+        llm_fallback.create_llm(provider=provider)
+    monkeypatch.setattr(sys, "argv", ["splash", "--beck", "--dry-run", "--provider", provider])
+    assert await main.main() == 1
+    assert provider in capsys.readouterr().out
+    monkeypatch.setenv("SPLASH_LLM_PROVIDER", provider.upper())
+    monkeypatch.setattr(sys, "argv", ["splash", "--beck"])
+    assert await main.main() == 1
+    assert provider in capsys.readouterr().out
+    with pytest.raises(NotImplementedError, match=provider):
+        llm_fallback.create_llm()

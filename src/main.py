@@ -303,8 +303,8 @@ Examples:
     # LLM provider options
     parser.add_argument(
         "--provider", "-p",
-        choices=["openai", "anthropic", "argonne", "lmstudio", "mock"],
-        help="Force specific LLM provider (overrides auto-detection)",
+        choices=["openai", "anthropic", "argonne", "lmstudio", "mock", "exaserve"],
+        help="Force a specific LLM provider (exaserve is reserved)",
     )
     parser.add_argument(
         "--model",
@@ -375,7 +375,14 @@ def parse_parameters(param_args: list[str] | None) -> dict:
 
 async def main() -> int:
     """Main entry point."""
+    from .llm_fallback import validate_provider
+
     args = parse_args()
+    try:
+        validate_provider(args.provider or os.getenv("SPLASH_LLM_PROVIDER"))
+    except NotImplementedError as e:
+        print(f"Configuration error: {e}")
+        return 1
 
     # Set config file if specified
     if args.config:
