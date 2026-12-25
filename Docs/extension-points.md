@@ -53,3 +53,11 @@ project. `exchange.auth: amsc` reserves single sign-on at the
 [Academy exchange](../src/runtime.py). Keep `globus` for the cloud exchange
 today. Model access, exchange authentication and Compute endpoint
 authorization are separate settings.
+
+The [flow runner](../src/flow_runner.py) submits and tracks jobs through
+`mcp_genesis`. Its existing `execution.backend: rest_batch` slot reserves
+facility REST jobs, including Integrated Research Infrastructure (IRI).
+Site settings `rest_api_url` and `rest_token_env` describe the endpoint
+and the name of a credential variable. IRI data access would need a
+separate [artifact transfer adapter](../src/transfer.py). Current transfers
+use Globus.

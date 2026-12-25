@@ -93,3 +93,12 @@ def test_amsc_auth_is_reserved(clean_config):
         validate_config(config)
     with pytest.raises(NotImplementedError, match="exchange.auth=amsc"):
         create_exchange_factory(config.exchange)
+
+
+async def test_reserved_facility_runner_stops_before_probes(clean_config, monkeypatch, capsys):
+    write_config(clean_config, "execution: {backend: rest_batch}\n")
+    monkeypatch.delenv("SPLASH_EXECUTION_BACKEND", raising=False)
+    monkeypatch.delenv("SPLASH_LLM_PROVIDER", raising=False)
+    monkeypatch.setattr(sys, "argv", ["splash", "--beck", "--dry-run"])
+    assert await main.main() == 1
+    assert "RestBatchFlowRunner" in capsys.readouterr().out

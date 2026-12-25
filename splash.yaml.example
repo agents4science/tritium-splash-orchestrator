@@ -12,6 +12,7 @@ workflow:
                                   # table when available + convention/method match (mlp)
 
 execution:
+  # rest_batch is reserved for facility REST jobs, including IRI.
   backend: local                 # local | globus_compute | mcp_genesis
   default_site: local
   flow_timeout_s: 3600

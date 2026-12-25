@@ -9,7 +9,7 @@ import uuid
 from copy import deepcopy
 from typing import Any, Protocol, runtime_checkable
 
-from .config import SplashConfig, get_config, validate_config
+from .config import REST_BATCH_RESERVED, SplashConfig, get_config, validate_config
 from .runtime import AcademyRuntimeFactory
 
 # Note: inner_loop imports are deferred inside methods. inner_loop imports
@@ -721,7 +721,7 @@ def create_flow_runner(
 
     if backend == "rest_batch":
         raise NotImplementedError(
-            "RestBatchFlowRunner is a reserved slot, not yet implemented. It will "
+            f"{REST_BATCH_RESERVED} It will "
             "submit flow job scripts through facility REST batch APIs (OLCF S3M, "
             "NERSC Superfacility API) using SiteConfig.rest_api_url with a bearer "
             "token read from the env var named by SiteConfig.rest_token_env. "

@@ -47,6 +47,10 @@ GpuVendor = Literal["nvidia", "amd", "intel", "none"]
 # "rest_batch" is a reserved slot for the future facility-REST runner
 # (OLCF S3M / NERSC Superfacility API); create_flow_runner raises
 # NotImplementedError for it today.
+REST_BATCH_RESERVED = (
+    "RestBatchFlowRunner is reserved for facility REST job submission, "
+    "including Integrated Research Infrastructure (IRI), and is not implemented yet."
+)
 ExecutionBackend = Literal["local", "globus_compute", "mcp_genesis", "rest_batch"]
 ExchangeType = Literal["local", "redis", "http", "cloud"]
 SiteKind = Literal["local", "globus_compute", "mcp_genesis", "rest_batch"]
@@ -803,6 +807,8 @@ def validate_config(config: SplashConfig | None = None) -> None:
     config.monitoring.validate()
     config.execution.validate_adaptation()
     config.exchange.validate_auth()
+    if config.execution.backend == "rest_batch":
+        raise NotImplementedError(REST_BATCH_RESERVED)
     selected_site = config.sites.get(config.execution.default_site)
 
     _validate_mlp_backend_placement(config)
