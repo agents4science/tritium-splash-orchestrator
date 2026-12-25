@@ -26,6 +26,9 @@ Selecting either stops before credential lookup or provider fallback.
 [demo watchdog](../examples/splash_demo/bin/scale_run.py) stops the driver
 on a resource limit. The [coordinator](../src/agents/coordinator.py)
 already exposes status and stop actions.
+An in-flight cycle can overwrite the `paused` status set by `stop_campaign`
+when the evaluator returns `running`. Preserve a pending stop when applying
+the evaluation patch, before starting another cycle.
 
 Slides 26–28 and 35 add a general-purpose agent as a user entry point.
 `--monitor-agent general` or `monitoring.agent: general` reserves this
@@ -141,6 +144,43 @@ when a non-default setting below would give a misleading picture of the run.
 | Worker code (APeX v2, slide 6) | [Academy launch](../src/runtime.py) sends the worker function by reference. Install matching code and dependencies at each site, even where standalone functions ship with their tasks. |
 | Preemption (Orchestrator Overview, slide 13) | The [MCP runner](../src/flow_runner.py) resubmits failed, timed-out and node-failed jobs. A persistent `PREEMPTED` status polls until the deadline. It needs an explicit retry or terminal rule. |
 | Validation (Orchestrator Overview, slide 8) | [CI](../.github/workflows/validate.yaml) checks golden examples against the composition schema. The CLI's `--validate-only` parses JSON. Runtime schema checking would need to happen before dispatch. |
+
+### Reading a campaign record
+
+**Check the physics before using a result.** On a remote error,
+[neutronics](../src/backends/globus_neutronics.py) and
+[chemistry](../src/backends/globus_chemistry.py) can log the failure and
+return surrogate values. The agents still report the configured backend in
+`metrics.backend`. Carry the actual solver and fallback reason into each
+result to support the provenance guarantee in Orchestrator Overview slide 13.
+
+| Presentation | Current behavior and connection point |
+| --- | --- |
+| Site labels (slide 31) | The Globus neutronics, chemistry and [quantum](../src/backends/globus_quantum.py) backends append `@ ALCF` to every location. Use the configured facility when recording the site. |
+| Retry history (slide 41) | [Generation](../src/agents/exp_generation.py) keeps the last result and records the retry count in `attempts`. Keep earlier job IDs and errors alongside it to explain a recovery. |
+| Prompts and timing (APeX Initial Results, slide 1) | The March run had a detailed report. The current loop never calls the [campaign](../src/campaign.py) methods `add_llm_trace`, `add_agent_trace` or `add_stage_trace`. |
+| Transport data (Technical Academy, slide 13) | The [SHIFT adapter](../src/backends/shift_backend.py) accepts a table path or interpolator. File inputs need a versioned artifact manifest to check their digest. |
+
+### Candidate decisions
+
+| Presentation | Current behavior and connection point |
+| --- | --- |
+| Acceptance criteria (slide 45 and Technical Academy, slide 2) | The [evaluator](../src/agents/evaluator.py) ranks scores without calling `check_constraints_met`. Align objective thresholds with campaign constraints and check eligibility before ranking. |
+| Candidate bounds (Orchestrator Overview, slide 5) | [Generation](../src/agents/exp_generation.py) merges proposed values over constraints. Validate them against the search space before dispatch. |
+| Proposal fallback (Orchestrator Overview, slide 5) | The VISTA stub can use an LLM. If the suggestion call raises, generation uses midpoints. Extra candidates use uniform random draws. There is no separate LLM retry or Latin hypercube sampler here. |
+| Point queries (Technical Academy, slide 6) | The [VISTA protocol](../src/backends/vista_backend.py) exposes `get_parameter_suggestion`. A query about a particular point needs a separate method. |
+| Provider failure (APeX v2, slide 10 notes) | The [model client](../src/llm_fallback.py) raises after exhausting the configured providers. The mock is a startup choice. Switching to it mid-run would require an explicit policy. |
+| Beryllium addition (slides 12 and 15) | The [Beck composition](../src/inner_loop.py) passes `be_concentration` to chemistry. The MLP composition names the salt but has no corresponding additive input. |
+
+### Worker selection
+
+| Presentation or example | Current behavior and connection point |
+| --- | --- |
+| Capacity (APeX v2, slide 5) | The [pool](../src/flow_runner.py) launches every stack with the same placement by role. Distributing candidates across alternative sites would require per-stack placement. |
+| Adaptive placement (Orchestrator Overview, slide 15) | The campaign uses its configured sites and fidelity throughout the run. It never calls [`get_fallback_site`](../src/config.py) to move work. |
+| Worker environment (demo) | [Site configuration](../src/config.py) parses `worker_init` and `env`. The driver does not apply them to workers. Configure the environment on the endpoint. |
+| One-shot flows (Orchestrator Overview, slide 11) | The [runner factory](../src/flow_runner.py) maps `local` to the pool. `LocalAcademyFlowRunner` exists but has no factory selection. |
+| Distributed Beck campaign (Orchestrator Overview, slide 11) | The [Redis runner](../src/distributed/runner.py) still calls [`DirectorAgent.run_beck_campaign`](../src/agents/director.py), which returns `deprecated`. Route that entry point through the coordinator. |
 
 ## Missing site files
 
