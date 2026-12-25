@@ -169,6 +169,15 @@ when unavailable and basis-dependent scaling even when the solver runs.
 [Local PySCF](../src/backends/quantum_pyscf.py) can use analytical corrections
 when the library is unavailable or no cluster converges for a bond.
 
+**OpenMC scores.** The [local model](../src/backends/openmc_backend.py)
+and [Globus worker](../src/compute/functions.py) now use net outward current
+per source neutron and blanket heating per unit source energy. Both
+ratios can exceed one. The `heating-local` estimate assumes secondary
+photons deposit their energy where they originate. A coupled neutron and
+photon calculation would resolve photon escape. Keep earlier OpenMC
+scores separate when comparing or resuming campaigns. See the
+[backend definitions](../README.md#backend-details).
+
 | Presentation | Current behavior and connection point |
 | --- | --- |
 | Site labels (slide 31) | The Globus neutronics, chemistry and [quantum](../src/backends/globus_quantum.py) backends append `@ ALCF` to every location. Use the configured facility when recording the site. |

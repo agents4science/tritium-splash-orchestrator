@@ -24,10 +24,10 @@ class TransportResult:
     """Statistical uncertainty in TBR (1-sigma)."""
 
     heat_transport_efficiency: float
-    """Fraction of deposited heat that can be extracted (0-1)."""
+    """Heat score. OpenMC reports blanket energy deposition divided by source energy."""
 
     neutron_leakage: float
-    """Fraction of neutrons escaping the blanket (0-1)."""
+    """OpenMC reports net outward neutrons per source neutron, which can exceed one."""
 
     li_density_g_cm3: float
     """Lithium density in the blanket material."""

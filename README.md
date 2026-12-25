@@ -357,8 +357,37 @@ pip install .[openmc,chemistry,quantum,data]
 **Neutronics (OpenMC)**
 - Real Monte Carlo neutron transport simulation
 - Computes TBR from (n,Xt) tritium production tallies
-- Requires nuclear cross-section data (~5 GB download)
+- Requires local heating data (MT=901) for each blanket nuclide in use.
+  The [OpenMC ENDF/B-VIII.0 library](https://openmc.org/data/) includes
+  these data for FLiBe. The full download is several GB.
 - Runs in ThreadPoolExecutor for async compatibility
+
+OpenMC already [normalizes tallies per source particle](https://docs.openmc.org/en/stable/usersguide/tallies.html#normalization-of-tally-results).
+The local and Globus backends use two dimensionless scores.
+
+- `neutron_leakage` is the net outward neutron current through the outer
+  vacuum surface per source neutron.
+- `heat_transport_efficiency` keeps its historical field name. It measures
+  blanket energy deposition per source neutron divided by that neutron's
+  initial energy, both in eV. The local model uses the specified energy.
+  The Globus worker simulates a fixed 14.1 MeV source.
+
+Both scores can exceed one because reactions can produce additional
+neutrons or release energy. The neutron-only model uses
+[`heating-local`](https://docs.openmc.org/en/stable/methods/energy_deposition.html),
+which counts secondary photon energy where the photons originate. This can
+overestimate deposition in thin blankets where photons escape. The score
+does not measure how much heat a coolant can extract.
+
+In a local comparison with coupled neutron and photon transport, the
+neutron-only estimate was about 7% higher for a 10 cm blanket and 1%
+higher for a 50 cm blanket. These differences apply to that example
+only. Each run used OpenMC 0.16.0, ENDF/B-VIII.0, 30,000 source neutrons
+at 14.1 MeV, and a spherical FLiBe blanket at 900 K with a 100 cm inner
+radius and 30% Li-6 enrichment.
+
+Start a fresh campaign when switching from the old OpenMC normalization.
+Previously saved heat and leakage scores are on a different scale.
 
 **Chemistry (MACE)**
 - Multi-Atomic Cluster Expansion neural network potential

@@ -75,8 +75,8 @@ This column handles material selection and neutron physics calculations.
 
 **Key outputs**:
 - TBR (must be > 1.0 for self-sufficiency)
-- Heat transport efficiency
-- Neutron leakage fraction
+- Heat transport score (in OpenMC, estimated blanket energy deposition divided by source energy)
+- Neutron leakage (in OpenMC, net outward neutrons per source neutron)
 
 ### Node: "Assess viability based on property and tritium" (rounded corners)
 
