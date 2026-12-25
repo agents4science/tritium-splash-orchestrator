@@ -112,6 +112,36 @@ does not measure simultaneous hardware workers or full-fidelity throughput.
   feedback before a batch completes, reuse outside fusion, live VISTA MCP
   calls and live quantum corrections remain separate follow-up work.
 
+## What the examples still need
+
+The talks describe both individual components and complete runs. These
+are the remaining gaps in the local checkout. The Beck CLI prints a note
+when a non-default setting below would give a misleading picture of the run.
+
+### Campaign settings
+
+| Setting or claim | Current behavior and connection point |
+| --- | --- |
+| Optional quantum corrections (APeX v2, slide 4) | [The Beck composition](../src/inner_loop.py) selects clusters by accuracy. It ignores `workflow.always_run_quantum` and sends an empty `vqe_results` list to aggregation. Connect the selection switch and actual results here before counting corrections in the loop (slides 36 and 47). |
+| Batch width (scaled demo) | [The CLI](../src/main.py) uses `--parallel`, then the campaign file's `parallel`, then one. The [pool](../src/flow_runner.py) uses `execution.max_parallel_flows` only when no size is supplied. |
+| Minimum successes (Orchestrator Overview, slide 13) | [Evaluation](../src/agents/evaluator.py) reads the campaign's `constraints.min_successful_flows`, defaulting to one. It does not inherit `execution.min_successful_flows`. |
+| Per-agent placement (Genesis Year-End v2, slide 3) | The [campaign runner](../src/workflows/runner.py) launches the coordinator, generation and evaluator locally, as in Technical Academy slide 11. The director is absent from that loop. Remote placement applies to the candidate crew. |
+| Cross-site data (APeX v2, slide 6) | The [default store](../src/artifacts.py) labels manifests `local`. Pass the worker's actual site to `ArtifactStore` to distinguish origins. The transfer adapter runs only when the manifest and store sites differ. |
+
+### Data, physics and execution
+
+| Presentation | Current behavior and connection point |
+| --- | --- |
+| Salt data (slide 6) | The Beck step named `mstdb-query` calls the [data agent](../src/agents/data.py). Its available sources are surrogate data and Materials Project. `backends.data.type: mstdb` is reserved for a database adapter. |
+| Transport tables (slide 13) | Use the worker-local table backend on a host with the data. The [backend factory](../src/backends/__init__.py) rejects a remote site for table dispatch because the remote transport path runs a different code. |
+| Electronic structure (APeX v2, slide 5) | `backends.dft.type: vasp` selects a [surrogate stub](../src/backends/dft_surrogate.py) with hardware checks. Real labeling requires an implementation of that adapter. |
+| Model choice (slide 27) | The [evaluator](../src/agents/evaluator.py) receives a model at construction. The illustrated per-call `model_provider` and `model_id` arguments are absent from `evaluate`. |
+| Proposal history (slide 31) | [Generation](../src/agents/exp_generation.py) prints up to 60 characters of the suggestion rationale in verbose mode. Persist it with the parameters to complement the evaluator's recorded decision. |
+| Facility scale (APeX v2, slide 7) | The [batch endpoint examples](../src/compute/endpoint_config.py) use one node per block and a maximum of one or four blocks. Reproducing larger runs requires the actual endpoint and allocation settings. |
+| Worker code (APeX v2, slide 6) | [Academy launch](../src/runtime.py) sends the worker function by reference. Install matching code and dependencies at each site, even where standalone functions ship with their tasks. |
+| Preemption (Orchestrator Overview, slide 13) | The [MCP runner](../src/flow_runner.py) resubmits failed, timed-out and node-failed jobs. A persistent `PREEMPTED` status polls until the deadline. It needs an explicit retry or terminal rule. |
+| Validation (Orchestrator Overview, slide 8) | [CI](../.github/workflows/validate.yaml) checks golden examples against the composition schema. The CLI's `--validate-only` parses JSON. Runtime schema checking would need to happen before dispatch. |
+
 ## Missing site files
 
 The November checkout records identify these untracked files. Their
