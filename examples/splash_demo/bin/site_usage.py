@@ -1,14 +1,14 @@
-"""Measure this user's resource footprint on SPLASH endpoint login nodes.
+"""Measure this user's resource footprint on SPLASH endpoint hosts.
 
 Runs a sampler ON each endpoint (via Globus Compute) that reads /proc
 directly, so it forks nothing, and reports peaks over a window:
   procs    - number of processes owned by the user
   threads  - total OS threads across those processes
-  rss_gb   - summed RSS in GB (an upper bound; shared pages count once per process)
+  rss_gb   - summed RSS in GiB (an upper bound; shared pages count once per process)
   cores    - CPU in use, as (delta of summed utime+stime) / wall time
-  max_cpu_min - largest cumulative CPU time of any one process, with its command
+  max_cpu_min - largest cumulative CPU time of any one process, with its process name
 
-    .venv/bin/python bin/site_usage.py [-c CONFIG] SECONDS [site ...]   # default: all GC sites
+    python examples/splash_demo/bin/site_usage.py [-c CONFIG] SECONDS [site ...]
 
 A window of 0 gives a single snapshot. Endpoints and user_endpoint_config
 come from the SPLASH config (default configs/stellar-perlmutter.yaml), so
@@ -31,14 +31,21 @@ def load_sites(path: str) -> dict:
     import yaml
 
     def expand(v: str) -> str:
-        return re.sub(r"\$\{([^}:]+)(?::-(.*?))?\}", lambda m: os.environ.get(m.group(1), m.group(2) or ""), v)
+        return re.sub(
+            r"\$\{([^}:]+)(?::-(.*?))?\}", lambda m: os.environ.get(m.group(1), m.group(2) or ""), v
+        )
 
-    sites = yaml.safe_load(open(path))["sites"]
-    return {
-        name: (expand(s["endpoint"]), s.get("user_endpoint_config") or None)
+    with open(path) as stream:
+        sites = yaml.safe_load(stream)["sites"]
+    resolved = {
+        name: (expand(s.get("endpoint") or ""), s.get("user_endpoint_config") or None)
         for name, s in sites.items()
-        if s.get("kind", "globus_compute") == "globus_compute" and s.get("endpoint")
+        if s.get("kind", "globus_compute") == "globus_compute"
     }
+    for name, (endpoint, _) in resolved.items():
+        if not endpoint.strip():
+            raise ValueError(f"Missing endpoint for {name}. Check the config and environment.")
+    return resolved
 
 
 def sample_usage(window_s: float = 0.0, interval_s: float = 2.0) -> dict:
@@ -59,11 +66,11 @@ def sample_usage(window_s: float = 0.0, interval_s: float = 2.0) -> dict:
                     continue
                 with open(f"/proc/{d}/stat") as f:
                     stat = f.read()
-                rest = stat[stat.rfind(")") + 2:].split()
+                rest = stat[stat.rfind(")") + 2 :].split()
                 utime, stime = int(rest[11]), int(rest[12])
                 threads, rss_pages = int(rest[17]), int(rest[21])
-                with open(f"/proc/{d}/cmdline", "rb") as f:
-                    cmd = f.read().replace(b"\0", b" ").decode(errors="replace").strip()
+                # Do not transmit arguments from unrelated processes.
+                cmd = stat[stat.find("(") + 1 : stat.rfind(")")]
                 procs[int(d)] = {
                     "cpu_s": (utime + stime) / hz,
                     "threads": threads,
@@ -86,7 +93,9 @@ def sample_usage(window_s: float = 0.0, interval_s: float = 2.0) -> dict:
         peak["threads"] = max(peak["threads"], sum(p["threads"] for p in cur.values()))
         peak["rss_gb"] = max(peak["rss_gb"], sum(p["rss_kb"] for p in cur.values()) / 1024**2)
         if now > t_prev:
-            d_cpu = sum(p["cpu_s"] - prev.get(pid, {"cpu_s": p["cpu_s"]})["cpu_s"] for pid, p in cur.items())
+            d_cpu = sum(
+                p["cpu_s"] - prev.get(pid, {"cpu_s": p["cpu_s"]})["cpu_s"] for pid, p in cur.items()
+            )
             peak["cores"] = max(peak["cores"], d_cpu / (now - t_prev))
         for p in cur.values():
             if p["cpu_s"] > max_cpu[0]:
@@ -97,22 +106,32 @@ def sample_usage(window_s: float = 0.0, interval_s: float = 2.0) -> dict:
         time.sleep(interval_s)
 
     span = max(now - t_start, 1e-9)
-    total_cores = (sum(p["cpu_s"] for p in cur.values()) - sum(p["cpu_s"] for pid, p in first.items() if pid in cur)) / span
+    total_cores = (
+        sum(p["cpu_s"] for p in cur.values())
+        - sum(p["cpu_s"] for pid, p in first.items() if pid in cur)
+    ) / span
     top = sorted(cur.values(), key=lambda p: -p["cpu_s"])[:6]
     return {
-        "host": os.uname().nodename,
         "window_s": round(span, 1),
         "peak": {k: round(v, 2) for k, v in peak.items()},
         "avg_cores": round(total_cores, 2) if window_s else None,
         "max_cpu_min": round(max_cpu[0] / 60, 2),
         "max_cpu_cmd": max_cpu[1],
-        "top_cpu": [(round(p["cpu_s"] / 60, 2), p["threads"], round(p["rss_kb"] / 1024), p["cmd"]) for p in top],
+        "top_cpu": [
+            (round(p["cpu_s"] / 60, 2), p["threads"], round(p["rss_kb"] / 1024), p["cmd"])
+            for p in top
+        ],
         "n_now": len(cur),
     }
 
 
-def watch_usage(window_s: float, cpu_limit_s: float, proc_limit: int, rss_limit_gb: float,
-                interval_s: float = 2.0) -> dict:
+def watch_usage(
+    window_s: float,
+    cpu_limit_s: float,
+    proc_limit: int,
+    rss_limit_gb: float,
+    interval_s: float = 2.0,
+) -> dict:
     """Watchdog for a thread-pool endpoint (runs inside the user-endpoint process).
 
     Returns early with reason "limit" if any Globus Compute endpoint process
@@ -136,17 +155,33 @@ def watch_usage(window_s: float, cpu_limit_s: float, proc_limit: int, rss_limit_
             try:
                 if os.stat(f"/proc/{d}").st_uid != uid:
                     continue
-                s = open(f"/proc/{d}/stat").read()
-                r = s[s.rfind(")") + 2:].split()
-                cmd = open(f"/proc/{d}/cmdline", "rb").read().replace(b"\0", b" ").decode(errors="replace")
-                out[int(d)] = ((int(r[11]) + int(r[12])) / hz, int(r[17]), int(r[21]) * page_kb, cmd[:100])
+                with open(f"/proc/{d}/stat") as stream:
+                    s = stream.read()
+                r = s[s.rfind(")") + 2 :].split()
+                # /proc/comm truncates the endpoint title. Match it locally
+                # and return only a label, never the full command line.
+                with open(f"/proc/{d}/cmdline", "rb") as stream:
+                    endpoint = b"Globus Compute Endpoint" in stream.read().replace(b"\0", b" ")
+                label = "Globus Compute Endpoint" if endpoint else ""
+                out[int(d)] = (
+                    (int(r[11]) + int(r[12])) / hz,
+                    int(r[17]),
+                    int(r[21]) * page_kb,
+                    label,
+                )
             except Exception:
                 continue
         return out
 
     t0 = time.time()
     base_threads = snap().get(me, (0, 0, 0, ""))[1]
-    peak = {"procs": 0, "rss_gb": 0.0, "own_threads": base_threads, "gc_cpu_s": 0.0, "gc_cpu_cmd": ""}
+    peak = {
+        "procs": 0,
+        "rss_gb": 0.0,
+        "own_threads": base_threads,
+        "gc_cpu_s": 0.0,
+        "gc_cpu_cmd": "",
+    }
     arrived, idle_since, reason = False, None, "window"
     while time.time() - t0 < window_s:
         s = snap()
@@ -168,27 +203,38 @@ def watch_usage(window_s: float, cpu_limit_s: float, proc_limit: int, rss_limit_
                 reason = "idle"
                 break
         time.sleep(interval_s)
-    return {"reason": reason, "elapsed_s": round(time.time() - t0, 1), "base_threads": base_threads,
-            "peak": {k: (round(v, 2) if isinstance(v, float) else v) for k, v in peak.items()},
-            "own_cpu_s_end": round(snap().get(me, (0,))[0], 1)}
+    return {
+        "reason": reason,
+        "elapsed_s": round(time.time() - t0, 1),
+        "base_threads": base_threads,
+        "peak": {k: (round(v, 2) if isinstance(v, float) else v) for k, v in peak.items()},
+        "own_cpu_s_end": round(snap().get(me, (0,))[0], 1),
+    }
 
 
 def cgroup_usage() -> dict:
     """Per-user cgroup v2 counters for the whole user slice: memory.peak covers
     the whole session, including page cache; pids.* count tasks (threads); also
     the enforced cpu.max and memory.max."""
-    import os
     import pathlib
 
-    rel = [l.split(":", 2)[2] for l in open("/proc/self/cgroup").read().splitlines() if l.startswith("0::")]
+    lines = pathlib.Path("/proc/self/cgroup").read_text().splitlines()
+    rel = [line.split(":", 2)[2] for line in lines if line.startswith("0::")]
     p = pathlib.Path("/sys/fs/cgroup" + rel[0]) if rel else None
     while p is not None and p != pathlib.Path("/sys/fs/cgroup") and not p.name.startswith("user-"):
         p = p.parent
-    out = {"host": os.uname().nodename, "slice": str(p)}
-    for f in ("memory.peak", "memory.current", "memory.max", "pids.peak", "pids.current", "cpu.max"):
+    out = {}
+    for f in (
+        "memory.peak",
+        "memory.current",
+        "memory.max",
+        "pids.peak",
+        "pids.current",
+        "cpu.max",
+    ):
         try:
             v = (p / f).read_text().strip()
-            out[f] = f"{int(v) / 1024**3:.2f} GB" if f.startswith("memory.") and v.isdigit() else v
+            out[f] = f"{int(v) / 1024**3:.2f} GiB" if f.startswith("memory.") and v.isdigit() else v
         except Exception as e:
             out[f] = f"n/a ({type(e).__name__})"
     return out
