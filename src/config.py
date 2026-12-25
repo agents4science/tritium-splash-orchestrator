@@ -192,8 +192,6 @@ class MonitoringConfig:
                 "monitoring.agent=general is reserved for diagnosis and steering "
                 "and is not implemented yet"
             )
-        if self.action != "report" or self.skills_dir is not None:
-            raise ValueError("monitoring.action and skills_dir require monitoring.agent=general")
 
 
 @dataclass
@@ -642,6 +640,8 @@ def load_config(reload: bool = False) -> SplashConfig:
         config.vista = _parse_vista_config(data)
         config.sites = _parse_sites(data)
         monitoring = data.get("monitoring", {})
+        if monitoring is None:
+            monitoring = {}
         if not isinstance(monitoring, dict):
             raise ValueError("monitoring must be a mapping")
         try:

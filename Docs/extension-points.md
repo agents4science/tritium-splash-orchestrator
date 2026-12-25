@@ -33,6 +33,8 @@ role. It would read traces, logs and the campaign record, diagnose a
 failure and use `monitoring.action` to report, ask, repair or steer.
 `monitoring.skills_dir` reserves a path to reviewed Genesis Skills for
 facility and code knowledge. No skills load and no repairs run today.
+`--monitor-agent none` disables the agent even if the file specifies an
+action and a skills directory.
 
 ## Decisions from live metrics
 

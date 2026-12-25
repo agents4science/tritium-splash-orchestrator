@@ -65,14 +65,20 @@ async def test_monitor_cli_override(clean_config, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["splash", "--monitor-agent", "general"])
     assert await main.main() == 1
     assert "monitoring.agent=general" in capsys.readouterr().out
-    write_config(clean_config, "monitoring: {agent: general}\n")
+    write_config(clean_config, "monitoring: {agent: general, action: repair, skills_dir: skills}\n")
     monkeypatch.setattr(sys, "argv", ["splash", "--monitor-agent", "none"])
     assert update_config_from_cli(main.parse_args()).monitoring.agent == "none"
 
 
+def test_empty_monitor_section_is_disabled(clean_config):
+    write_config(clean_config, "monitoring:\n")
+    validate_config()
+    assert get_config().monitoring.agent == "none"
+
+
 @pytest.mark.parametrize(
     "invalid",
-    ["[]", "{agent: other}", "{action: run}", "{action: repair}", "{skills_dir: 3}", "{x: 1}"],
+    ["[]", "{agent: other}", "{action: run}", "{skills_dir: 3}", "{x: 1}"],
 )
 def test_invalid_monitor_options(clean_config, invalid):
     write_config(clean_config, f"monitoring: {invalid}\n")
