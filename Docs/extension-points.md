@@ -86,3 +86,12 @@ chemistry at OLCF and the orchestrator at ALCF. This mapping is a new
 example. The original four-facility job settings are unavailable. Supply
 all four endpoint variables shown in the file. Validation checks them
 before the first probe.
+
+## Local scale run
+
+Slide 43 separates concurrency on one machine from facility scale. The
+October 2026 run used the existing `--parallel` option with a mock model
+and surrogate physics. Its one cycle completed 16,384 distinct flows on
+16,384 stacks in a single event loop. Five agents per stack plus three
+campaign agents account for the 81,923 agents in the slide. This count
+does not measure simultaneous hardware workers or full-fidelity throughput.
