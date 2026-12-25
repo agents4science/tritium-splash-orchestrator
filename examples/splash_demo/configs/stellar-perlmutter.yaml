@@ -1,26 +1,6 @@
-# Laptop-driven SPLASH Beck campaign across two login-node Globus Compute
-# endpoints: Stellar-AI (Princeton) and Perlmutter (NERSC).
-#
-# The laptop runs the campaign layer (coordinator, exp_generation, evaluator)
-# plus orchestrator and data. Topical agents run as long-lived Globus Compute
-# tasks on each site's login-node LocalProvider endpoint, and all messages go
-# through the Academy cloud exchange.
-#
-#   export STELLAR_AI_GLOBUS_ENDPOINT=<uuid>     # from `globus-compute-endpoint list` on stellar-ai
-#   export PERLMUTTER_GLOBUS_ENDPOINT=<uuid>     # from `globus-compute-endpoint list` on perlmutter
-#   cd tritium-splash-orchestrator
-#   ../.venv/bin/python -m src.main -c ../configs/stellar-perlmutter.yaml --beck --dry-run
-#   ../.venv/bin/python -m src.main -c ../configs/stellar-perlmutter.yaml --beck --max-cycles 3 --parallel 2
-#
-# Each agent builds its physics backend on the endpoint and reads config
-# there, not from this file:
-#   perlmutter: no SPLASH_CONFIG, so the built-in defaults apply (surrogate, in-process)
-#   stellar-ai: worker_init sets SPLASH_CONFIG to ~/.globus_compute/<stellar-endpoint>/splash-worker.yaml
-#
-# Workers needed per endpoint = (agents placed there) x --parallel:
-#   stellar-ai: 1 x N (neutronics; 8 workers there), perlmutter: 2 x N
-#   (chemistry + quantum; 6 workers there, so --parallel <= 2 leaves one for probes).
-# Every agent holds one worker for the whole campaign.
+# Two-site Beck campaign with all campaign agents on the driver.
+# Each stack occupies one Stellar-AI worker and two Perlmutter workers.
+# See ../README.md before running. Even --dry-run probes real endpoints.
 
 workflow:
   composition: beck
@@ -34,14 +14,15 @@ execution:
   poll_interval_s: 30
   max_parallel_flows: 2
 
+# Remote agents read SPLASH_CONFIG and backend overrides on the endpoint.
+# These driver settings alone cannot select their physics.
 backends:
   neutronics: {type: surrogate, site: local}
   chemistry:  {type: surrogate, site: local}
   quantum:    {type: surrogate, site: local}
   data:       {type: surrogate, site: local}
 
-# The repo's default URL (no /v1) returns HTTP 502; the exchange API lives
-# under /v1 (checked 2026-11-10: /v1/discover -> 401, /discover -> 502).
+# Use the /v1 API. The bare host returned HTTP 502 on 2026-11-10.
 exchange:
   type: cloud
   url: https://exchange.academy-agents.org/v1
@@ -58,7 +39,7 @@ agents:
   chemistry: perlmutter
   quantum: perlmutter
 
-# Login-node LocalProvider endpoints: there are no account/queue/partition/
+# LocalProvider endpoints: there are no account/queue/partition/
 # config_key fields because nothing is submitted to a scheduler. Leaving them
 # out also keeps user_endpoint_config empty, so the SDK sends none.
 sites:
