@@ -7,7 +7,7 @@
 
 workflow:
   composition: beck
-  always_run_quantum: true        # every flow exercises perlmutter
+  always_run_quantum: true        # recorded demo setting, currently unused
   dft_accuracy_threshold: 0.95
 
 execution:

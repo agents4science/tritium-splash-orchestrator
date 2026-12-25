@@ -198,3 +198,24 @@ def test_remote_table_does_not_dispatch_transport(clean_config):
         validate_config()
     with pytest.raises(NotImplementedError, match="type=shift"):
         get_backend()
+
+
+def test_beck_notes_only_flag_ineffective_settings(clean_config):
+    config = get_config()
+    assert main._beck_config_notes(config, 2, {}) == []
+    config.execution.max_parallel_flows = 4
+    config.execution.min_successful_flows = 2
+    assert main._beck_config_notes(config, 4, {"min_successful_flows": 2}) == []
+    config.workflow.always_run_quantum = True
+    config.agents.evaluator = "remote"
+    config.sites["local"].transfer_collection = "example"
+    notes = main._beck_config_notes(config, 1, {})
+    assert len(notes) == 5
+    for name in (
+        "always_run_quantum",
+        "max_parallel_flows",
+        "min_successful_flows",
+        "agents.evaluator",
+        "artifact store",
+    ):
+        assert sum(name in note for note in notes) == 1

@@ -4,7 +4,6 @@
 # Even --dry-run sends tasks. This is not a production run configuration.
 workflow:
   composition: beck
-  always_run_quantum: true
 
 execution:
   backend: globus_compute

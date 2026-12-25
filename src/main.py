@@ -510,6 +510,34 @@ async def handle_plan(args: argparse.Namespace) -> int:
         return 1
 
 
+def _beck_config_notes(config, parallel: int, constraints: dict) -> list[str]:
+    """Explain settings that the current campaign path cannot honor."""
+    notes = []
+    if config.workflow.always_run_quantum:
+        notes.append("workflow.always_run_quantum is unused. The composition sets quantum steps.")
+    width = config.execution.max_parallel_flows
+    if width != 1 and width != parallel:
+        notes.append(
+            f"execution.max_parallel_flows={width} does not set the Beck batch width. "
+            f"Using {parallel} from --parallel, campaign parallel or the default."
+        )
+    minimum = config.execution.min_successful_flows
+    if minimum != 1 and minimum != constraints.get("min_successful_flows", 1):
+        notes.append(
+            "execution.min_successful_flows is unused. "
+            "Set constraints.min_successful_flows in the campaign file."
+        )
+    for role in ("coordinator", "exp_generation", "evaluator", "director"):
+        if getattr(config.agents, role) != "local":
+            notes.append(f"agents.{role} placement is ignored by the local campaign loop.")
+    if any(site.transfer_collection for site in config.sites.values()):
+        notes.append(
+            "The default artifact store labels new manifests local. Cross-site retrieval "
+            "requires distinct source and destination sites."
+        )
+    return notes
+
+
 async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
     """Handle --beck mode: Beck's cyclic tritium optimization."""
     from .config import load_config, _find_config_file
@@ -658,6 +686,8 @@ async def handle_beck(args: argparse.Namespace, parameters: dict) -> int:
     verbose = not args.quiet
     log_llm = args.log_llm
     parallel = resolve_campaign_setting(args.parallel, campaign_config, "parallel", 1)
+    for note in _beck_config_notes(config, parallel, constraints):
+        print(f"[Config] {note}", file=sys.stderr)
 
     if parallel > 1:
         print(f"[Main] Running with {parallel} parallel evaluations")

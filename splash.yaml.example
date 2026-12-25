@@ -2,7 +2,7 @@
 # Copy to splash.yaml and customize for your setup.
 
 workflow:
-  always_run_quantum: false
+  always_run_quantum: false      # reserved, quantum steps follow the composition
   dft_accuracy_threshold: 0.95
   uncertainty_threshold: 0.02
   composition: beck              # beck | mlp (inner-loop composition)
@@ -17,7 +17,7 @@ execution:
   default_site: local
   flow_timeout_s: 3600
   poll_interval_s: 30
-  max_parallel_flows: 1
+  max_parallel_flows: 1          # pool fallback, use --parallel for Beck campaigns
   adapt_to: []                   # reserved: time_to_decision, data_movement, provenance
   full_fidelity: false           # reserved: require real codes at every participating site
 
