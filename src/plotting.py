@@ -71,8 +71,8 @@ def plot_pareto_front(campaign: dict, ax: plt.Axes | None = None, label: str = "
                 break
         pareto_mask.append(not dominated)
 
-    # Marker size inversely proportional to leakage (less leakage = bigger marker)
-    sizes = [200 * (0.1 - l) / 0.1 + 50 for l in leakage]
+    # Keep the original scale through 0.1 and leave higher-leakage points visible.
+    sizes = [50 + 200 * max(0.1 - value, 0) / 0.1 for value in leakage]
 
     # Plot non-Pareto points in light blue
     non_pareto_tbr = [t for t, p in zip(tbr, pareto_mask) if not p]
@@ -99,7 +99,7 @@ def plot_pareto_front(campaign: dict, ax: plt.Axes | None = None, label: str = "
 
     ax.set_xlabel("Tritium Breeding Ratio (TBR)")
     ax.set_ylabel("Heat Transport Efficiency")
-    ax.set_title("Pareto Front: TBR vs Heat Transport\n(marker size ∝ neutron shielding)")
+    ax.set_title("Pareto Front: TBR vs Heat Transport\n(larger markers indicate lower leakage)")
     ax.axvline(x=1.0, color='r', linestyle='--', alpha=0.5, label="TBR = 1.0 (self-sufficient)")
     ax.grid(True, alpha=0.3)
 

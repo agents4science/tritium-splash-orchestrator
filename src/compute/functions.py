@@ -160,14 +160,11 @@ def run_openmc_neutronics(
                 heat_mean = heat_result.mean.flatten()[0]
 
                 leak_result = sp.get_tally(name="leakage")
+                # Net current at the outer vacuum surface is already per source neutron.
                 leak_mean = leak_result.mean.flatten()[0]
 
             finally:
                 os.chdir(orig_dir)
-
-        # Compute derived quantities
-        # Normalize leakage to fraction of source neutrons
-        neutron_leakage = leak_mean / particles
 
         # Heat transport efficiency (simplified model)
         # Higher heat deposition in blanket = better thermal extraction
@@ -179,7 +176,7 @@ def run_openmc_neutronics(
             "tbr_uncertainty": float(tbr_std),
             "heat_deposition_ev": float(heat_mean),
             "heat_transport_efficiency": float(heat_transport),
-            "neutron_leakage": float(neutron_leakage),
+            "neutron_leakage": float(leak_mean),
             "li_density_g_cm3": float(density * 0.14),  # ~14% Li by mass in FLiBe
             "particles": particles,
             "batches": batches,

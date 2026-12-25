@@ -1,0 +1,127 @@
+"""OpenMC tallies are per source particle: leakage and heat must not depend on run size."""
+
+import sys
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import numpy as np
+import pytest
+
+from src.backends.openmc_backend import OpenMCBackend
+from src.compute.functions import run_openmc_neutronics
+
+SOURCE_EV = 14.1e6
+HEATING_LOCAL_MT = 901
+
+
+class FakeMaterial:
+    def __init__(self, name=None):
+        self.nuclides = []
+
+    def add_nuclide(self, name, percent, percent_type="ao"):
+        self.nuclides.append(SimpleNamespace(name=name, percent=percent))
+
+    def add_element(self, element, percent, percent_type="ao"):
+        self.add_nuclide({"Be": "Be9", "F": "F19"}[element], percent)
+
+    def set_density(self, units, density):
+        pass
+
+    def get_nuclides(self):
+        return [nuclide.name for nuclide in self.nuclides]
+
+
+@pytest.fixture
+def physics(monkeypatch):
+    """Fake OpenMC returning these per-source-particle means for the tallies a run declares."""
+    truth = SimpleNamespace(
+        leakage=0.2,
+        heat=0.8 * SOURCE_EV,  # eV per source neutron, gamma energy included
+        reactions={name: {301, HEATING_LOCAL_MT} for name in ("Li6", "Li7", "Be9", "F19")},
+        runs=0,
+    )
+    declared = {}
+
+    def tally(name):
+        declared[name] = SimpleNamespace(name=name, filters=[], scores=[])
+        return declared[name]
+
+    def get_tally(name):
+        mean = {
+            "current": truth.leakage,
+            "(n,Xt)": 1.1,
+            "heating-local": truth.heat,
+            # Plain "heating" leaves out gamma energy when photons are not transported.
+            "heating": 0.87 * truth.heat,
+        }[declared[name].scores[0]]
+        return SimpleNamespace(mean=np.array([mean]), std_dev=np.array([0.01 * mean]))
+
+    def simulate(**_):
+        truth.runs += 1
+        return "statepoint.h5"
+
+    statepoint = MagicMock()
+    statepoint.get_tally.side_effect = get_tally
+    statepoint.__enter__.return_value = statepoint
+
+    openmc = MagicMock()
+    openmc.Material = FakeMaterial
+    openmc.Tally = tally
+    openmc.StatePoint.return_value = statepoint
+    openmc.Model.side_effect = lambda geometry, materials, settings, tallies: SimpleNamespace(
+        settings=settings, run=simulate
+    )
+    openmc.run.side_effect = simulate
+    openmc.data.DataLibrary.from_xml.return_value.get_by_material.side_effect = lambda name: {"path": name}
+    openmc.data.IncidentNeutron.from_hdf5.side_effect = lambda path: truth.reactions[path]
+    monkeypatch.setitem(sys.modules, "openmc", openmc)
+    monkeypatch.setitem(sys.modules, "openmc.data", openmc.data)
+    monkeypatch.setenv("OPENMC_CROSS_SECTIONS", "/fake/cross_sections.xml")
+    return truth
+
+
+def _local(particles=10_000, li6=0.3, source_energy_mev=14.1):
+    backend = OpenMCBackend()
+    geometry = backend.create_geometry("spherical", 100, 50, "FLiBe")
+    result = backend.run_transport(geometry, source_energy_mev, particles, li6, 900.0, None)
+    return result.heat_transport_efficiency, result.neutron_leakage
+
+
+def _remote(particles=10_000, li6=0.3):
+    result = run_openmc_neutronics(li6, 50.0, 900.0, particles=particles)
+    if result["status"] == "error":
+        raise RuntimeError(result["error"])
+    return result["heat_transport_efficiency"], result["neutron_leakage"]
+
+
+both_paths = pytest.mark.parametrize("run", [_local, _remote])
+
+
+@both_paths
+@pytest.mark.parametrize("particles", [1_000, 100_000])
+def test_leakage_does_not_depend_on_run_size(physics, run, particles):
+    assert run(particles)[1] == pytest.approx(0.2)
+
+
+@both_paths
+def test_leakage_is_not_clamped(physics, run):
+    # Neutron multiplication in beryllium can leak more than one neutron per source neutron.
+    physics.leakage = 1.37
+    assert run()[1] == pytest.approx(1.37)
+
+
+def test_pareto_plot_accepts_real_leakage():
+    pytest.importorskip("matplotlib").use("Agg")
+    from src.plotting import plot_pareto_front
+
+    leakages = (0.0, 0.05, 0.1, 0.154, 1.37)
+    axes = plot_pareto_front(
+        {
+            "pareto_front": [
+                {"scores": {"tbr": 1.0 + i / 100, "heat_transport": 1.0 - i / 100, "neutron_leakage": leak}}
+                for i, leak in enumerate(leakages)
+            ]
+        }
+    )
+    sizes = np.concatenate([points.get_sizes() for points in axes.collections])
+    assert sorted(sizes) == pytest.approx([75, 75, 75, 225, 375])

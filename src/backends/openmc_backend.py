@@ -432,15 +432,12 @@ class OpenMCBackend(NeutronicsBackend):
                 heating = float(heat_tally.mean.sum())
 
                 leakage_tally = sp.get_tally(name="leakage")
+                # Net current at the outer vacuum surface is already per source neutron.
                 leakage = float(leakage_tally.mean.sum())
 
         compute_time = time.time() - start_time
 
-        # Calculate derived metrics
-        # Normalize leakage to fraction (current divided by source particles)
         total_particles = model.settings.batches * model.settings.particles
-        leakage_fraction = abs(leakage) / total_particles if total_particles > 0 else 0.0
-        leakage_fraction = min(1.0, leakage_fraction)  # Clamp to physical range
 
         # Heat transport efficiency (simplified)
         # Higher heating capture = better efficiency
@@ -454,7 +451,7 @@ class OpenMCBackend(NeutronicsBackend):
             tbr=tbr_mean,
             tbr_uncertainty=tbr_std,
             heat_transport_efficiency=heat_efficiency,
-            neutron_leakage=leakage_fraction,
+            neutron_leakage=leakage,
             li_density_g_cm3=li_density,
             needs_multiplier=(tbr_mean < 1.0),
             neutron_flux_profile=None,  # Could add radial flux profile

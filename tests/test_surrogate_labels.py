@@ -21,7 +21,13 @@ pytestmark = pytest.mark.usefixtures("stub_env")
 
 SECRET_ERROR = "worker failed in /private/worker/path"
 REMOTE_ERROR = {"status": "error", "error": SECRET_ERROR, "tbr": 0.0}
-OPENMC_OK = {"status": "completed", "tbr": 1.12, "tbr_uncertainty": 0.01}
+OPENMC_OK = {
+    "status": "completed",
+    "tbr": 1.12,
+    "tbr_uncertainty": 0.01,
+    "heat_transport_efficiency": 1.02,
+    "neutron_leakage": 0.154,
+}
 MACE_OK = {
     "status": "completed",
     "t2_yield": 0.16,
