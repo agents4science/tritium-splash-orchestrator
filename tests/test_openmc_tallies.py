@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
+from src.backends.globus_neutronics import GlobusNeutronicsBackend
 from src.backends.openmc_backend import OpenMCBackend
 from src.compute.functions import run_openmc_neutronics
 
@@ -72,7 +73,9 @@ def physics(monkeypatch):
         settings=settings, run=simulate
     )
     openmc.run.side_effect = simulate
-    openmc.data.DataLibrary.from_xml.return_value.get_by_material.side_effect = lambda name: {"path": name}
+    openmc.data.DataLibrary.from_xml.return_value.get_by_material.side_effect = lambda name: (
+        {"path": name} if name in truth.reactions else None
+    )
     openmc.data.IncidentNeutron.from_hdf5.side_effect = lambda path: truth.reactions[path]
     monkeypatch.setitem(sys.modules, "openmc", openmc)
     monkeypatch.setitem(sys.modules, "openmc.data", openmc.data)
@@ -144,6 +147,30 @@ def test_missing_heating_data_stops_before_the_simulation(physics, run):
         run()
     assert "Li6" not in str(error.value)
     assert physics.runs == 0
+
+
+@both_paths
+def test_isotope_absent_from_the_library_is_named(physics, run):
+    del physics.reactions["F19"]
+    with pytest.raises(RuntimeError, match="F19"):
+        run()
+    assert physics.runs == 0
+
+
+@pytest.mark.parametrize("field", ["heat_transport_efficiency", "neutron_leakage"])
+def test_remote_result_without_a_score_is_not_filled_in(field):
+    result = {
+        "status": "completed",
+        "tbr": 1.1,
+        "heat_transport_efficiency": 1.02,
+        "neutron_leakage": 0.154,
+    }
+    del result[field]
+    backend = GlobusNeutronicsBackend(endpoint_id="test-endpoint")
+    backend._executor = MagicMock()
+    backend._executor.submit.return_value.result.return_value = result
+    with pytest.raises(KeyError, match=field):
+        backend.run_transport({"thickness_cm": 50}, 14.1, 10, 0.3, 900.0, None)
 
 
 def test_pareto_plot_accepts_real_leakage():
