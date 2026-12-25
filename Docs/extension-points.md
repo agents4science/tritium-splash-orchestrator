@@ -147,12 +147,27 @@ when a non-default setting below would give a misleading picture of the run.
 
 ### Reading a campaign record
 
-**Check the physics before using a result.** On a remote error,
-[neutronics](../src/backends/globus_neutronics.py) and
-[chemistry](../src/backends/globus_chemistry.py) can log the failure and
-return surrogate values. The agents still report the configured backend in
-`metrics.backend`. Carry the actual solver and fallback reason into each
-result to support the provenance guarantee in Orchestrator Overview slide 13.
+**Check the physics before using a result** (Orchestrator Overview, slide 13).
+If a [remote OpenMC](../src/backends/globus_neutronics.py) or
+[remote chemistry](../src/backends/globus_chemistry.py) task returns an
+error and the backend substitutes values, the step records
+`metrics.backend: surrogate`, `requested_backend` and
+`surrogate_reason: remote_error`. The remote chemistry worker calculates
+empirical values both when MACE cannot load (`mace_unavailable`) and when it
+loads without evaluating the model (`mace_not_evaluated`).
+
+The flow keeps these substitutions in `provenance.surrogate_steps` even
+when the exchange drops stage details. The campaign report marks affected
+cycle winners and the overall winner. A deliberately selected surrogate
+retains its ordinary backend label. The labels do not change scoring or
+retroactively identify substitutions in older records.
+
+Other paths still need source labels. [Local retention](../src/backends/chemistry_mace.py)
+uses empirical formulas even when the MACE calculator loads.
+[Remote PySCF](../src/backends/globus_quantum.py) uses empirical corrections
+when unavailable and basis-dependent scaling even when the solver runs.
+[Local PySCF](../src/backends/quantum_pyscf.py) can use analytical corrections
+when the library is unavailable or no cluster converges for a bond.
 
 | Presentation | Current behavior and connection point |
 | --- | --- |
