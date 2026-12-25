@@ -18,6 +18,7 @@ from ..agents import (
     OrchestratorAgent,
     QuantumAgent,
 )
+from ..report import format_surrogate_steps
 from ..telemetry import trace_workflow, wrap_handle
 
 
@@ -702,6 +703,8 @@ def print_beck_summary(result: dict) -> None:
     summary = result.get("summary", {})
     print(f"\nStatus: {summary.get('status', 'unknown')}")
     print(f"Cycles completed: {summary.get('iteration', 0)}")
+    for line in format_surrogate_steps(summary.get("best_surrogate_steps") or {}):
+        print(line)
 
     # Multi-objective scores
     if "best_scores" in summary:

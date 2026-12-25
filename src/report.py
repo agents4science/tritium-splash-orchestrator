@@ -15,6 +15,21 @@ def load_campaign(path: Path) -> dict[str, Any]:
         return json.load(f)
 
 
+def format_surrogate_steps(steps: dict) -> list[str]:
+    """Name the steps where the requested solver did not supply the values."""
+    return [
+        f"  SURROGATE  {name} (requested {source['requested_backend']}, {source['reason']})"
+        for name, source in steps.items()
+    ]
+
+
+def _surrogate_lines(result: dict) -> list[str]:
+    provenance = result.get("provenance")
+    if not isinstance(provenance, dict):
+        return []
+    return format_surrogate_steps(provenance.get("surrogate_steps") or {})
+
+
 def format_duration(start: str, end: str) -> str:
     """Format duration between two ISO timestamps."""
     start_dt = datetime.fromisoformat(start.replace("Z", "+00:00"))
@@ -158,6 +173,7 @@ def generate_report(
         decision = analysis.get("decision", "unknown")
 
         lines.append(f"{cycle:>5} | {li6:>6} | {temp:>6} | {be:>6} | {t2:>9} | {tbr:>6} | {decision:<15}")
+        lines.extend(_surrogate_lines(result))
 
     lines.append("")
 
@@ -178,6 +194,7 @@ def generate_report(
     lines.append(f"  Molten salt:        {best_params.get('molten_salt', 'N/A')}")
     lines.append("")
     lines.append("Outputs:")
+    lines.extend(_surrogate_lines(best))
     lines.append(f"  T2 yield:           {format_percent(best_outputs.get('t2_yield', 0))}")
     lines.append(f"  TBR:                {format_value(best_outputs.get('tbr', 0), 4)}")
     lines.append(f"  Heat transport:     {format_percent(best_outputs.get('heat_transport_efficiency', 0))}")

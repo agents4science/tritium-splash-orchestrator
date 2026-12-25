@@ -526,6 +526,10 @@ class CampaignState:
             "constraints": self.constraints,
         }
 
+        provenance = (self.best_result or {}).get("provenance")
+        if isinstance(provenance, dict) and provenance.get("surrogate_steps"):
+            summary["best_surrogate_steps"] = provenance["surrogate_steps"]
+
         # Add multi-objective info if configured
         if self.multi_objective and self.best_result:
             objectives = self.multi_objective.get("objectives", [])

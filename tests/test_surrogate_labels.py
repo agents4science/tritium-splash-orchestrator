@@ -10,9 +10,12 @@ from src.agents.evaluator import EvaluatorAgent
 from src.agents.neutronics import NeutronicsAgent
 from src.backends.globus_chemistry import GlobusChemistryBackend
 from src.backends.globus_neutronics import GlobusNeutronicsBackend
+from src.campaign import CampaignState
 from src.config import get_config
 from src.flow_runner import _enforce_result_size
 from src.inner_loop import execute_flow_on_stack
+from src.report import generate_report, load_campaign
+from src.workflows.runner import print_beck_summary
 
 pytestmark = pytest.mark.usefixtures("stub_env")
 
@@ -169,3 +172,45 @@ def test_surrogate_chemistry_does_not_taint_real_neutronics():
 
     custom = {"stage_results": {"my-neutronics": _step("surrogate", {"tbr": 1.1})}}
     assert scan([custom])["synthetic"] is True
+
+
+def _report(tmp_path, cycles, best):
+    """Save a campaign with one result per cycle and read its report back."""
+    campaign = CampaignState.create("maximize TBR")
+    for provenance in cycles:
+        campaign.add_iteration(
+            parameters={},
+            composition_id="c",
+            execution_id="e",
+            result={"status": "completed", "outputs": {"tbr": 1.1}, "provenance": provenance},
+            analysis={},
+        )
+    campaign.best_result = campaign.history[best]["result"]
+    campaign.best_parameters = {}
+    text = generate_report(load_campaign(campaign.save(tmp_path)))
+    progress, _, winner = text.partition("BEST RESULT")
+    return campaign.get_summary(), progress, winner
+
+
+def test_report_and_summary_name_the_substituted_step(tmp_path, capsys):
+    summary, progress, winner = _report(tmp_path, [{"surrogate_steps": STEPS}], best=0)
+    assert summary["best_surrogate_steps"] == STEPS
+    print_beck_summary({"summary": summary})
+    for text in (progress, winner, capsys.readouterr().out):
+        assert "SURROGATE" in text
+        assert "screening-neutronics" in text
+
+
+def test_report_separates_a_clean_winner_from_a_substituted_cycle(tmp_path, capsys):
+    summary, progress, winner = _report(tmp_path, [{"surrogate_steps": STEPS}, {}], best=1)
+    assert "SURROGATE" in progress
+    assert "SURROGATE" not in winner
+    assert "best_surrogate_steps" not in summary
+    print_beck_summary({"summary": summary})
+    assert "SURROGATE" not in capsys.readouterr().out
+
+
+def test_report_is_quiet_for_older_records(tmp_path):
+    summary, progress, winner = _report(tmp_path, [{}], best=0)
+    assert "best_surrogate_steps" not in summary
+    assert "SURROGATE" not in progress + winner
