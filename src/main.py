@@ -303,8 +303,8 @@ Examples:
     # LLM provider options
     parser.add_argument(
         "--provider", "-p",
-        choices=["openai", "anthropic", "argonne", "lmstudio", "mock", "exaserve"],
-        help="Force a specific LLM provider (exaserve is reserved)",
+        choices=["openai", "anthropic", "argonne", "lmstudio", "mock", "exaserve", "amsc"],
+        help="Force a specific LLM provider (exaserve and amsc are reserved)",
     )
     parser.add_argument(
         "--model",

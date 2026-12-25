@@ -634,6 +634,10 @@ def validate_provider(provider: str | None) -> None:
             "exaserve is reserved for batched inference at a shared endpoint "
             "(EXASERVE_BASE_URL) and is not implemented yet"
         )
+    if provider and provider.lower() == "amsc":
+        raise NotImplementedError(
+            "amsc is reserved for the Genesis Model Access Gateway and is not implemented yet"
+        )
 
 
 def create_llm(

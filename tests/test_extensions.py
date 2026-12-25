@@ -18,7 +18,7 @@ def test_cloud_exchange_url(clean_config):
     assert get_config().exchange.url == "https://example.org/custom"
 
 
-@pytest.mark.parametrize("provider", ["exaserve"])
+@pytest.mark.parametrize("provider", ["exaserve", "amsc"])
 async def test_reserved_provider_fails_before_credentials(provider, monkeypatch, capsys):
     def unexpected(*args, **kwargs):
         pytest.fail("A reserved provider must stop before credential lookup or dispatch")
