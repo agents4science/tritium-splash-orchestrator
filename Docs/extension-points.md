@@ -79,3 +79,10 @@ and data on each worker and reject any surrogate result. Leaving it off
 preserves the existing per-backend settings, including real-code adapters.
 The [MLP placement checks](../src/config.py) already keep training and
 molecular dynamics together. They do not establish the fidelity of a run.
+
+The [four-site example](../configs/four-site.yaml) illustrates the coverage
+on slides 8 and 21. It places neutronics at PPPL, quantum at NERSC,
+chemistry at OLCF and the orchestrator at ALCF. This mapping is a new
+example. The original four-facility job settings are unavailable. Supply
+all four endpoint variables shown in the file. Validation checks them
+before the first probe.

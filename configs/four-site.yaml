@@ -1,0 +1,54 @@
+# Illustrative placement for a surrogate Beck flow, one worker per site.
+# Use configured endpoints with matching worker environments. Check each
+# site's scheduler, allocation, access and worker settings before probing.
+# Even --dry-run sends tasks. This is not a production run configuration.
+workflow:
+  composition: beck
+  always_run_quantum: true
+
+execution:
+  backend: globus_compute
+  default_site: perlmutter
+  max_parallel_flows: 1
+  full_fidelity: false
+
+exchange:
+  type: cloud
+  url: https://exchange.academy-agents.org/v1
+  auth: globus
+
+# The driver and every worker must select surrogate backends independently.
+agents:
+  coordinator: local
+  exp_generation: local
+  evaluator: local
+  data: local
+  neutronics: stellar-ai
+  quantum: perlmutter
+  chemistry: frontier
+  orchestrator: aurora
+
+sites:
+  stellar-ai:
+    kind: globus_compute
+    facility: PPPL
+    scheduler: local
+    endpoint: ${STELLAR_AI_GLOBUS_ENDPOINT}
+  perlmutter:
+    kind: globus_compute
+    facility: NERSC
+    scheduler: slurm
+    gpu_vendor: nvidia
+    endpoint: ${PERLMUTTER_GLOBUS_ENDPOINT}
+  frontier:
+    kind: globus_compute
+    facility: OLCF
+    scheduler: slurm
+    gpu_vendor: amd
+    endpoint: ${FRONTIER_GLOBUS_ENDPOINT}
+  aurora:
+    kind: globus_compute
+    facility: ALCF
+    scheduler: pbspro
+    gpu_vendor: intel
+    endpoint: ${AURORA_GLOBUS_ENDPOINT}

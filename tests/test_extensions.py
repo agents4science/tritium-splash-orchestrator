@@ -151,3 +151,29 @@ def test_full_fidelity_must_not_fall_back_to_surrogates(clean_config):
     write_config(clean_config, 'execution: {full_fidelity: "false"}\n')
     with pytest.raises(ValueError, match="execution.full_fidelity"):
         validate_config()
+
+
+def test_four_site_template_checks_each_placement(isolated_sites, monkeypatch):
+    monkeypatch.setenv("SPLASH_CONFIG", str(CONFIGS / "four-site.yaml"))
+    placements = {
+        "neutronics": "stellar-ai",
+        "quantum": "perlmutter",
+        "chemistry": "frontier",
+        "orchestrator": "aurora",
+    }
+    endpoints = {
+        site: site.upper().replace("-", "_") + "_GLOBUS_ENDPOINT" for site in placements.values()
+    }
+    for site, name in endpoints.items():
+        monkeypatch.setenv(name, f"{site}-test")
+    config = load_config(reload=True)
+    validate_config(config)
+    runtime = AcademyRuntimeFactory(config)
+    actual = runtime.placement_dict()
+    assert {role: actual[role] for role in runtime.remote_globus_agents()} == placements
+    for site, name in endpoints.items():
+        assert config.sites[site].endpoint == f"{site}-test"
+        with monkeypatch.context() as missing:
+            missing.delenv(name)
+            with pytest.raises(ValueError, match=name):
+                validate_config(load_config(reload=True))
