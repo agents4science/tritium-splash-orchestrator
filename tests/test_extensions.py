@@ -68,3 +68,18 @@ def test_invalid_monitor_options(clean_config, invalid):
     write_config(clean_config, f"monitoring: {invalid}\n")
     with pytest.raises(ValueError, match="monitoring"):
         validate_config()
+
+
+def test_adaptive_metrics_are_reserved(clean_config):
+    metrics = ["time_to_decision", "data_movement", "provenance"]
+    write_config(clean_config, f"execution: {{adapt_to: {metrics}}}\n")
+    assert get_config().execution.adapt_to == metrics
+    with pytest.raises(NotImplementedError, match="execution.adapt_to"):
+        validate_config()
+
+
+@pytest.mark.parametrize("invalid", ["provenance", "[unknown]", "null", "[{}]"])
+def test_invalid_adaptive_metrics(clean_config, invalid):
+    write_config(clean_config, f"execution: {{adapt_to: {invalid}}}\n")
+    with pytest.raises(ValueError, match="execution.adapt_to"):
+        validate_config()

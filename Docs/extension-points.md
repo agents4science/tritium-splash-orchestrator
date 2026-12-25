@@ -33,3 +33,15 @@ role. It would read traces, logs and the campaign record, diagnose a
 failure and use `monitoring.action` to report, ask, repair or steer.
 `monitoring.skills_dir` reserves a path to reviewed Genesis Skills for
 facility and code knowledge. No skills load and no repairs run today.
+
+## Decisions from live metrics
+
+Slide 35, APeX v2 slide 7 and Genesis Year-End v2 slide 6 describe using
+live measurements to change the next batch. [Computation metrics](../src/metrics.py)
+record operation times and payload sizes. [Flow results](../src/inner_loop.py)
+carry provenance. Neither currently drives an adaptive policy.
+
+`execution.adapt_to` reserves three inputs for the coordinator's decision
+at a batch boundary. `time_to_decision` tracks elapsed time to a decision,
+`data_movement` tracks transfers between sites and `provenance` identifies
+the physics used for each candidate. An empty list retains current behavior.

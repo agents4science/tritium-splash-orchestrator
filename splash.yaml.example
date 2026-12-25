@@ -17,6 +17,7 @@ execution:
   flow_timeout_s: 3600
   poll_interval_s: 30
   max_parallel_flows: 1
+  adapt_to: []                   # reserved: time_to_decision, data_movement, provenance
 
 # Reserved general-purpose agent. Leave disabled for status polling.
 monitoring:

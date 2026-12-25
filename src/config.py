@@ -212,6 +212,17 @@ class ExecutionConfig:
     retry_on_timeout: bool = False   # per-flow timeouts are NOT retried by default
     min_successful_flows: int = 1    # cycle usable iff >= this many flows completed
     max_failed_cycles: int = 2       # consecutive retryable-failed cycles before campaign fails
+    adapt_to: list[str] = field(default_factory=list)
+
+    def validate_adaptation(self) -> None:
+        metrics = ("time_to_decision", "data_movement", "provenance")
+        if not isinstance(self.adapt_to, list) or any(m not in metrics for m in self.adapt_to):
+            raise ValueError(f"execution.adapt_to must be a list drawn from {', '.join(metrics)}")
+        if self.adapt_to:
+            raise NotImplementedError(
+                "execution.adapt_to is reserved for campaign decisions based on live metrics "
+                "and is not implemented yet"
+            )
 
 
 @dataclass
@@ -422,6 +433,7 @@ def _parse_execution_config(data: dict) -> ExecutionConfig:
         retry_on_timeout=bool(execution_data.get("retry_on_timeout", False)),
         min_successful_flows=int(execution_data.get("min_successful_flows", 1)),
         max_failed_cycles=int(execution_data.get("max_failed_cycles", 2)),
+        adapt_to=execution_data.get("adapt_to", []),
     )
 
 
@@ -782,6 +794,7 @@ def validate_config(config: SplashConfig | None = None) -> None:
 
     config = config or get_config()
     config.monitoring.validate()
+    config.execution.validate_adaptation()
     selected_site = config.sites.get(config.execution.default_site)
 
     _validate_mlp_backend_placement(config)
