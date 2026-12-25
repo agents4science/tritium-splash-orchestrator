@@ -22,7 +22,7 @@ from ..agents import (
     DirectorAgent,
     OrchestratorAgent,
 )
-from ..config import get_config, SplashConfig
+from ..config import DEFAULT_EXCHANGE_URL, SplashConfig, get_config
 from ..telemetry import wrap_handle
 
 
@@ -100,7 +100,7 @@ class DistributedAgentSystem:
 
         elif exchange_config.type == "cloud":
             # Academy's hosted cloud exchange with Globus auth
-            url = getattr(exchange_config, 'url', 'https://exchange.academy-agents.org')
+            url = getattr(exchange_config, 'url', DEFAULT_EXCHANGE_URL)
             auth = getattr(exchange_config, 'auth', 'globus')
             print(f"[Distributed] Connecting to cloud exchange at {url} (auth: {auth})")
             factory = HttpExchangeFactory(

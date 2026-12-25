@@ -25,6 +25,8 @@ except ImportError:
     YAML_AVAILABLE = False
 
 
+DEFAULT_EXCHANGE_URL = "https://exchange.academy-agents.org/v1"
+
 BackendType = Literal[
     "surrogate",
     "real",
@@ -193,7 +195,7 @@ class ExchangeConfig:
     type: ExchangeType = "local"
     host: str = "localhost"
     port: int = 6379
-    url: str = "https://exchange.academy-agents.org"
+    url: str = DEFAULT_EXCHANGE_URL
     auth: str = "globus"
 
 
@@ -465,7 +467,7 @@ def _parse_exchange_config(data: dict) -> ExchangeConfig:
         type=exchange_data.get("type", "local"),
         host=exchange_data.get("host", "localhost"),
         port=int(exchange_data.get("port", 6379)),
-        url=exchange_data.get("url", "https://exchange.academy-agents.org"),
+        url=exchange_data.get("url", DEFAULT_EXCHANGE_URL),
         auth=exchange_data.get("auth", "globus"),
     )
 

@@ -165,6 +165,8 @@ class OrchestratorAgent(Agent):
             from academy.exchange.cloud.client import HttpExchangeFactory
             from academy.manager import Manager
 
+            from ..config import DEFAULT_EXCHANGE_URL
+
             # Create exchange factory based on config
             config = self._discovery_config
             if config["type"] == "redis":
@@ -174,7 +176,7 @@ class OrchestratorAgent(Agent):
                 )
             elif config["type"] == "cloud":
                 factory = HttpExchangeFactory(
-                    config["url"] or "https://exchange.academy-agents.org",
+                    config["url"] or DEFAULT_EXCHANGE_URL,
                     auth_method=config["auth"] or "globus",
                 )
             elif config["type"] == "http":

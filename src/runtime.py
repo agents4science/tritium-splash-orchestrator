@@ -7,7 +7,7 @@ from typing import Any
 
 from academy.manager import Manager
 
-from .config import ExchangeConfig, SiteConfig, SplashConfig
+from .config import DEFAULT_EXCHANGE_URL, ExchangeConfig, SiteConfig, SplashConfig
 
 
 def create_exchange_factory(exchange: ExchangeConfig, *, force_cloud: bool = False):
@@ -35,7 +35,7 @@ def create_exchange_factory(exchange: ExchangeConfig, *, force_cloud: bool = Fal
         from academy.exchange.cloud.client import HttpExchangeFactory
 
         return HttpExchangeFactory(
-            exchange.url or "https://exchange.academy-agents.org",
+            exchange.url or DEFAULT_EXCHANGE_URL,
             auth_method=exchange.auth or "globus",
         )
 

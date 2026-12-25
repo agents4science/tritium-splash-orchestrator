@@ -44,7 +44,7 @@ from ..agents.chemistry import ChemistryAgent
 from ..agents.quantum import QuantumAgent
 
 print("[Worker] Importing config...", flush=True)
-from ..config import get_config, SplashConfig
+from ..config import DEFAULT_EXCHANGE_URL, SplashConfig, get_config
 
 print("[Worker] Imports complete", flush=True)
 
@@ -137,7 +137,7 @@ class AgentWorker:
 
         elif exchange_config.type == "cloud":
             # Academy's hosted cloud exchange with Globus auth
-            url = getattr(exchange_config, 'url', 'https://exchange.academy-agents.org')
+            url = getattr(exchange_config, 'url', DEFAULT_EXCHANGE_URL)
             auth = getattr(exchange_config, 'auth', 'globus')
             print(f"[Worker] Connecting to cloud exchange at {url} (auth: {auth})")
             factory = HttpExchangeFactory(

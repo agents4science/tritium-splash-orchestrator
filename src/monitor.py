@@ -27,7 +27,7 @@ from academy.exchange import RedisExchangeFactory
 from academy.exchange.cloud.client import HttpExchangeFactory
 from academy.manager import Manager
 
-from .config import get_config
+from .config import DEFAULT_EXCHANGE_URL, get_config
 from .agents import (
     DirectorAgent,
     OrchestratorAgent,
@@ -68,7 +68,7 @@ class AgentMonitor:
                 port=exchange_config.port,
             )
         elif exchange_config.type == "cloud":
-            url = getattr(exchange_config, 'url', 'https://exchange.academy-agents.org')
+            url = getattr(exchange_config, 'url', DEFAULT_EXCHANGE_URL)
             auth = getattr(exchange_config, 'auth', 'globus')
             print(f"[Monitor] Connecting to cloud exchange at {url}")
             factory = HttpExchangeFactory(url, auth_method=auth)
@@ -279,7 +279,7 @@ def main():
         @dataclass
         class CloudExchange:
             type: str = "cloud"
-            url: str = "https://exchange.academy-agents.org"
+            url: str = DEFAULT_EXCHANGE_URL
             auth: str = "globus"
 
         @dataclass

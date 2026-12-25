@@ -92,7 +92,7 @@ backends:
 
 exchange:
   type: local                    # local | redis | http | cloud
-  url: https://exchange.academy-agents.org
+  url: https://exchange.academy-agents.org/v1
   auth: globus
 
 agents:

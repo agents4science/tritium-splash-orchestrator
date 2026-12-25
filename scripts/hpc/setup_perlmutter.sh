@@ -72,7 +72,7 @@ backends:
 
 exchange:
   type: cloud
-  url: https://exchange.academy-agents.org
+  url: https://exchange.academy-agents.org/v1
   auth: globus
 
 agents:
