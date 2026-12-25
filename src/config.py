@@ -34,6 +34,7 @@ BackendType = Literal[
     "mace",
     "pyscf",
     "mp",
+    "mstdb",
     # Collaborator-code pipeline backends (MLP inner loop)
     "shift",
     "cp2k",
@@ -103,6 +104,14 @@ class BackendConfig:
     type: BackendType = "surrogate"
     site: str = "local"
     options: dict[str, Any] = field(default_factory=dict)
+
+    def validate_selection(self, domain: str) -> None:
+        """Block reserved selections before a factory substitutes a different backend."""
+        if domain == "data" and self.type == "mstdb":
+            raise NotImplementedError(
+                "backends.data.type=mstdb is reserved for molten-salt data "
+                "and is not implemented yet"
+            )
 
 
 @dataclass
@@ -814,6 +823,7 @@ def validate_config(config: SplashConfig | None = None) -> None:
     """Validate selected execution settings."""
 
     config = config or get_config()
+    config.data.validate_selection("data")
     config.monitoring.validate()
     config.execution.validate_extensions()
     config.exchange.validate_auth()

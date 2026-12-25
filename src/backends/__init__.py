@@ -483,7 +483,7 @@ _data_backend_instance: DataBackend | None = None
 
 
 def configure_data_backend(
-    backend_type: Literal["surrogate", "real", "mp", "auto"] = "auto",
+    backend_type: Literal["surrogate", "real", "mp", "mstdb", "auto"] = "auto",
     site: Literal["local"] = "local",  # Data is always local (API calls)
 ) -> tuple[str, str]:
     """Configure which data backend to use."""
@@ -508,6 +508,7 @@ def get_data_backend() -> DataBackend:
         return _data_backend_instance
 
     config = get_backend_config("data")
+    config.validate_selection("data")
     backend_type = config.type
 
     if backend_type in ("real", "mp"):

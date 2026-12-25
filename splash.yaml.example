@@ -73,7 +73,7 @@ backends:
     type: surrogate              # surrogate | real | pyscf
     site: local
   data:
-    type: surrogate              # surrogate | real | mp
+    type: surrogate              # surrogate | real | mp (mstdb reserved)
     site: local
 
   # MLP inner-loop pipeline (collaborator codes). Training and MD must be

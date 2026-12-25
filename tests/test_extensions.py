@@ -7,6 +7,7 @@ import pytest
 from conftest import write_config
 
 from src import llm_fallback, main
+from src.backends import get_data_backend
 from src.config import (
     ExchangeConfig,
     get_config,
@@ -177,3 +178,11 @@ def test_four_site_template_checks_each_placement(isolated_sites, monkeypatch):
             missing.delenv(name)
             with pytest.raises(ValueError, match=name):
                 validate_config(load_config(reload=True))
+
+
+def test_mstdb_does_not_return_surrogate_data(clean_config):
+    write_config(clean_config, "backends: {data: {type: mstdb}}\n")
+    with pytest.raises(NotImplementedError, match="mstdb"):
+        validate_config()
+    with pytest.raises(NotImplementedError, match="mstdb"):
+        get_data_backend()
