@@ -141,3 +141,13 @@ def test_stellar_ai_template(isolated_sites, monkeypatch):
     assert config.sites["stellar-ai"].endpoint == "stellar-test"
     assert config.agents.neutronics == "stellar-ai"
     assert AcademyRuntimeFactory(config).remote_globus_agents() == ["neutronics"]
+
+
+def test_full_fidelity_must_not_fall_back_to_surrogates(clean_config):
+    assert get_config().execution.full_fidelity is False
+    write_config(clean_config, "execution: {full_fidelity: true}\n")
+    with pytest.raises(NotImplementedError, match="execution.full_fidelity"):
+        validate_config()
+    write_config(clean_config, 'execution: {full_fidelity: "false"}\n')
+    with pytest.raises(ValueError, match="execution.full_fidelity"):
+        validate_config()

@@ -72,3 +72,10 @@ isolates its PPPL neutronics placement for one worker. Set
 `STELLAR_AI_GLOBUS_ENDPOINT` to an authorized endpoint and verify its
 worker environment. A driver's configuration cannot override the physics
 chosen by a remote worker. Even `--dry-run` contacts configured endpoints.
+
+Slides 35 and 43 describe full-fidelity physics at scale as work in progress.
+`execution.full_fidelity: true` reserves a requirement to verify the codes
+and data on each worker and reject any surrogate result. Leaving it off
+preserves the existing per-backend settings, including real-code adapters.
+The [MLP placement checks](../src/config.py) already keep training and
+molecular dynamics together. They do not establish the fidelity of a run.

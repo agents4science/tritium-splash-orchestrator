@@ -19,6 +19,7 @@ execution:
   poll_interval_s: 30
   max_parallel_flows: 1
   adapt_to: []                   # reserved: time_to_decision, data_movement, provenance
+  full_fidelity: false           # reserved: require real codes at every participating site
 
 # Reserved general-purpose agent. Leave disabled for status polling.
 monitoring:

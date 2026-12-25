@@ -215,8 +215,17 @@ class ExecutionConfig:
     min_successful_flows: int = 1    # cycle usable iff >= this many flows completed
     max_failed_cycles: int = 2       # consecutive retryable-failed cycles before campaign fails
     adapt_to: list[str] = field(default_factory=list)
+    full_fidelity: bool = False
 
-    def validate_adaptation(self) -> None:
+    def validate_extensions(self) -> None:
+        if not isinstance(self.full_fidelity, bool):
+            raise ValueError("execution.full_fidelity must be true or false")
+        if self.full_fidelity:
+            raise NotImplementedError(
+                "execution.full_fidelity is reserved for multi-site runs without "
+                "surrogate physics and is not implemented yet"
+            )
+
         metrics = ("time_to_decision", "data_movement", "provenance")
         if not isinstance(self.adapt_to, list) or any(m not in metrics for m in self.adapt_to):
             raise ValueError(f"execution.adapt_to must be a list drawn from {', '.join(metrics)}")
@@ -443,6 +452,7 @@ def _parse_execution_config(data: dict) -> ExecutionConfig:
         min_successful_flows=int(execution_data.get("min_successful_flows", 1)),
         max_failed_cycles=int(execution_data.get("max_failed_cycles", 2)),
         adapt_to=execution_data.get("adapt_to", []),
+        full_fidelity=execution_data.get("full_fidelity", False),
     )
 
 
@@ -805,7 +815,7 @@ def validate_config(config: SplashConfig | None = None) -> None:
 
     config = config or get_config()
     config.monitoring.validate()
-    config.execution.validate_adaptation()
+    config.execution.validate_extensions()
     config.exchange.validate_auth()
     if config.execution.backend == "rest_batch":
         raise NotImplementedError(REST_BATCH_RESERVED)
