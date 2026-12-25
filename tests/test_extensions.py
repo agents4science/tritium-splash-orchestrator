@@ -1,13 +1,22 @@
 """Offline checks for the SPLASH configuration and campaign entry points."""
 
 import sys
+from pathlib import Path
 
 import pytest
 from conftest import write_config
 
 from src import llm_fallback, main
-from src.config import ExchangeConfig, get_config, update_config_from_cli, validate_config
-from src.runtime import create_exchange_factory
+from src.config import (
+    ExchangeConfig,
+    get_config,
+    load_config,
+    update_config_from_cli,
+    validate_config,
+)
+from src.runtime import AcademyRuntimeFactory, create_exchange_factory
+
+CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 
 
 def test_cloud_exchange_url(clean_config):
@@ -102,3 +111,27 @@ async def test_reserved_facility_runner_stops_before_probes(clean_config, monkey
     monkeypatch.setattr(sys, "argv", ["splash", "--beck", "--dry-run"])
     assert await main.main() == 1
     assert "RestBatchFlowRunner" in capsys.readouterr().out
+
+
+@pytest.fixture
+def isolated_sites(clean_config, monkeypatch):
+    for name in (
+        "GLOBUS_COMPUTE_ENDPOINT",
+        "SPLASH_EXECUTION_BACKEND",
+        "SPLASH_SITE",
+        "SPLASH_MCP_SERVER_URL",
+        "STELLAR_AI_GLOBUS_ENDPOINT",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_stellar_ai_template(isolated_sites, monkeypatch):
+    monkeypatch.setenv("SPLASH_CONFIG", str(CONFIGS / "stellar-ai.yaml"))
+    with pytest.raises(ValueError, match="STELLAR_AI_GLOBUS_ENDPOINT"):
+        validate_config()
+    monkeypatch.setenv("STELLAR_AI_GLOBUS_ENDPOINT", "stellar-test")
+    config = load_config(reload=True)
+    validate_config(config)
+    assert config.sites["stellar-ai"].endpoint == "stellar-test"
+    assert config.agents.neutronics == "stellar-ai"
+    assert AcademyRuntimeFactory(config).remote_globus_agents() == ["neutronics"]

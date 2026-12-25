@@ -1,0 +1,23 @@
+# Single-site variant of the two-site demo. Each flow uses one endpoint
+# worker. Set the worker's physics to surrogate as well as the driver's.
+# Use only where local workers are permitted. Even --dry-run sends a probe.
+execution:
+  backend: globus_compute
+  default_site: stellar-ai
+  max_parallel_flows: 1
+
+exchange:
+  type: cloud
+  url: https://exchange.academy-agents.org/v1
+  auth: globus
+
+agents:
+  neutronics: stellar-ai
+
+sites:
+  stellar-ai:
+    kind: globus_compute
+    facility: PPPL
+    system: stellar-ai
+    scheduler: local
+    endpoint: ${STELLAR_AI_GLOBUS_ENDPOINT}

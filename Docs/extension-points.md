@@ -61,3 +61,12 @@ Site settings `rest_api_url` and `rest_token_env` describe the endpoint
 and the name of a credential variable. IRI data access would need a
 separate [artifact transfer adapter](../src/transfer.py). Current transfers
 use Globus.
+
+## Facility placement
+
+The [two-site demo](../examples/splash_demo/README.md) exercises remote
+agent placement with surrogate physics. [Stellar-AI](../configs/stellar-ai.yaml)
+isolates its PPPL neutronics placement for one worker. Set
+`STELLAR_AI_GLOBUS_ENDPOINT` to an authorized endpoint and verify its
+worker environment. A driver's configuration cannot override the physics
+chosen by a remote worker. Even `--dry-run` contacts configured endpoints.
