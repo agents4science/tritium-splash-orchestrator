@@ -21,7 +21,7 @@ import asyncio
 
 from academy.agent import Agent, action
 
-from ..backends import get_chemistry_backend
+from ..backends import backend_metrics, get_chemistry_backend
 
 
 def _resolved(value):
@@ -151,7 +151,7 @@ class ChemistryAgent(Agent):
             },
             "metrics": {
                 "compute_time_ms": int(chemistry_result.compute_time_s * 1000),
-                "backend": self._backend.name,
+                **backend_metrics(self._backend.name, chemistry_result),
             },
         }
 
@@ -238,7 +238,7 @@ class ChemistryAgent(Agent):
                 },
                 "metrics": {
                     "compute_time_ms": int(additives_result.compute_time_s * 1000),
-                    "backend": self._backend.name,
+                    **backend_metrics(self._backend.name, baseline),
                 },
             }
 
@@ -303,9 +303,7 @@ class ChemistryAgent(Agent):
                 "dft_accuracy": round(chemistry_result.dft_accuracy, 4),
                 "uncertainty": round(chemistry_result.dft_uncertainty, 4),
             },
-            "metrics": {
-                "backend": self._backend.name,
-            },
+            "metrics": backend_metrics(self._backend.name, chemistry_result),
         }
 
     # ------------------------------------------------------------------

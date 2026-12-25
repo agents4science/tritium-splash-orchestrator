@@ -278,7 +278,9 @@ class GlobusChemistryBackend(ChemistryBackend):
             print(f"[{self.location}] Falling back to surrogate chemistry (NOT real MACE)")
             from .chemistry_surrogate import SurrogateChemistryBackend
             surrogate = SurrogateChemistryBackend()
-            return surrogate.analyze_retention(material, temperature_k, None, mat_props)
+            fallback = surrogate.analyze_retention(material, temperature_k, None, mat_props)
+            fallback.surrogate_reason = "remote_error"
+            return fallback
 
         device = result.get("device", "unknown")
         nn_trained = result.get("nn_trained", False)
@@ -295,7 +297,8 @@ class GlobusChemistryBackend(ChemistryBackend):
             dft_accuracy=result["dft_accuracy"],
             dft_uncertainty=result["dft_uncertainty"],
             binding_energies_ev=result["binding_energies_ev"],
-            nn_trained=result["nn_trained"],
+            nn_trained=nn_trained,
+            surrogate_reason=None if nn_trained else "mace_unavailable",
             compute_time_s=result.get("compute_time_s", 0.0),
         )
 

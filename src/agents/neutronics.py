@@ -23,7 +23,7 @@ import uuid
 
 from academy.agent import Agent, action
 
-from ..backends import get_backend
+from ..backends import backend_metrics, get_backend
 
 
 class NeutronicsAgent(Agent):
@@ -201,7 +201,7 @@ class NeutronicsAgent(Agent):
                 "particles_simulated": result.particles_simulated,
                 "compute_time_s": result.compute_time_s,
                 "geometry_id": geometry_id,
-                "backend": self._backend.name,
+                **backend_metrics(self._backend.name, result),
             },
         }
 

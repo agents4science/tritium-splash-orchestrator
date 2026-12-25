@@ -72,6 +72,7 @@ from .md_base import MDBackend, MDResult
 from .delta_base import DeltaLearningBackend, DeltaCorrectionResult
 
 __all__ = [
+    "backend_metrics",
     # Neutronics
     "NeutronicsBackend",
     "TransportResult",
@@ -132,6 +133,17 @@ __all__ = [
     "get_delta_backend",
     "reset_delta_backend",
 ]
+
+
+def backend_metrics(requested_backend: str, result: TransportResult | ChemistryResult) -> dict[str, str]:
+    """Describe the individual result without changing the shared backend."""
+    if result.surrogate_reason is None:
+        return {"backend": requested_backend}
+    return {
+        "backend": "surrogate",
+        "requested_backend": requested_backend,
+        "surrogate_reason": result.surrogate_reason,
+    }
 
 
 # =============================================================================

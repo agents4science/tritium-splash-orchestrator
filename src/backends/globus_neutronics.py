@@ -208,7 +208,7 @@ class GlobusNeutronicsBackend(NeutronicsBackend):
             from .surrogate_backend import SurrogateBackend
             surrogate = SurrogateBackend()
             geometry = surrogate.create_geometry("spherical", 100, blanket_thickness_cm, "FLiBe")
-            return surrogate.run_transport(
+            fallback = surrogate.run_transport(
                 geometry=geometry,
                 source_energy_mev=14.1,
                 particles=self._particles,
@@ -216,6 +216,8 @@ class GlobusNeutronicsBackend(NeutronicsBackend):
                 temperature_k=temperature_k,
                 neutron_multiplier=None,
             )
+            fallback.surrogate_reason = "remote_error"
+            return fallback
 
         status = result.get("status", "unknown")
         if status == "completed":

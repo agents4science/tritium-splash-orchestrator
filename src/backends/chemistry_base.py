@@ -49,6 +49,9 @@ class ChemistryResult:
     compute_time_s: float = 0.0
     """Wall-clock time for computation."""
 
+    surrogate_reason: str | None = field(default=None, kw_only=True)
+    """Why a surrogate supplied this result in place of the requested backend."""
+
 
 @dataclass
 class AdditiveResult:

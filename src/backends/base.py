@@ -6,7 +6,7 @@ physics models and real Monte Carlo codes like OpenMC.
 """
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -43,6 +43,9 @@ class TransportResult:
 
     particles_simulated: int = 0
     """Number of particle histories (for Monte Carlo)."""
+
+    surrogate_reason: str | None = field(default=None, kw_only=True)
+    """Why a surrogate supplied this result in place of the requested backend."""
 
 
 class NeutronicsBackend(ABC):
