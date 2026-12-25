@@ -1,20 +1,11 @@
-"""Run a scaled two-site Beck campaign under the login-node limits, with a watchdog.
+"""Run the two-site Beck campaign with a Stellar-AI resource watchdog.
 
-    .venv/bin/python bin/scale_run.py CONFIG PARALLEL CYCLES TAG
+    python examples/splash_demo/bin/scale_run.py CONFIG PARALLEL CYCLES TAG
 
-1. While the campaign runs, keeps a 30 s watch_usage window running on
-   stellar-ai, inside the agents' thread-pool process. Windows are resubmitted
-   back to back. A long window would outlive the campaign: thread-pool threads
-   stay alive after tasks end, and a running GC task cannot be cancelled.
-2. Runs the campaign with the mock LLM; the log goes to runs/<TAG>.log.
-3. Kills the campaign if any window reports a limit breach.
-4. After the run: sample_usage plus cgroup_usage on perlmutter, and
-   cgroup_usage on stellar-ai. Perlmutter's workers exit about 5 min after
-   going idle, so read them promptly.
-Results go to runs/<TAG>-usage.json.
-
-Stellar watchdog thresholds sit below the login-node limits: 240 CPU-s per endpoint
-process (limit 300), 14 processes (limit 15), 8 GB summed RSS (limit 10).
+Each 30-second window uses one thread on the Stellar-AI endpoint. A running
+Globus task cannot be cancelled, so the driver resubmits short windows until
+the campaign ends. A breach terminates the local campaign process. Adjust the
+example thresholds for the host before use. Logs and usage go under runs/.
 """
 
 from __future__ import annotations
@@ -24,38 +15,66 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-sys.path.insert(0, HERE)
+from site_usage import cgroup_usage, load_sites, sample_usage, watch_usage
 
-from site_usage import cgroup_usage, load_sites, sample_usage, watch_usage  # noqa: E402
-
+DEMO = Path(__file__).resolve().parents[1]
+REPO = DEMO.parents[1]
 WINDOW_S = 30
+CPU_LIMIT_S = 240
+PROCESS_LIMIT = 14
+RSS_LIMIT_GIB = 8.0
 
 
 def main() -> int:
+    if len(sys.argv) != 5:
+        raise SystemExit("Usage: scale_run.py CONFIG PARALLEL CYCLES TAG")
     config, parallel, cycles, tag = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+    if not tag or Path(tag).name != tag:
+        raise SystemExit("TAG must be a filename without directory components")
     from globus_compute_sdk import Executor
     from globus_compute_sdk.serialize import CombinedCode, ComputeSerializer
 
     sites = load_sites(config)
     ser = ComputeSerializer(strategy_code=CombinedCode())
-    log_path = os.path.join(ROOT, "runs", f"{tag}.log")
+    runs = DEMO / "runs"
+    runs.mkdir(exist_ok=True)
+    log_path = runs / f"{tag}.log"
+    usage_path = runs / f"{tag}-usage.json"
+    if log_path.exists() or usage_path.exists():
+        raise SystemExit("Run already exists. Choose a new TAG.")
     out = {"config": config, "parallel": parallel, "cycles": cycles, "stellar_windows": []}
 
     st_ep, st_uec = sites["stellar-ai"]
     st_ex = Executor(endpoint_id=st_ep, user_endpoint_config=st_uec, serializer=ser)
-    submit_watch = lambda: st_ex.submit(watch_usage, WINDOW_S, 240, 14, 8.0)  # noqa: E731
+
+    def submit_watch():
+        return st_ex.submit(watch_usage, WINDOW_S, CPU_LIMIT_S, PROCESS_LIMIT, RSS_LIMIT_GIB)
+
     watch = submit_watch()
 
     env = {**os.environ, "SPLASH_LLM_PROVIDER": "mock", "PYTHONUNBUFFERED": "1"}
     t0 = time.time()
-    with open(log_path, "w") as log:
+    with log_path.open("x") as log:
         proc = subprocess.Popen(
-            [os.path.join(ROOT, ".venv", "bin", "python"), "-m", "src.main", "-c", os.path.abspath(config),
-             "--beck", "--max-cycles", str(cycles), "--parallel", str(parallel)],
-            cwd=os.path.join(ROOT, "tritium-splash-orchestrator"), stdout=log, stderr=subprocess.STDOUT, env=env)
+            [
+                sys.executable,
+                "-m",
+                "src.main",
+                "-c",
+                os.path.abspath(config),
+                "--beck",
+                "--max-cycles",
+                str(cycles),
+                "--parallel",
+                str(parallel),
+            ],
+            cwd=REPO,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            env=env,
+        )
         while proc.poll() is None:
             if watch.done():
                 res = watch.result()
@@ -69,7 +88,8 @@ def main() -> int:
         proc.wait()
     out["campaign_exit"] = proc.returncode
     out["campaign_wall_s"] = round(time.time() - t0, 1)
-    out["stellar_windows"].append(watch.result(timeout=WINDOW_S + 120))
+    if "killed_by_watchdog" not in out:
+        out["stellar_windows"].append(watch.result(timeout=WINDOW_S + 120))
     w = out["stellar_windows"]
     out["stellar_peak"] = {
         "procs": max(x["peak"]["procs"] for x in w),
@@ -86,10 +106,10 @@ def main() -> int:
         out["perlmutter_after"] = pm_ex.submit(sample_usage, 0).result(timeout=300)
         out["perlmutter_cgroup"] = pm_ex.submit(cgroup_usage).result(timeout=120)
 
-    with open(os.path.join(ROOT, "runs", f"{tag}-usage.json"), "w") as f:
+    with usage_path.open("x") as f:
         json.dump(out, f, indent=1)
     print(json.dumps({k: v for k, v in out.items() if k != "stellar_windows"}, indent=1))
-    return 0
+    return proc.returncode
 
 
 if __name__ == "__main__":
