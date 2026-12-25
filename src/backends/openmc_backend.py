@@ -356,10 +356,10 @@ class OpenMCBackend(NeutronicsBackend):
         tbr_tally.scores = ["(n,Xt)"]  # Tritium production
         tallies.append(tbr_tally)
 
-        # Heating tally
+        # Include secondary photon energy at its point of origin in neutron-only runs.
         heat_tally = openmc.Tally(name="heating")
         heat_tally.filters = [cell_filter]
-        heat_tally.scores = ["heating"]
+        heat_tally.scores = ["heating-local"]
         tallies.append(heat_tally)
 
         # Leakage tally (current through outer surface)
@@ -403,6 +403,8 @@ class OpenMCBackend(NeutronicsBackend):
         Returns:
             TransportResult with TBR and metrics
         """
+        if not math.isfinite(source_energy_mev) or source_energy_mev <= 0:
+            raise ValueError("source_energy_mev must be positive and finite")
         start_time = time.time()
         openmc = self._get_openmc()
 
@@ -417,6 +419,18 @@ class OpenMCBackend(NeutronicsBackend):
             li_at_fraction,
             be_at_fraction,
         )
+
+        # OpenMC silently scores zero for nuclides without local heating data.
+        library = openmc.data.DataLibrary.from_xml()
+        missing = []
+        for nuclide in flibe.nuclides:
+            if nuclide.percent == 0:
+                continue
+            entry = library.get_by_material(nuclide.name)
+            if entry is None or 901 not in openmc.data.IncidentNeutron.from_hdf5(entry["path"]):
+                missing.append(nuclide.name)
+        if missing:
+            raise RuntimeError(f"Missing heating-local data (MT=901) for {', '.join(missing)}")
 
         # Run in a temporary directory to avoid file conflicts
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -439,10 +453,8 @@ class OpenMCBackend(NeutronicsBackend):
 
         total_particles = model.settings.batches * model.settings.particles
 
-        # Heat transport efficiency (simplified)
-        # Higher heating capture = better efficiency
-        max_heating = source_energy_mev * total_particles * 1e6  # eV
-        heat_efficiency = min(0.95, heating / max_heating * 100) if max_heating > 0 else 0.5
+        # Heating is in eV per source neutron. Reaction energy can push the ratio above one.
+        heat_efficiency = heating / (source_energy_mev * 1e6)
 
         # Li density from FLiBe material (~23% of FLiBe mass is Li)
         li_density = flibe_density * 0.23

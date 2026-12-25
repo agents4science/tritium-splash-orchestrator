@@ -228,7 +228,7 @@ class GlobusNeutronicsBackend(NeutronicsBackend):
         return GlobusNeutronicsResult(
             tbr=result["tbr"],
             tbr_uncertainty=result.get("tbr_uncertainty", 0.01),
-            heat_transport_efficiency=result.get("heat_transport_efficiency", 0.7),
+            heat_transport_efficiency=result["heat_transport_efficiency"],
             neutron_leakage=result["neutron_leakage"],
             li_density_g_cm3=result.get("li_density_g_cm3", 0.28),
             needs_multiplier=(result["tbr"] < 1.05),

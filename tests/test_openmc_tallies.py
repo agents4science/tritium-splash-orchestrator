@@ -110,6 +110,42 @@ def test_leakage_is_not_clamped(physics, run):
     assert run()[1] == pytest.approx(1.37)
 
 
+@both_paths
+@pytest.mark.parametrize("particles", [1_000, 100_000])
+def test_heat_does_not_depend_on_run_size(physics, run, particles):
+    assert run(particles)[0] == pytest.approx(0.8)
+
+
+@both_paths
+@pytest.mark.parametrize("share", [0.05, 0.6, 1.12])
+def test_heat_is_the_deposited_share_of_source_energy(physics, run, share):
+    # Li-6 capture releases energy, so the share can pass 1.
+    physics.heat = share * SOURCE_EV
+    assert run()[0] == pytest.approx(share)
+
+
+def test_local_heat_uses_the_requested_source_energy(physics):
+    physics.heat = 1.225e6
+    assert _local(source_energy_mev=2.45)[0] == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize("energy", [0.0, -14.1, float("nan"), float("inf")])
+def test_local_run_rejects_an_unusable_source_energy(physics, energy):
+    with pytest.raises(ValueError, match="source_energy_mev"):
+        _local(source_energy_mev=energy)
+    assert physics.runs == 0
+
+
+@both_paths
+def test_missing_heating_data_stops_before_the_simulation(physics, run):
+    # OpenMC itself would score this isotope as zero without any message.
+    physics.reactions["Be9"].remove(HEATING_LOCAL_MT)
+    with pytest.raises(RuntimeError, match="Be9") as error:
+        run()
+    assert "Li6" not in str(error.value)
+    assert physics.runs == 0
+
+
 def test_pareto_plot_accepts_real_leakage():
     pytest.importorskip("matplotlib").use("Agg")
     from src.plotting import plot_pareto_front

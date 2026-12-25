@@ -43,7 +43,7 @@ def run_openmc_neutronics(
     import tempfile
 
     try:
-        import openmc
+        import openmc.data
     except ImportError:
         return {
             "status": "error",
@@ -84,6 +84,18 @@ def run_openmc_neutronics(
 
         materials = openmc.Materials([flibe])
 
+        # OpenMC silently scores zero for nuclides without local heating data.
+        library = openmc.data.DataLibrary.from_xml()
+        missing = []
+        for nuclide in flibe.nuclides:
+            if nuclide.percent == 0:
+                continue
+            entry = library.get_by_material(nuclide.name)
+            if entry is None or 901 not in openmc.data.IncidentNeutron.from_hdf5(entry["path"]):
+                missing.append(nuclide.name)
+        if missing:
+            raise RuntimeError(f"Missing heating-local data (MT=901) for {', '.join(missing)}")
+
         # Create geometry: simple spherical shell
         inner_radius = 100.0  # cm, plasma-facing
         outer_radius = inner_radius + blanket_thickness_cm
@@ -109,9 +121,10 @@ def run_openmc_neutronics(
         settings.inactive = inactive
 
         # 14.1 MeV neutron source at center
+        source_energy_ev = 14.1e6
         source = openmc.IndependentSource()
         source.space = openmc.stats.Point((0, 0, 0))
-        source.energy = openmc.stats.Discrete([14.1e6], [1.0])
+        source.energy = openmc.stats.Discrete([source_energy_ev], [1.0])
         source.angle = openmc.stats.Isotropic()
         settings.source = [source]
 
@@ -124,10 +137,10 @@ def run_openmc_neutronics(
         tbr_tally.scores = ["(n,Xt)"]  # Tritium production
         tallies.append(tbr_tally)
 
-        # Heating tally
+        # Include secondary photon energy at its point of origin in neutron-only runs.
         heat_tally = openmc.Tally(name="heating")
         heat_tally.filters = [openmc.CellFilter([blanket_cell])]
-        heat_tally.scores = ["heating"]
+        heat_tally.scores = ["heating-local"]
         tallies.append(heat_tally)
 
         # Leakage tally
@@ -166,16 +179,12 @@ def run_openmc_neutronics(
             finally:
                 os.chdir(orig_dir)
 
-        # Heat transport efficiency (simplified model)
-        # Higher heat deposition in blanket = better thermal extraction
-        heat_transport = min(0.95, heat_mean / 1e6)  # Normalize
-
         return {
             "status": "completed",
             "tbr": float(tbr_mean),
             "tbr_uncertainty": float(tbr_std),
             "heat_deposition_ev": float(heat_mean),
-            "heat_transport_efficiency": float(heat_transport),
+            "heat_transport_efficiency": float(heat_mean / source_energy_ev),
             "neutron_leakage": float(leak_mean),
             "li_density_g_cm3": float(density * 0.14),  # ~14% Li by mass in FLiBe
             "particles": particles,
