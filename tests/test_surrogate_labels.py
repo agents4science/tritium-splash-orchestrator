@@ -6,9 +6,13 @@ from unittest.mock import Mock
 import pytest
 
 from src.agents.chemistry import ChemistryAgent
+from src.agents.evaluator import EvaluatorAgent
 from src.agents.neutronics import NeutronicsAgent
 from src.backends.globus_chemistry import GlobusChemistryBackend
 from src.backends.globus_neutronics import GlobusNeutronicsBackend
+from src.config import get_config
+from src.flow_runner import _enforce_result_size
+from src.inner_loop import execute_flow_on_stack
 
 pytestmark = pytest.mark.usefixtures("stub_env")
 
@@ -112,3 +116,56 @@ async def test_chosen_surrogate_is_not_called_a_substitution():
         assert response["metrics"]["backend"] == "surrogate"
         assert "requested_backend" not in response["metrics"]
         assert "surrogate_reason" not in response["metrics"]
+
+
+def _step(backend, outputs, **metrics):
+    return {"status": "completed", "outputs": outputs, "metrics": {"backend": backend, **metrics}}
+
+
+SUBSTITUTED = _step(
+    "surrogate",
+    {"tbr": 1.1},
+    requested_backend="splash_neutronics",
+    surrogate_reason="remote_error",
+)
+STEPS = {"screening-neutronics": {"requested_backend": "splash_neutronics", "reason": "remote_error"}}
+
+
+async def _flow(step_results):
+    stack = Mock(stack_id="s", launch_records=[], flows_executed=0)
+
+    async def execute_composition(**_):
+        return {"status": "completed", "step_results": step_results}
+
+    stack.orchestrator.execute_composition = execute_composition
+    return await execute_flow_on_stack(stack, {}, {}, config=get_config())
+
+
+async def test_flow_provenance_lists_substituted_steps():
+    flow = await _flow({"screening-neutronics": SUBSTITUTED})
+    assert flow["provenance"]["surrogate_steps"] == STEPS
+
+    clean = await _flow({"screening-neutronics": _step("surrogate", {"tbr": 1.1})})
+    assert "surrogate_steps" not in clean["provenance"]
+
+
+async def test_label_survives_a_truncated_flow():
+    flow = await _flow({"screening-neutronics": SUBSTITUTED})
+    small = _enforce_result_size(flow, max_bytes=1, verbose=False)
+    assert "stage_results" not in small
+    assert small["provenance"]["surrogate_steps"] == STEPS
+
+    scan = EvaluatorAgent._neutronics_provenance_from_results([small])
+    assert scan == {"backends": ["surrogate"], "synthetic": True}
+
+
+def test_surrogate_chemistry_does_not_taint_real_neutronics():
+    scan = EvaluatorAgent._neutronics_provenance_from_results
+    chemistry = _step("surrogate", {"t2_yield": 0.2})
+    neutronics = _step("openmc", {"tbr": 1.1})
+    flow = {"stage_results": {"screening-neutronics": neutronics, "t2-analysis": chemistry}}
+    assert scan([flow]) == {"backends": ["openmc"], "synthetic": False}
+    assert scan([{"stage_results": {"t2-analysis": chemistry}}]) is None
+
+    custom = {"stage_results": {"my-neutronics": _step("surrogate", {"tbr": 1.1})}}
+    assert scan([custom])["synthetic"] is True

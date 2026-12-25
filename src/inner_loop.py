@@ -698,10 +698,23 @@ async def execute_flow_on_stack(
         )
         stack.flows_executed += 1
         status = "completed" if execution.get("status") == "completed" else "error"
+        # The exchange can drop both execution and stage_results for large flows.
+        # Keep just the source labels alongside the surviving output values.
+        steps = execution.get("step_results") or {}
+        substitutions = {}
+        for step_id, step in steps.items():
+            metrics = step.get("metrics") or {}
+            if metrics.get("surrogate_reason") and metrics.get("requested_backend"):
+                substitutions[step_id] = {
+                    "requested_backend": metrics["requested_backend"],
+                    "reason": metrics["surrogate_reason"],
+                }
+        if substitutions:
+            base["provenance"]["surrogate_steps"] = substitutions
         return {
             **base,
             "status": status,
-            "stage_results": execution.get("step_results", {}),
+            "stage_results": steps,
             "outputs": normaliser(execution),
             "execution": execution,
             "errors": [execution.get("error")] if execution.get("error") else [],

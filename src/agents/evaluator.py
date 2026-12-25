@@ -609,10 +609,9 @@ class EvaluatorAgent(Agent):
     def _neutronics_provenance_from_results(results: list[dict]) -> dict | None:
         """Scan results' ``stage_results`` for the neutronics backends used.
 
-        A step counts as a neutronics step when its id is a known neutronics
-        step id (``screening-neutronics`` / ``shift-neutronics``) or its
-        ``metrics.backend`` starts with ``shift`` or equals
-        ``surrogate``/``openmc``.
+        Chemistry, quantum and data steps also use the name ``surrogate``.
+        Require a neutronics step ID or TBR output for that ambiguous label.
+        The compact flow provenance survives removal of detailed stage results.
 
         Returns ``{"backends": sorted list, "synthetic": bool}`` or ``None``
         when no neutronics step was found. Purely informational — never feeds
@@ -622,6 +621,14 @@ class EvaluatorAgent(Agent):
         backends: set[str] = set()
         found = False
         for result in results or []:
+            provenance = result.get("provenance")
+            substitutions = provenance.get("surrogate_steps") if isinstance(provenance, dict) else None
+            if isinstance(substitutions, dict) and any(
+                isinstance(s, dict) and s.get("requested_backend") == "splash_neutronics"
+                for s in substitutions.values()
+            ):
+                found = True
+                backends.add("surrogate")
             stage_results = result.get("stage_results")
             if not isinstance(stage_results, dict):
                 continue
@@ -632,8 +639,12 @@ class EvaluatorAgent(Agent):
                 backend = ""
                 if isinstance(metrics, dict):
                     backend = str(metrics.get("backend") or "")
-                is_neutronics = step_id in neutronics_step_ids or (
-                    backend.startswith("shift") or backend in {"surrogate", "openmc"}
+                outputs = step.get("outputs") or {}
+                is_neutronics = (
+                    step_id in neutronics_step_ids
+                    or backend.startswith("shift")
+                    or backend in {"openmc", "splash_neutronics"}
+                    or (backend == "surrogate" and "tbr" in outputs)
                 )
                 if not is_neutronics:
                     continue
