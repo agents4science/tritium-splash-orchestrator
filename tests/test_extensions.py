@@ -7,7 +7,7 @@ import pytest
 from conftest import write_config
 
 from src import llm_fallback, main
-from src.backends import get_data_backend
+from src.backends import get_backend, get_data_backend
 from src.config import (
     ExchangeConfig,
     get_config,
@@ -186,3 +186,15 @@ def test_mstdb_does_not_return_surrogate_data(clean_config):
         validate_config()
     with pytest.raises(NotImplementedError, match="mstdb"):
         get_data_backend()
+
+
+def test_remote_table_does_not_dispatch_transport(clean_config):
+    write_config(
+        clean_config,
+        "backends: {neutronics: {type: shift, site: remote}}\n"
+        "sites: {remote: {kind: globus_compute, endpoint: example}}\n",
+    )
+    with pytest.raises(NotImplementedError, match="type=shift"):
+        validate_config()
+    with pytest.raises(NotImplementedError, match="type=shift"):
+        get_backend()

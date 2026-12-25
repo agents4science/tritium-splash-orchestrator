@@ -62,7 +62,7 @@ vista:
 
 backends:
   neutronics:
-    type: surrogate              # surrogate | real | openmc | shift
+    type: surrogate              # surrogate | real | openmc | shift (worker-local table)
     site: local
     # options:
     #   table_path: /path/to/shift-table.json   # or set SHIFT_TABLE_PATH

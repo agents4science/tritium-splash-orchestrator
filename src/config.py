@@ -112,6 +112,11 @@ class BackendConfig:
                 "backends.data.type=mstdb is reserved for molten-salt data "
                 "and is not implemented yet"
             )
+        if domain == "neutronics" and self.type == "shift" and self.site != "local":
+            raise NotImplementedError(
+                "Remote dispatch for backends.neutronics.type=shift is not implemented. "
+                "Use site=local on a worker with the table installed."
+            )
 
 
 @dataclass
@@ -824,6 +829,7 @@ def validate_config(config: SplashConfig | None = None) -> None:
 
     config = config or get_config()
     config.data.validate_selection("data")
+    config.neutronics.validate_selection("neutronics")
     config.monitoring.validate()
     config.execution.validate_extensions()
     config.exchange.validate_auth()

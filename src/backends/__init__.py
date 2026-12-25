@@ -237,6 +237,7 @@ def get_backend() -> NeutronicsBackend:
         return _neutronics_backend_instance
 
     config = get_backend_config("neutronics")
+    config.validate_selection("neutronics")
     backend_type = config.type
     site = config.site
 
