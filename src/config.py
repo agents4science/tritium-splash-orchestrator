@@ -834,14 +834,19 @@ def validate_config(config: SplashConfig | None = None) -> None:
             raise ValueError(
                 f"Site {selected_site.name!r} is kind={selected_site.kind}, not globus_compute"
             )
-        if not selected_site.endpoint:
-            raise ValueError(
-                f"Globus Compute execution requires an endpoint for site {selected_site.name!r}"
-            )
-        _ensure_no_unexpanded_env(
-            selected_site.endpoint,
-            f"sites.{selected_site.name}.endpoint",
-        )
+        # Check every endpoint the runtime will construct, including non-default
+        # placements. Leave unused site templates free to contain placeholders.
+        for name in dict.fromkeys([selected_site.name, *vars(config.agents).values()]):
+            site = config.sites.get(name)
+            if site is None:
+                raise ValueError(f"Agent placement site {name!r} is not defined")
+            if site.kind != "globus_compute":
+                continue
+            if not isinstance(site.endpoint, str) or not site.endpoint.strip():
+                raise ValueError(
+                    f"Globus Compute execution requires an endpoint for site {name!r}"
+                )
+            _ensure_no_unexpanded_env(site.endpoint, f"sites.{name}.endpoint")
 
     if config.execution.backend == "mcp_genesis":
         if selected_site.kind != "mcp_genesis":

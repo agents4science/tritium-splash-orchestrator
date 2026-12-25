@@ -63,6 +63,9 @@ def test_demo_placement_and_sampler_agree(driver, monkeypatch, path):
 def test_demo_requires_explicit_endpoints(driver, monkeypatch, name):
     monkeypatch.delenv(name)
     for path in (BASIC, SCALED):
+        monkeypatch.setenv("SPLASH_CONFIG", str(path))
+        with pytest.raises(ValueError, match=name):
+            validate_config(load_config(reload=True))
         with pytest.raises(ValueError, match="Missing endpoint"):
             driver.load_sites(path)
 
