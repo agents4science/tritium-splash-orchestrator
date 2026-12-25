@@ -13,6 +13,7 @@ from .config import DEFAULT_EXCHANGE_URL, ExchangeConfig, SiteConfig, SplashConf
 def create_exchange_factory(exchange: ExchangeConfig, *, force_cloud: bool = False):
     """Create an Academy exchange factory from SPLASH config."""
 
+    exchange.validate_auth()
     exchange_type = "cloud" if force_cloud and exchange.type == "local" else exchange.type
 
     if exchange_type == "local":

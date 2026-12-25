@@ -100,7 +100,7 @@ backends:
 exchange:
   type: local                    # local | redis | http | cloud
   url: https://exchange.academy-agents.org/v1
-  auth: globus
+  auth: globus                   # amsc is reserved for single sign-on
 
 agents:
   coordinator: local

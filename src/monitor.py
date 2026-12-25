@@ -255,6 +255,7 @@ def main():
         os.environ["SPLASH_CONFIG"] = args.config
         config = get_config()
         config.monitoring.validate()
+        config.exchange.validate_auth()
     elif args.local:
         # Use local Redis
         from dataclasses import dataclass

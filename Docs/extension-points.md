@@ -45,3 +45,11 @@ carry provenance. Neither currently drives an adaptive policy.
 at a batch boundary. `time_to_decision` tracks elapsed time to a decision,
 `data_movement` tracks transfers between sites and `provenance` identifies
 the physics used for each candidate. An empty list retains current behavior.
+
+## Identity and facility services
+
+Genesis Year-End v2 slide 4 describes platform services available to the
+project. `exchange.auth: amsc` reserves single sign-on at the
+[Academy exchange](../src/runtime.py). Keep `globus` for the cloud exchange
+today. Model access, exchange authentication and Compute endpoint
+authorization are separate settings.

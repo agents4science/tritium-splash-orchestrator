@@ -7,6 +7,7 @@ from conftest import write_config
 
 from src import llm_fallback, main
 from src.config import ExchangeConfig, get_config, update_config_from_cli, validate_config
+from src.runtime import create_exchange_factory
 
 
 def test_cloud_exchange_url(clean_config):
@@ -83,3 +84,12 @@ def test_invalid_adaptive_metrics(clean_config, invalid):
     write_config(clean_config, f"execution: {{adapt_to: {invalid}}}\n")
     with pytest.raises(ValueError, match="execution.adapt_to"):
         validate_config()
+
+
+def test_amsc_auth_is_reserved(clean_config):
+    write_config(clean_config, "exchange: {type: cloud, auth: amsc}\n")
+    config = get_config()
+    with pytest.raises(NotImplementedError, match="exchange.auth=amsc"):
+        validate_config(config)
+    with pytest.raises(NotImplementedError, match="exchange.auth=amsc"):
+        create_exchange_factory(config.exchange)

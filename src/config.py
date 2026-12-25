@@ -235,6 +235,13 @@ class ExchangeConfig:
     url: str = DEFAULT_EXCHANGE_URL
     auth: str = "globus"
 
+    def validate_auth(self) -> None:
+        if self.auth == "amsc":
+            raise NotImplementedError(
+                "exchange.auth=amsc is reserved for AmSC single sign-on "
+                "and is not implemented yet"
+            )
+
 
 @dataclass
 class AgentPlacementConfig:
@@ -795,6 +802,7 @@ def validate_config(config: SplashConfig | None = None) -> None:
     config = config or get_config()
     config.monitoring.validate()
     config.execution.validate_adaptation()
+    config.exchange.validate_auth()
     selected_site = config.sites.get(config.execution.default_site)
 
     _validate_mlp_backend_placement(config)
