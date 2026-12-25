@@ -79,6 +79,7 @@ async def test_label_does_not_stick_to_the_next_result():
     [
         (REMOTE_ERROR, "remote_error"),
         ({**MACE_OK, "nn_trained": False, "dft_accuracy": 0.89}, "mace_unavailable"),
+        (MACE_OK, "mace_not_evaluated"),
     ],
 )
 async def test_remote_chemistry_says_why_it_is_surrogate(result, reason):

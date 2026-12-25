@@ -282,12 +282,11 @@ class GlobusChemistryBackend(ChemistryBackend):
             fallback.surrogate_reason = "remote_error"
             return fallback
 
-        device = result.get("device", "unknown")
+        # The worker tests whether MACE loads, but the retention calculation
+        # uses empirical formulas in both cases. Loading is not inference.
         nn_trained = result.get("nn_trained", False)
-        if nn_trained:
-            print(f"[{self.location}] MACE neural network on {device}: T2={result['t2_yield']:.3f}")
-        else:
-            print(f"[{self.location}] Analytical chemistry model (MACE unavailable): T2={result['t2_yield']:.3f}")
+        reason = "mace_not_evaluated" if nn_trained else "mace_unavailable"
+        print(f"[{self.location}] Surrogate chemistry ({reason}): T2={result['t2_yield']:.3f}")
 
         return ChemistryResult(
             t2_yield=result["t2_yield"],
@@ -298,7 +297,7 @@ class GlobusChemistryBackend(ChemistryBackend):
             dft_uncertainty=result["dft_uncertainty"],
             binding_energies_ev=result["binding_energies_ev"],
             nn_trained=nn_trained,
-            surrogate_reason=None if nn_trained else "mace_unavailable",
+            surrogate_reason=reason,
             compute_time_s=result.get("compute_time_s", 0.0),
         )
 
