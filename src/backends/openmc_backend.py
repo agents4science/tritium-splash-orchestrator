@@ -334,6 +334,7 @@ class OpenMCBackend(NeutronicsBackend):
         # === Settings ===
         settings = openmc.Settings()
         settings.run_mode = "fixed source"
+        settings.temperature = {"method": "interpolation"}
         settings.batches = max(10, particles // 100)  # At least 10 batches
         settings.particles = min(particles // settings.batches, 10000)
         settings.output = {"tallies": True}

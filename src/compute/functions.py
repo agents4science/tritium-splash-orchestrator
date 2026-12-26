@@ -116,6 +116,7 @@ def run_openmc_neutronics(
         # Settings: fixed source at center (D-T fusion neutrons)
         settings = openmc.Settings()
         settings.run_mode = "fixed source"
+        settings.temperature = {"method": "interpolation"}
         settings.particles = particles
         settings.batches = batches
         settings.inactive = inactive

@@ -42,6 +42,8 @@ def physics(monkeypatch):
         runs=0,
     )
     declared = {}
+    salt = FakeMaterial()
+    settings = MagicMock(temperature={})
 
     def tally(name):
         declared[name] = SimpleNamespace(name=name, filters=[], scores=[])
@@ -59,6 +61,7 @@ def physics(monkeypatch):
 
     def simulate(**_):
         truth.runs += 1
+        truth.temperature = (salt.temperature, settings.temperature.get("method"))
         return "statepoint.h5"
 
     statepoint = MagicMock()
@@ -66,7 +69,8 @@ def physics(monkeypatch):
     statepoint.__enter__.return_value = statepoint
 
     openmc = MagicMock()
-    openmc.Material = FakeMaterial
+    openmc.Settings.return_value = settings
+    openmc.Material.return_value = salt
     openmc.Tally = tally
     openmc.StatePoint.return_value = statepoint
     openmc.Model.side_effect = lambda geometry, materials, settings, tallies: SimpleNamespace(
@@ -83,15 +87,15 @@ def physics(monkeypatch):
     return truth
 
 
-def _local(particles=10_000, li6=0.3, source_energy_mev=14.1):
+def _local(particles=10_000, li6=0.3, source_energy_mev=14.1, kelvin=900.0):
     backend = OpenMCBackend()
     geometry = backend.create_geometry("spherical", 100, 50, "FLiBe")
-    result = backend.run_transport(geometry, source_energy_mev, particles, li6, 900.0, None)
+    result = backend.run_transport(geometry, source_energy_mev, particles, li6, kelvin, None)
     return result.heat_transport_efficiency, result.neutron_leakage
 
 
-def _remote(particles=10_000, li6=0.3):
-    result = run_openmc_neutronics(li6, 50.0, 900.0, particles=particles)
+def _remote(particles=10_000, li6=0.3, kelvin=900.0):
+    result = run_openmc_neutronics(li6, 50.0, kelvin, particles=particles)
     if result["status"] == "error":
         raise RuntimeError(result["error"])
     return result["heat_transport_efficiency"], result["neutron_leakage"]
@@ -137,6 +141,14 @@ def test_local_run_rejects_an_unusable_source_energy(physics, energy):
     with pytest.raises(ValueError, match="source_energy_mev"):
         _local(source_energy_mev=energy)
     assert physics.runs == 0
+
+
+@both_paths
+@pytest.mark.parametrize("kelvin", [700.0, 850.0, 874.25])
+def test_requested_temperature_is_interpolated(physics, run, kelvin):
+    # Without interpolation OpenMC aborts unless the library holds a table close to this temperature.
+    run(kelvin=kelvin)
+    assert physics.temperature == (kelvin, "interpolation")
 
 
 @both_paths
