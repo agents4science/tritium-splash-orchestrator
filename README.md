@@ -362,6 +362,13 @@ pip install .[openmc,chemistry,quantum,data]
   these data for FLiBe. The full download is several GB.
 - Runs in ThreadPoolExecutor for async compatibility
 
+The local backend and Globus worker keep the requested FLiBe temperature
+and use OpenMC's [statistical interpolation](https://docs.openmc.org/en/stable/methods/cross_sections.html#temperature-treatment)
+between adjacent cross-section tables. For example, at 850 K the standard
+ENDF/B-VIII.0 library supplies the 600 K and 900 K tables. On each machine
+running OpenMC, point `OPENMC_CROSS_SECTIONS` to a `cross_sections.xml`
+whose data cover the campaign temperature range for each blanket nuclide.
+
 OpenMC already [normalizes tallies per source particle](https://docs.openmc.org/en/stable/usersguide/tallies.html#normalization-of-tally-results).
 The local and Globus backends use two dimensionless scores.
 
